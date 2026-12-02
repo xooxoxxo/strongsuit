@@ -334,3 +334,118 @@ describe("suit run + .suitrc + session map (XO-193)", () => {
     expect(runner).not.toHaveBeenCalled();
   });
 });
+
+describe("suit resume --wearing: swap the suit, keep the conversation", () => {
+  it("re-binds the session BEFORE launch and materializes the new suit", async () => {
+    makeSkill("alpha");
+    saveSuit({ name: "coding", components: { skills: ["alpha"] } });
+    saveSuit({ name: "writing" });
+    recordSession("id-swap", { suit: "coding", cwd: "/x", launchedAt: "2026-08-08T00:00:00Z" });
+
+    let seen: string[] = [];
+    let suitAtLaunch: string | undefined;
+    setClaudeRunner((_c, args) => {
+      seen = args;
+      // The map must already wear the new suit when claude starts: a crash
+      // mid-session must not leave the binding pointing at the old suit.
+      suitAtLaunch = sessionById("id-swap")?.suit;
+      return { status: 0 };
+    });
+
+    expect(await runResume("id-swap", [], { wearing: "writing" })).toBe(0);
+
+    expect(suitAtLaunch).toBe("writing");
+    expect(sessionById("id-swap")).toMatchObject({ suit: "writing", cwd: "/x" });
+    expect(seen.slice(0, 2)).toEqual(["--resume", "id-swap"]);
+    expect(seen).toContain(materializedDirFor("writing"));
+  });
+
+  it("prints the honest handoff: old suit's turns stay, new components from now on", async () => {
+    saveSuit({ name: "coding" });
+    saveSuit({ name: "writing" });
+    recordSession("id-msg", { suit: "coding", cwd: "/x", launchedAt: "2026-08-08T00:00:00Z" });
+    setClaudeRunner(() => ({ status: 0 }));
+
+    await runResume("id-msg", [], { wearing: "writing" });
+
+    expect(logged()).toMatch(/takes off 'coding', wears 'writing'/);
+    expect(logged()).toMatch(/earlier turns keep the old suit's skills/);
+  });
+
+  it("unknown --wearing suit throws, never launches, binding untouched", async () => {
+    saveSuit({ name: "coding" });
+    recordSession("id-safe", { suit: "coding", cwd: "/x", launchedAt: "2026-08-08T00:00:00Z" });
+    const runner = vi.fn(() => ({ status: 0 }));
+    setClaudeRunner(runner);
+
+    await expect(runResume("id-safe", [], { wearing: "ghost" })).rejects.toThrow(/not found/);
+
+    expect(runner).not.toHaveBeenCalled();
+    expect(sessionById("id-safe")).toMatchObject({ suit: "coding" });
+  });
+
+  it("--wearing the suit it already wears is a plain resume, not a swap", async () => {
+    saveSuit({ name: "coding" });
+    recordSession("id-same", { suit: "coding", cwd: "/x", launchedAt: "2026-08-08T00:00:00Z" });
+    setClaudeRunner(() => ({ status: 0 }));
+
+    await runResume("id-same", [], { wearing: "coding" });
+
+    expect(logged()).toMatch(/Re-dressing session/);
+    expect(logged()).not.toMatch(/takes off/);
+  });
+});
+
+describe("suit run --auto: deterministic suit selection from task text", () => {
+  it("positional task text picks the best-matching suit and records the session", async () => {
+    saveSuit({ name: "coding", tags: ["typescript", "git"] });
+    saveSuit({ name: "writing", tags: ["prose", "blog"] });
+
+    let seen: string[] = [];
+    setClaudeRunner((_c, args) => {
+      seen = args;
+      return { status: 0 };
+    });
+
+    expect(await runRun("fix the typescript build and the git hooks", [], { auto: true })).toBe(0);
+
+    expect(seen).toContain(materializedDirFor("coding"));
+    const id = seen[seen.indexOf("--session-id") + 1];
+    expect(sessionById(id)).toMatchObject({ suit: "coding" });
+    expect(logged()).toMatch(/Auto-selected 'coding'/);
+  });
+
+  it("falls back to the -p prompt in the passthrough for task text", async () => {
+    saveSuit({ name: "coding", tags: ["typescript"] });
+    saveSuit({ name: "writing", tags: ["blog"] });
+
+    let seen: string[] = [];
+    setClaudeRunner((_c, args) => {
+      seen = args;
+      return { status: 0 };
+    });
+
+    await runRun(undefined, ["-p", "draft the blog post"], { auto: true });
+
+    expect(seen).toContain(materializedDirFor("writing"));
+  });
+
+  it("no task text anywhere refuses with guidance", async () => {
+    saveSuit({ name: "coding" });
+    const runner = vi.fn(() => ({ status: 0 }));
+    setClaudeRunner(runner);
+
+    await expect(runRun(undefined, [], { auto: true })).rejects.toThrow(/--auto needs task text/);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it("an ambiguous tie refuses instead of guessing, without launching", async () => {
+    saveSuit({ name: "coding", tags: ["review"] });
+    saveSuit({ name: "writing", tags: ["review"] });
+    const runner = vi.fn(() => ({ status: 0 }));
+    setClaudeRunner(runner);
+
+    await expect(runRun("review this", [], { auto: true })).rejects.toThrow(/refuses to guess/);
+    expect(runner).not.toHaveBeenCalled();
+  });
+});

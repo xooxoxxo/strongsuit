@@ -53,7 +53,9 @@ const cli = meow(
 
   ${chalk.bold("Wear for one session")} — one meeting, nothing global changes
     run [suit] [-- <args>]      Launch one Claude session wearing the suit (or the nearest .suitrc one)
+    run --auto ["task text"]    Pick the suit by keyword match on each suit's name/tags/description
     resume [session-id]         Resume a conversation re-dressed in the suit it was born with
+    resume --wearing <suit>     Resume wearing a DIFFERENT suit (context kept; new components from this turn on)
 
   ${chalk.bold("Safety")}
     init                        One-time: adopt existing skills into the library (backup taken first)
@@ -72,6 +74,8 @@ const cli = meow(
     --yes                     Approve reviewed remote components except code-executing ones
     --approve-code-execution  Also approve hooks and other code-executing components
     --continue                run: resume the latest suit-launched session here
+    --auto                    run: pick the suit from task text (keyword overlap, not semantics; refuses ties)
+    --wearing <suit>          resume: swap the conversation into a different suit
 
   ${chalk.bold("Examples")}
     $ suit init
@@ -89,6 +93,8 @@ const cli = meow(
       yes: { type: "boolean", default: false },
       approveCodeExecution: { type: "boolean", default: false },
       continue: { type: "boolean", default: false },
+      auto: { type: "boolean", default: false },
+      wearing: { type: "string" },
       skills: { type: "string" },
       add: { type: "string" },
       remove: { type: "string" },
@@ -167,10 +173,13 @@ async function main(): Promise<void> {
       });
       break;
     case "run":
-      process.exitCode = await runRun(args[0], passthrough, { continue: cli.flags.continue });
+      process.exitCode = await runRun(args[0], passthrough, {
+        continue: cli.flags.continue,
+        auto: cli.flags.auto,
+      });
       break;
     case "resume":
-      process.exitCode = await runResume(args[0], passthrough);
+      process.exitCode = await runResume(args[0], passthrough, { wearing: cli.flags.wearing });
       break;
     case "up":
       requireArg(args[0], "suit name");

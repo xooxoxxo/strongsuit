@@ -3,7 +3,8 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import chalk from "chalk";
-import { loadSuit, type SuitManifest } from "../suits.js";
+import { listSuits, loadSuit, type SuitManifest } from "../suits.js";
+import { autoSelectSuit } from "../auto-select.js";
 import {
   materializeSuit,
   cleanupMaterialized,
@@ -168,6 +169,39 @@ async function launchWearing(
 
 export interface RunOptions {
   continue?: boolean;
+  /** Pick the suit from task text via the deterministic matcher (auto-select.ts). */
+  auto?: boolean;
+}
+
+/** The prompt following `-p`/`--print` in the passthrough, if any. */
+function promptFromPassthrough(passthrough: string[]): string | undefined {
+  const flagIndex = passthrough.findIndex((arg) => arg === "-p" || arg === "--print");
+  if (flagIndex === -1) return undefined;
+  const next = passthrough[flagIndex + 1];
+  return next !== undefined && !next.startsWith("-") ? next : undefined;
+}
+
+function autoPickSuit(positional: string | undefined, passthrough: string[]): string {
+  const taskText = positional ?? promptFromPassthrough(passthrough);
+  if (!taskText) {
+    throw new Error(
+      '--auto needs task text: suit run --auto "describe the task" (or a -p prompt in the passthrough).'
+    );
+  }
+  const selection = autoSelectSuit(
+    taskText,
+    listSuits().map((suitName) => loadSuit(suitName))
+  );
+  const { chosen, scores } = selection;
+  const runnerUp = scores[1];
+  console.log(
+    chalk.gray(
+      `Auto-selected '${chosen.name}' (matched: ${chosen.matched.join(", ")} — score ${chosen.score}` +
+        `${runnerUp ? `; next: ${runnerUp.name} ${runnerUp.score}` : ""}). ` +
+        "Keyword overlap, not semantics — name the suit to override."
+    )
+  );
+  return chosen.name;
 }
 
 export async function runRun(
@@ -182,7 +216,10 @@ export async function runRun(
   rejectReservedPassthrough(passthrough);
 
   let suitName = name;
-  if (!suitName) {
+  if (options.auto) {
+    // With --auto the positional is TASK TEXT, never a suit name.
+    suitName = autoPickSuit(name, passthrough);
+  } else if (!suitName) {
     const rc = findSuitrc(process.cwd());
     if (!rc) {
       throw new Error(
@@ -211,9 +248,15 @@ export async function runRun(
   );
 }
 
+export interface ResumeOptions {
+  /** Resume wearing a DIFFERENT suit; the session map is re-bound to it. */
+  wearing?: string;
+}
+
 export async function runResume(
   id: string | undefined,
-  passthrough: string[] = []
+  passthrough: string[] = [],
+  options: ResumeOptions = {}
 ): Promise<number> {
   rejectReservedPassthrough(passthrough);
 
@@ -233,6 +276,21 @@ export async function runResume(
     throw new Error(
       `Session ${sessionId} was not launched through 'suit run', so its suit is unknown. ` +
         "Resume it with bare 'claude --resume' (ambient config) or start a new 'suit run' session."
+    );
+  }
+
+  if (options.wearing && options.wearing !== record.suit) {
+    const suit = loadSuit(options.wearing); // unknown suit throws before anything is touched
+    // Re-bind before launch, same crash-safety order as runRun: from now on the
+    // conversation wears the new suit, and plain `suit resume` follows the map.
+    recordSession(sessionId, { ...record, suit: options.wearing });
+    return launchWearing(
+      suit,
+      ["--resume", sessionId],
+      passthrough,
+      `Session ${sessionId.slice(0, 8)} takes off '${record.suit}', wears '${suit.name}' — ` +
+        "earlier turns keep the old suit's skills in the conversation history; the new suit's " +
+        "components apply from this turn on (MCP re-applied — it does not survive a bare resume)"
     );
   }
 

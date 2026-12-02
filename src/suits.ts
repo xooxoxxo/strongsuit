@@ -7,6 +7,8 @@ import { SUITS_DIR } from "./paths.js";
 export interface SuitManifest {
   name: string;
   description?: string;
+  /** Match hints for `suit run --auto` — see auto-select.ts. */
+  tags?: string[];
   components?: {
     skills?: string[];
     commands?: string[];
@@ -139,6 +141,20 @@ function validateManifest(manifest: unknown, filePath: string): void {
     throw new Error(`Validation error in ${filePath}: field 'description' must be a string or null`);
   }
 
+  // Validate tags
+  if ("tags" in obj && obj.tags !== null && obj.tags !== undefined) {
+    if (!Array.isArray(obj.tags)) {
+      throw new Error(`Validation error in ${filePath}: field 'tags' must be an array of strings`);
+    }
+    for (const tag of obj.tags) {
+      if (typeof tag !== "string" || tag.trim() === "") {
+        throw new Error(
+          `Validation error in ${filePath}: field 'tags' must contain only non-empty strings`
+        );
+      }
+    }
+  }
+
   // Validate components
   if ("components" in obj) {
     const components = obj.components;
@@ -177,7 +193,7 @@ function validateManifest(manifest: unknown, filePath: string): void {
   }
 
   // Reject unknown top-level keys
-  const allowedTopKeys = new Set(["name", "description", "components"]);
+  const allowedTopKeys = new Set(["name", "description", "tags", "components"]);
   for (const key of Object.keys(obj)) {
     if (!allowedTopKeys.has(key)) {
       throw new Error(`Validation error in ${filePath}: unknown field '${key}' at root level`);

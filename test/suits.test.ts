@@ -113,6 +113,32 @@ describe("suits.ts manifest schema + storage", () => {
       }).toThrow(/field 'description' must be a string or null/);
     });
 
+    it("accepts and round-trips tags", async () => {
+      const { suits } = await loadModules(tempHome);
+
+      suits.saveSuit({ name: "tagged", tags: ["typescript", "socotra config"] });
+      expect(suits.loadSuit("tagged").tags).toEqual(["typescript", "socotra config"]);
+    });
+
+    it("rejects non-array tags", async () => {
+      const { suits } = await loadModules(tempHome);
+
+      expect(() => {
+        suits.saveSuit({ name: "test", tags: "typescript" } as any);
+      }).toThrow(/field 'tags' must be an array of strings/);
+    });
+
+    it("rejects empty or non-string tag entries", async () => {
+      const { suits } = await loadModules(tempHome);
+
+      expect(() => {
+        suits.saveSuit({ name: "test", tags: ["ok", ""] });
+      }).toThrow(/'tags' must contain only non-empty strings/);
+      expect(() => {
+        suits.saveSuit({ name: "test", tags: [42] } as any);
+      }).toThrow(/'tags' must contain only non-empty strings/);
+    });
+
     it("rejects unknown field at root level", async () => {
       const { suits } = await loadModules(tempHome);
 
@@ -232,6 +258,42 @@ describe("suits.ts manifest schema + storage", () => {
       expect(suits.listSuits().sort()).toEqual(["keep-me", "new-suit"]);
       expect(suits.loadSuit("keep-me").components?.skills).toEqual(["updated"]);
       expect(suits.loadSuit("new-suit").components?.skills).toEqual(["fresh"]);
+    });
+
+    it("saveSets preserves every non-skill field on update (description, tags, mcp)", async () => {
+      const { suits, sets } = await loadModules(tempHome);
+
+      suits.saveSuit({
+        name: "rich",
+        description: "the whole outfit",
+        tags: ["typescript"],
+        components: { skills: ["old"], mcp: [{ name: "server" }], hooks: [{ event: "SessionStart" }] },
+      });
+
+      sets.saveSets({ rich: ["updated"] });
+
+      const reloaded = suits.loadSuit("rich");
+      expect(reloaded.components?.skills).toEqual(["updated"]);
+      expect(reloaded.description).toBe("the whole outfit");
+      expect(reloaded.tags).toEqual(["typescript"]);
+      expect(reloaded.components?.mcp).toEqual([{ name: "server" }]);
+      expect(reloaded.components?.hooks).toEqual([{ event: "SessionStart" }]);
+    });
+
+    it("saveSets never deletes a suit whose manifest fails to load", async () => {
+      const { suits, sets, paths } = await loadModules(tempHome);
+
+      suits.saveSuit({ name: "healthy" });
+      const corruptDir = path.join(paths.SUITS_DIR, "corrupt");
+      fs.mkdirSync(corruptDir, { recursive: true });
+      fs.writeFileSync(path.join(corruptDir, "suit.yaml"), "name: [unclosed", "utf8");
+
+      // loadSets skips the corrupt suit, so a load-modify-save round trip
+      // omits it from the record — that must not delete it.
+      sets.saveSets(sets.loadSets());
+
+      expect(fs.existsSync(path.join(corruptDir, "suit.yaml"))).toBe(true);
+      expect(suits.suitExists("healthy")).toBe(true);
     });
 
     it("saveSets with empty record deletes all suits", async () => {
