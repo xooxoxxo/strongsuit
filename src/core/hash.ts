@@ -31,7 +31,11 @@ function encode(value: unknown, stack: Set<object>, at: string): string {
   stack.add(obj);
   try {
     if (Array.isArray(obj)) {
-      return `[${obj.map((v, i) => encode(v, stack, `${at}[${i}]`)).join(",")}]`;
+      // Index loop, not map: map skips holes, so a sparse array would encode
+      // as invalid JSON or collide with a shorter array. A hole is undefined.
+      const items: string[] = [];
+      for (let i = 0; i < obj.length; i++) items.push(encode(obj[i], stack, `${at}[${i}]`));
+      return `[${items.join(",")}]`;
     }
     const proto = Object.getPrototypeOf(obj);
     if (proto !== Object.prototype && proto !== null) {

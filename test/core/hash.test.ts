@@ -124,7 +124,8 @@ describe("canonicalJson", () => {
   it("rejects undefined in arrays, infinities and cycles", () => {
     const cyc: Record<string, unknown> = {};
     cyc.self = cyc;
-    for (const v of [[undefined], Infinity, { n: -Infinity }, undefined, cyc]) expect(() => canonicalJson(v)).toThrow(TypeError);
+    // eslint-disable-next-line no-sparse-arrays
+    for (const v of [[undefined], [, 1], [,], Infinity, { n: -Infinity }, undefined, cyc]) expect(() => canonicalJson(v)).toThrow(TypeError);
   });
   it("encodes scalars like JSON and allows a shared non-cyclic reference", () => {
     const shared = { k: "v" };
