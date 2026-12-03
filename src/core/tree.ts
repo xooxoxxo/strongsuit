@@ -45,7 +45,8 @@ const toPosix = (p: string): string => (path.sep === "/" ? p : p.split(path.sep)
 /** True when `p` is `dir` or below it (both absolute and resolved). */
 function within(dir: string, p: string): boolean {
   const rel = path.relative(dir, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  // Segment-wise: a name like `..d` is inside; only a `..` segment leaves.
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function byteOrder(a: string, b: string): number {

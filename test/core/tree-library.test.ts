@@ -113,6 +113,24 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
     expect(links).toEqual(["p/s1", "q/s2", "shared/g.md", "t"]);
   });
 
+  it("refuses a cycle through a directory whose name starts with '..' (both modes)", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "a/..d/1.md": "1", "b/2.md": "2" });
+    fs.symlinkSync("../../b", path.join(root, "a", "..d", "x"));
+    fs.symlinkSync("../a", path.join(root, "b", "y"));
+    for (const opts of [{}, { recordExternalLinks: true }]) {
+      expect(() => walkTree(root, opts)).toThrow(/cycle/);
+    }
+  });
+
+  it("treats a '..'-prefixed name as inside the root", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "..x/f.md": "f" });
+    fs.symlinkSync("..x/f.md", path.join(root, "ok.md"));
+    expect(walkTree(root).find((e) => e.path === "ok.md")).toEqual({ path: "ok.md", type: "symlink", target: "..x/f.md" });
+    fs.symlinkSync("..x/missing.md", path.join(root, "gone.md"));
+    expect(() => walkTree(root, { recordExternalLinks: true })).toThrow(expect.objectContaining({ path: "gone.md" }));
+    expect(() => walkTree(root, { recordExternalLinks: true })).toThrow(/broken/);
+  });
+
   it.skipIf(process.platform === "win32")("refuses a special file", () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
     execFileSync("mkfifo", [path.join(root, "pipe")]);
