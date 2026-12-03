@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 const RETRY_MS = 25;
 const UNREADABLE_STALE_MS = 200;
@@ -203,7 +204,59 @@ export function withFileLock<T>(target: string, fn: () => T, opts: FileLockOptio
   try {
     return fn();
   } finally {
-    const r = readHolder(lock);
-    if (r.kind === "ok" && r.holder.nonce === nonce) unlinkQuiet(lock);
+    releaseLock(lock, nonce);
+  }
+}
+
+/**
+ * Release step of `withFileLock`; exported for tests only.
+ *
+ * A contender recovering a stale lock may have moved our live lock to
+ * `${lock}.stale.<its nonce>` and be about to link it back. So when the lock
+ * path is not ours, our file is removed wherever it sits, and the pass is
+ * repeated until neither the lock path nor any stale copy carries our nonce.
+ * Each pass checks lock, stale copies, then lock again: a contender moves the
+ * file lock -> stale (rename) and stale -> lock (link, then unlink), so a file
+ * missed at one check is caught at the next.
+ * @internal
+ */
+export function releaseLock(lock: string, nonce: string): void {
+  const ours = (file: string): boolean => {
+    const r = readHolder(file);
+    return r.kind === "ok" && r.holder.nonce === nonce;
+  };
+  const clearLock = (): boolean => {
+    if (!ours(lock)) return false;
+    unlinkQuiet(lock);
+    return true;
+  };
+  if (clearLock()) return;
+
+  const dir = path.dirname(lock);
+  const stalePrefix = `${path.basename(lock)}.stale.`;
+  const clearStale = (): boolean => {
+    let found = false;
+    let names: string[];
+    try {
+      names = fs.readdirSync(dir);
+    } catch (err) {
+      if (errCode(err) === "ENOENT") return false;
+      throw err;
+    }
+    for (const name of names) {
+      if (!name.startsWith(stalePrefix)) continue;
+      const file = path.join(dir, name);
+      if (ours(file)) {
+        unlinkQuiet(file);
+        found = true;
+      }
+    }
+    return found;
+  };
+  for (;;) {
+    const a = clearLock();
+    const b = clearStale();
+    const c = clearLock();
+    if (!a && !b && !c) return;
   }
 }

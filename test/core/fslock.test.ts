@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it } from "vitest";
-import { LockTimeoutError, withFileLock } from "../../src/core/fslock.js";
+import { LockTimeoutError, releaseLock, withFileLock } from "../../src/core/fslock.js";
 import { useTempHome } from "./helpers.js";
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "lock-worker.ts");
@@ -146,6 +146,37 @@ describe("withFileLock", () => {
       fs.writeFileSync(`${t}.lock`, JSON.stringify({ pid: process.pid, nonce: "other", at: "" }));
     });
     expect(JSON.parse(fs.readFileSync(`${t}.lock`, "utf8")).nonce).toBe("other");
+  });
+
+  it("release clears our lock even while a contender has it parked", () => {
+    const lock = `${t}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", "0"]).pid!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: dead, nonce: "D", at: "" }));
+    let calls = 0;
+    // Y (this call) judges D dead; meanwhile X recovers and acquires, so Y's
+    // rename moves X's live lock aside. X releases inside Y's window.
+    const isAlive = (pid: number): boolean => {
+      calls++;
+      if (calls === 1) {
+        expect(pid).toBe(dead);
+        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, nonce: "X", at: "" }));
+        return false;
+      }
+      if (calls === 2) {
+        expect(fs.existsSync(lock)).toBe(false); // Y has parked X's lock
+        releaseLock(lock, "X");
+        return true;
+      }
+      return true;
+    };
+    expect(withFileLock(t, () => "ok", { isAlive, timeoutMs: 500 })).toBe("ok");
+    expect(calls).toBeGreaterThanOrEqual(2);
+    const left = fs
+      .readdirSync(home())
+      .filter((f) => f.startsWith("target.lock"))
+      .map((f) => fs.readFileSync(path.join(home(), f), "utf8"));
+    expect(left.filter((body) => body.includes('"X"'))).toEqual([]);
+    expect(left).toEqual([]);
   });
 
   it("a holder keeps exclusion while a second process waits (IPC ordering)", async () => {
