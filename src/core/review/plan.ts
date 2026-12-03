@@ -1,0 +1,252 @@
+/**
+ * The review plan (plan Task 14): every item of a staged suit the owner
+ * approves or rejects, and how each is printed.
+ *
+ * Items come only from the stage (the redacted manifest and the staged
+ * trees), never from the live library. Owners the stage holds inactive are
+ * left out; `stage.inactive` itself is not touched, so later steps still see
+ * them. Each item's hash is the sha256 of its detail, so anything that
+ * changes what the reviewer is shown (a file, a dependency resolution, a
+ * script's content) asks again.
+ *
+ * Rendering follows the legacy `src/review.ts` format, and escapes control
+ * characters and terminal sequences in every text it prints, so a manifest
+ * can't repaint the terminal or hide what is being approved.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import chalk from "chalk";
+import type { DepRecord } from "../deps/detect.js";
+import { canonicalJson, sha256Hex } from "../hash.js";
+import { formatHookV2, hookOccurrenceIds } from "../manifest/hooks.js";
+import { serializeManifestV2 } from "../manifest/serialize.js";
+import { HARNESSES } from "../manifest/types.js";
+import type { Stage, StagedTree } from "../stage.js";
+
+export type ItemType = "file" | "mcp" | "hook" | "xhook" | "x" | "permissions" | "settings" | "manifest";
+export type RiskClass = "red" | "orange" | "yellow";
+
+export interface ReviewItemV2 {
+  key: string;
+  type: ItemType;
+  risk: RiskClass;
+  reason: string;
+  /** What is being approved, in full. Never truncated. */
+  detail: string;
+  /** sha256 hex of `detail`. */
+  hash: string;
+  /** Rejecting it refuses the snapshot (spec gap 8). */
+  restriction: boolean;
+}
+
+const FILE_KINDS = ["skills", "commands", "agents", "rules"] as const;
+/** A NUL byte in this many leading bytes marks a file as binary. */
+const BINARY_PROBE = 8192;
+
+const REASONS = {
+  markdown: "instructions the agent will follow",
+  bundled: "bundled files the agent may run",
+  mcp: "starts a process or contacts a network service",
+  hook: "runs an arbitrary command on your machine",
+  xhook: "a native hook: runs a command on your machine",
+  x: "harness-native settings, passed through as written",
+  permissions: "grants tool access without prompting",
+  settings: "changes what the session can see, reach or swap to",
+  manifest: "pulls in other suits or sets the model",
+} as const;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+/** Indented JSON with keys sorted at every depth. */
+function pretty(v: unknown): string {
+  return JSON.stringify(JSON.parse(canonicalJson(v)), null, 2);
+}
+
+function make(key: string, type: ItemType, risk: RiskClass, reason: string, detail: string, restriction: boolean): ReviewItemV2 {
+  return { key, type, risk, reason, detail, hash: sha256Hex(detail), restriction };
+}
+
+const isMd = (p: string): boolean => p.toLowerCase().endsWith(".md");
+
+/** The detail of a staged tree, and whether every entry is plain, non-executable markdown. */
+function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
+  const single = fs.lstatSync(t.root).isFile();
+  let markdownOnly = true;
+  const blocks: string[] = [];
+  for (const e of t.entries) {
+    if (e.type === "dir") {
+      blocks.push(`--- ${e.path} (dir)`);
+    } else if (e.type === "symlink") {
+      if (!isMd(e.path) || !isMd(e.target ?? "")) markdownOnly = false;
+      blocks.push(`--- ${e.path} (link)\n-> ${e.target ?? ""}`);
+    } else {
+      if (!isMd(e.path) || e.mode !== "644") markdownOnly = false;
+      const file = single ? t.root : path.join(t.root, ...e.path.split("/"));
+      const data = fs.readFileSync(file);
+      // The stage is private, but its bytes are what was hashed: fail closed.
+      if (sha256Hex(data) !== e.sha256) throw new Error(`${t.kind}:${t.name}/${e.path}: staged file changed after staging`);
+      const body = data.subarray(0, BINARY_PROBE).includes(0)
+        ? `[binary ${e.sha256} ${data.length} bytes]`
+        : data.toString("utf8");
+      blocks.push(`--- ${e.path} (${e.mode})\n${body}`);
+    }
+  }
+  return { detail: blocks.join("\n"), markdownOnly };
+}
+
+/** One block per dependency record: everything its approval rests on. */
+function depLines(d: DepRecord): string[] {
+  const out = [`dependency ${d.kind} ${d.spec}`];
+  if (d.resolvedPath !== undefined) out.push(`  resolved ${d.resolvedPath}`);
+  if (d.contentSha256 !== undefined) out.push(`  content sha256 ${d.contentSha256}`);
+  if (d.inTree !== undefined) out.push(`  in the suit tree at ${d.inTree}`);
+  if (d.digest !== undefined) out.push(`  digest ${d.digest}`);
+  if (d.artifact !== undefined) {
+    out.push(`  copy tree ${d.artifact.treeHash}, runs ${d.artifact.entry}`);
+    for (const c of d.closure ?? []) out.push(`  ${c.name}@${c.version} ${c.integrity} published ${c.publishedAt}`);
+    out.push("  install scripts not run");
+  }
+  if (d.ageOverride === true) out.push("  younger than 5 days: allowed by --allow-young-deps");
+  return out;
+}
+
+function withDeps(head: string, owner: string, deps: DepRecord[]): string {
+  const lines = [head];
+  for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
+  return lines.join("\n");
+}
+
+/** Review items for everything in the stage that isn't in `stage.inactive`. */
+export function buildPlan(stage: Stage): ReviewItemV2[] {
+  const m = stage.manifest;
+  const off = new Set(stage.inactive.map((i) => i.key));
+  const items: ReviewItemV2[] = [];
+  const push = (item: ReviewItemV2): void => {
+    if (!off.has(item.key)) items.push(item);
+  };
+
+  for (const kind of FILE_KINDS) {
+    for (const name of m[kind]) {
+      const key = `${kind}:${name}`;
+      const t = stage.trees[key];
+      if (t === undefined || off.has(key)) continue;
+      const { detail, markdownOnly } = treeDetail(t);
+      push(make(key, "file", markdownOnly ? "yellow" : "orange", markdownOnly ? REASONS.markdown : REASONS.bundled, detail, false));
+    }
+  }
+
+  for (const name of Object.keys(m.mcp)) {
+    const key = `mcp:${name}`;
+    push(make(key, "mcp", "orange", REASONS.mcp, withDeps(pretty(m.mcp[name]), key, stage.deps), false));
+  }
+
+  // The stage drops hooks only as a whole identical group (a literal secret is
+  // in every copy), so ids recomputed over the kept hooks match the stage's.
+  const hookIds = hookOccurrenceIds(m.name, m.hooks);
+  m.hooks.forEach((h, i) => {
+    const key = `hook:${hookIds[i]}`;
+    push(make(key, "hook", "red", REASONS.hook, withDeps(formatHookV2(h), key, stage.deps), !h.optional));
+  });
+
+  for (const h of HARNESSES) {
+    const block = m.x[h];
+    if (block === undefined) continue;
+    const rest: Record<string, unknown> = {};
+    for (const k of Object.keys(block)) if (k !== "hooks") rest[k] = block[k];
+    let n = 0;
+    const native = (detail: string): void => {
+      push(make(`xhook:${h}:${n}`, "xhook", "red", REASONS.xhook, detail, true));
+      n++;
+    };
+    const hooks = Object.prototype.hasOwnProperty.call(block, "hooks") ? block.hooks : undefined;
+    if (Array.isArray(hooks)) {
+      for (const el of hooks) native(pretty(el));
+    } else if (isPlainObject(hooks)) {
+      const left: Record<string, unknown> = {};
+      for (const event of Object.keys(hooks)) {
+        const list = hooks[event];
+        if (Array.isArray(list)) for (const el of list) native(`event: ${event}\n${pretty(el)}`);
+        else left[event] = list;
+      }
+      if (Object.keys(left).length > 0) rest.hooks = left;
+    } else if (hooks !== undefined) {
+      rest.hooks = hooks;
+    }
+    if (Object.keys(rest).length > 0) push(make(`x:${h}`, "x", "red", REASONS.x, pretty(rest), true));
+  }
+
+  if (Object.keys(m.permissions).length > 0) {
+    push(make("permissions", "permissions", "red", REASONS.permissions, pretty(m.permissions), true));
+  }
+
+  const settings: string[] = [];
+  if (m.inherit !== undefined) settings.push(`inherit: ${m.inherit}`);
+  if (m.gateway !== undefined) settings.push(`gateway: ${m.gateway}`);
+  if (m.control_server !== undefined) settings.push(`control_server: ${m.control_server}`);
+  if (m.auto_swap !== undefined) settings.push(`auto_swap: ${m.auto_swap}`);
+  if (settings.length > 0) push(make("settings", "settings", "red", REASONS.settings, settings.join("\n"), true));
+
+  if (m.extends.length > 0 || m.model !== undefined) {
+    const doc = serializeManifestV2(m);
+    const picked: Record<string, unknown> = {};
+    if (doc.extends !== undefined) picked.extends = doc.extends;
+    if (doc.model !== undefined) picked.model = doc.model;
+    push(make("manifest", "manifest", "orange", REASONS.manifest, pretty(picked), false));
+  }
+
+  return items;
+}
+
+/**
+ * Control characters (C0, DEL, C1), invisible direction marks, line
+ * separators, and the backslash itself, so an escape in the output can't be
+ * forged by the input.
+ */
+// eslint-disable-next-line no-control-regex
+const UNSAFE = /[\x00-\x1f\x7f-\x9f\\\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/** One line of untrusted text, safe to print: every unsafe character shown as an escape. */
+export function escapeText(s: string): string {
+  return s.replace(UNSAFE, (c) => {
+    if (c === "\\") return "\\\\";
+    if (c === "\t") return "\\t";
+    if (c === "\r") return "\\r";
+    if (c === "\n") return "\\n";
+    const code = c.charCodeAt(0);
+    return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+  });
+}
+
+const RISK_LABEL: Record<RiskClass, string> = {
+  red: chalk.red("RED"),
+  orange: chalk.yellow("ORANGE"),
+  yellow: chalk.dim("YELLOW"),
+};
+
+/** Everything the reviewer is told about one item, ready to print. */
+export function renderItem(i: ReviewItemV2): string {
+  const mark = i.restriction ? `  ${chalk.dim("(restriction: rejecting it refuses the suit)")}` : "";
+  const head = `${RISK_LABEL[i.risk]}  ${escapeText(i.key)}${mark}`;
+  const why = chalk.dim(`  ${escapeText(i.reason)}`);
+  const body = i.detail
+    .split("\n")
+    .map((line) => `    ${escapeText(line)}`)
+    .join("\n");
+  return `${head}\n${why}\n${body}`;
+}
+
+/** A one-line overview of what the suit contains, by risk. */
+export function renderOverview(items: ReviewItemV2[]): string {
+  if (items.length === 0) return "Nothing to review.";
+  const counts = new Map<RiskClass, number>();
+  for (const i of items) counts.set(i.risk, (counts.get(i.risk) ?? 0) + 1);
+  const parts = (["red", "orange", "yellow"] as const)
+    .filter((risk) => counts.has(risk))
+    .map((risk) => `${counts.get(risk)} ${RISK_LABEL[risk]}`);
+  return `Reviewing ${items.length} component${items.length === 1 ? "" : "s"}: ${parts.join(", ")}`;
+}
