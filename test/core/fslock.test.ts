@@ -179,6 +179,29 @@ describe("withFileLock", () => {
     expect(left).toEqual([]);
   });
 
+  it("a parked lock that its owner clears while we restore it is not an error", () => {
+    const lock = `${t}.lock`;
+    const dead = spawnSync(process.execPath, ["-e", "0"]).pid!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: dead, nonce: "D", at: "" }));
+    let calls = 0;
+    // Call 1: D is dead, X takes the lock. Call 2: Y's re-read after the
+    // rename sees X alive and parks it. Call 3 (inside Y's restore, before the
+    // link back): X releases, which removes the parked copy.
+    const isAlive = (pid: number): boolean => {
+      calls++;
+      if (calls === 1) {
+        expect(pid).toBe(dead);
+        fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, nonce: "X", at: "" }));
+        return false;
+      }
+      if (calls === 3) releaseLock(lock, "X");
+      return true;
+    };
+    expect(withFileLock(t, () => "ok", { isAlive, timeoutMs: 500 })).toBe("ok");
+    expect(calls).toBeGreaterThanOrEqual(3);
+    expect(fs.readdirSync(home()).filter((f) => f.startsWith("target.lock"))).toEqual([]);
+  });
+
   it("a holder keeps exclusion while a second process waits (IPC ordering)", async () => {
     expect(await runPair(t)).toEqual({ log: "AB", codes: [0, 0] });
   }, 20_000);

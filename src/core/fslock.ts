@@ -137,7 +137,9 @@ export function withFileLock<T>(target: string, fn: () => T, opts: FileLockOptio
       unlinkQuiet(stale);
       parked = false;
     } catch (err) {
-      if (errCode(err) !== "EEXIST") throw err;
+      // ENOENT: its owner released and removed the parked copy itself.
+      if (errCode(err) === "ENOENT") parked = false;
+      else if (errCode(err) !== "EEXIST") throw err;
     }
   };
 
@@ -218,6 +220,11 @@ export function withFileLock<T>(target: string, fn: () => T, opts: FileLockOptio
  * Each pass checks lock, stale copies, then lock again: a contender moves the
  * file lock -> stale (rename) and stale -> lock (link, then unlink), so a file
  * missed at one check is caught at the next.
+ *
+ * Known limit: with three or more contenders recovering one stale lock and a
+ * long preemption, a pass can still miss a copy that was moved twice between
+ * its checks. Callers then stall until LockTimeoutError while the owner
+ * lives. Exclusion is unaffected.
  * @internal
  */
 export function releaseLock(lock: string, nonce: string): void {
