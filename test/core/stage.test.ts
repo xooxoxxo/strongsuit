@@ -288,4 +288,37 @@ describe("stageSuit", () => {
     expect(st.inactive[0].reason).toContain("unpinned");
     expect(st.manifest.hooks).toHaveLength(2);
   });
+
+  it("the owned-root check is case- and link-safe", async () => {
+    const run = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-link-"));
+    fs.symlinkSync(path.join(home(), "library"), path.join(outside, "lib"));
+    const insensitive = process.platform === "darwin" || process.platform === "win32";
+    const refused = [
+      path.join(outside, "lib", "skills", "s", "missing.sh"),
+      path.join(outside, "lib", "skills", "s", "run.sh"),
+      ...(insensitive
+        ? [
+            path.join(path.dirname(home()), path.basename(home()).toUpperCase(), "library", "skills", "s", "run.sh"),
+            path.join(path.dirname(home()), path.basename(home()).toUpperCase(), "LIBRARY", "skills", "s", "missing.sh"),
+            "~/.STRONGSUIT/library/skills/s/run.sh",
+            "~/.StrongSuit/x",
+          ]
+        : []),
+    ];
+    try {
+      expect(fs.existsSync(run)).toBe(true);
+      for (const ref of refused) {
+        writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(ref)}}\n`);
+        await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver), ref).rejects.toThrow(/x-blocks can't reference files/);
+      }
+      expect(staged()).toEqual([]);
+      writeSuit("t", "version: 2\nname: t\nx-claude:\n  statusLine: {command: /usr/bin/env}\n");
+      expect((await stageSuit("t", { kind: "library" }, "local", fakeResolver)).manifest.x).toEqual({
+        claude: { statusLine: { command: "/usr/bin/env" } },
+      });
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
 });

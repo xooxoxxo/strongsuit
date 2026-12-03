@@ -165,17 +165,37 @@ function probe<T>(fn: () => T, fallback: T, file: string, at: string): T {
   }
 }
 
-/** True when `p` is `dir` or below it. */
+/** Case-insensitive file systems by default: compare without case there (fails closed). */
+const FOLD_CASE = process.platform === "darwin" || process.platform === "win32";
+
+/** True when `p` is `dir` or below it; without case on darwin and win32. */
 function within(dir: string, p: string): boolean {
-  const rel = path.relative(dir, p);
+  const [d, q] = FOLD_CASE ? [dir.toLowerCase(), p.toLowerCase()] : [dir, p];
+  const rel = path.relative(d, q);
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-function realOrSelf(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return p;
+/**
+ * The real path of `p` (absolute), by the OS: `realpathSync.native` also fixes
+ * letter case on a case-insensitive volume. When `p` doesn't exist, its
+ * longest existing ancestor is resolved and the rest appended, so a missing
+ * file behind a link still lands where the link points. A "not a path" error
+ * moves up one level; any other error goes to `onError`.
+ */
+function realPathOf(p: string, onError: (code: string | undefined) => never): string {
+  const rest: string[] = [];
+  let cur = p;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(cur), ...rest.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === undefined || !NOT_A_REF_CODES.has(code)) onError(code);
+      const parent = path.dirname(cur);
+      if (parent === cur) return p;
+      rest.push(path.basename(cur));
+      cur = parent;
+    }
   }
 }
 
@@ -187,7 +207,16 @@ function realOrSelf(p: string): string {
  * absolute paths are host programs (Q2) and stay allowed.
  */
 function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file: string): void {
-  const ownedForms = [...new Set(owned.flatMap((d) => [path.resolve(d), realOrSelf(path.resolve(d))]))];
+  const ownedForms = [
+    ...new Set(
+      owned.flatMap((d) => {
+        const abs = path.resolve(d);
+        return [abs, realPathOf(abs, (code) => {
+          throw new ManifestError(file, "", `can't resolve an owned directory (${code ?? "unknown error"})`);
+        })];
+      }),
+    ),
+  ];
   const visit = (v: unknown, at: string): void => {
     if (typeof v === "string") {
       if (v.trim() === "" || v.includes("\0")) return;
@@ -196,7 +225,9 @@ function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file
       };
       const abs = v.startsWith("~/") ? path.join(userHome(), v.slice(2)) : path.isAbsolute(v) ? path.resolve(v) : undefined;
       if (abs !== undefined) {
-        const real = probe(() => fs.realpathSync(abs), abs, file, at);
+        const real = realPathOf(abs, (code) => {
+          throw new ManifestError(file, at, `${at}: can't check whether this names a file (${code ?? "unknown error"})`);
+        });
         if ([abs, real].some((p) => ownedForms.some((d) => within(d, p)))) refuse();
         return;
       }
