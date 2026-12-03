@@ -105,10 +105,11 @@ function fakeHost(dep: DepRecord): DepRecord {
   if (/[\\/]/.test(dep.spec)) {
     // C9: an explicit path is checked on disk, so "not found" stays testable.
     if (!fs.existsSync(dep.spec)) return { ...dep, status: "unpinned", reason: "not found" };
-    return { ...dep, resolvedPath: fs.realpathSync(dep.spec) };
+    return { ...dep, launchPath: path.resolve(dep.spec), resolvedPath: fs.realpathSync(dep.spec) };
   }
-  // C9: any other bare command resolves to /usr/bin/<name>.
-  return { ...dep, resolvedPath: FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}` };
+  // C9: any other bare command resolves to /usr/bin/<name>, found there and approved there.
+  const at = FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}`;
+  return { ...dep, launchPath: at, resolvedPath: at };
 }
 
 /** A real one-file copy (`bin.js`) in depsDir() with a correct tree hash. */

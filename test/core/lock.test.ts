@@ -54,6 +54,15 @@ const npmDep: DepRecord = {
   status: "pinned",
   artifact: { id: "0123456789abcdef0123456789abcdef", treeHash: "c".repeat(64), entry: "node_modules/.bin/pkg" },
 };
+const hostDep: DepRecord = {
+  key: "dep:mcp:z:host:python",
+  owner: "mcp:z",
+  kind: "host",
+  spec: "python",
+  status: "pinned",
+  launchPath: "/home/u/venv/bin/python",
+  resolvedPath: "/usr/lib/python3.12/bin/python3.12",
+};
 const scriptDep: DepRecord = {
   key: "dep:hook:h1:script:/opt/x.sh",
   owner: "hook:h1",
@@ -117,6 +126,7 @@ describe("lock v2", () => {
       ["dep contentSha256", lockWith({ deps: [{ ...scriptDep, contentSha256: "d".repeat(10) }] })],
       ["dep treeHash", lockWith({ deps: [{ ...npmDep, artifact: { ...npmDep.artifact, treeHash: "nothex" } }] })],
       ["dep kind", lockWith({ deps: [{ ...npmDep, kind: "cargo" }] })],
+      ["dep launchPath", lockWith({ deps: [{ ...hostDep, launchPath: 7 }] })],
       ["inactive entry", lockWith({ inactive: [{ key: "mcp:x" }] })],
       ["snapshot suit", lockWith({ snapshot: { suit: "../x", id: "1", digest: H } })],
       ["snapshot id", lockWith({ snapshot: { suit: "a", id: "a/b", digest: H } })],
@@ -137,7 +147,7 @@ describe("lock v2", () => {
           origin: { kind: "remote", source: "https://example.com/suits.git", ref: "main", commit: "abc" },
           sourceManifestHash: H,
           items: { "skills:s": { hash: H, detail: "d", restriction: true, approvedAt: "2026-12-01T00:00:00.000Z", via: "prompt" } },
-          deps: [ociDep, npmDep, scriptDep],
+          deps: [ociDep, npmDep, hostDep, scriptDep],
           inactive: [{ key: "mcp:z", reason: "literal secret" }],
           snapshot: { suit: "a", id: "20261201-1", digest: "e".repeat(64) },
         },
@@ -218,6 +228,13 @@ describe("lock v2", () => {
     expect("snapshot" in read.lock.suits.a).toBe(false);
     expect(read.lock.suits.b.revision).toBe(1);
     expect(fs.readdirSync(home()).filter((n) => n.startsWith("suit.lock"))).toEqual(["suit.lock"]);
+  });
+
+  it("a host record's launchPath round-trips through a commit", () => {
+    commitSuitLock("a", null, entry({ deps: [hostDep] }));
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("expected ok");
+    expect(read.lock.suits.a.deps).toEqual([hostDep]);
   });
 
   it("refuses to write an entry that would not read back", () => {

@@ -87,8 +87,12 @@ function isExecutableFile(p: string): boolean {
   }
 }
 
-/** The realpath of a program: the command itself when it names a path, else the first PATH hit. */
-function findProgram(command: string, pathEnv: string): string | undefined {
+/**
+ * A program: the command itself when it names a path, else the first PATH
+ * hit. `launch` is that path as found (absolute, links not resolved);
+ * `real` is its realpath.
+ */
+function findProgram(command: string, pathEnv: string): { launch: string; real: string } | undefined {
   const candidates = /[\\/]/.test(command)
     ? [command]
     : pathEnv
@@ -98,7 +102,7 @@ function findProgram(command: string, pathEnv: string): string | undefined {
   for (const c of candidates) {
     if (isExecutableFile(c)) {
       try {
-        return fs.realpathSync(c);
+        return { launch: path.resolve(c), real: fs.realpathSync(c) };
       } catch {
         // Gone between the check and the realpath: keep looking.
       }
@@ -107,11 +111,12 @@ function findProgram(command: string, pathEnv: string): string | undefined {
   return undefined;
 }
 
+/** Q2: approved by realpath; launched by the path it was found at (not for a pypi interpreter, `addedFor`). */
 function resolveHost(dep: DepRecord, pathEnv: string): DepRecord {
   const found = findProgram(dep.spec, pathEnv);
   if (found === undefined) return unpin(dep, "not found");
-  const { contentSha256: _h, inTree: _t, ...rest } = dep;
-  return { ...rest, resolvedPath: found };
+  const { contentSha256: _h, inTree: _t, launchPath: _l, ...rest } = dep;
+  return dep.addedFor === undefined ? { ...rest, launchPath: found.launch, resolvedPath: found.real } : { ...rest, resolvedPath: found.real };
 }
 
 function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
@@ -167,7 +172,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
         fetch: fetcher,
         now: o.now ?? new Date(),
         allowYoungDeps: o.allowYoungDeps === true,
-        findProgram: (name) => findProgram(name, pathEnv),
+        findProgram: (name) => findProgram(name, pathEnv)?.real,
       };
       const previous = new Map((o.previous ?? []).map((p) => [p.key, p]));
       const out: DepRecord[] = new Array(deps.length);

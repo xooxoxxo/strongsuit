@@ -526,6 +526,35 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
   });
 
+  it.skipIf(!posix)("a host found through a symlink launches by that path; the realpath stays the approval key", async () => {
+    const realDir = path.join(home(), "real");
+    const venvBin = path.join(home(), "venv", "bin");
+    fs.mkdirSync(realDir);
+    fs.mkdirSync(venvBin, { recursive: true });
+    for (const v of ["3.11", "3.12"]) {
+      fs.writeFileSync(path.join(realDir, `python${v}`), "#!/bin/sh\n");
+      fs.chmodSync(path.join(realDir, `python${v}`), 0o755);
+    }
+    const link = path.join(venvBin, "python");
+    fs.symlinkSync(path.join(realDir, "python3.11"), link);
+    const r = defaultResolver({ pathEnv: venvBin });
+    const want = { kind: "host", status: "pinned", launchPath: link, resolvedPath: fs.realpathSync(path.join(realDir, "python3.11")) };
+    expect((await resolve(r, "python", ["-V"]))[0]).toMatchObject(want);
+    // A path as written is kept as written; check mode resolves both again.
+    expect((await resolve(r, link, ["-V"]))[0]).toMatchObject(want);
+    expect((await resolve(r, "python", ["-V"], { mode: "check" }))[0]).toMatchObject(want);
+    // Repointing the link changes the approval key (drift); the launch path stays.
+    fs.unlinkSync(link);
+    fs.symlinkSync(path.join(realDir, "python3.12"), link);
+    const [moved] = await resolve(r, "python", ["-V"], { mode: "check" });
+    expect(moved).toMatchObject({ launchPath: link, resolvedPath: fs.realpathSync(path.join(realDir, "python3.12")) });
+    // A program that isn't found loses both.
+    const [gone] = await resolve(defaultResolver({ pathEnv: realDir }), "python", ["-V"]);
+    expect(gone).toMatchObject({ status: "unpinned", reason: "not found" });
+    expect(gone.launchPath).toBeUndefined();
+    expect(gone.resolvedPath).toBeUndefined();
+  });
+
   it("host lookup: a path is used directly; a missing program is not found", async () => {
     const bin = path.join(home(), "bin");
     fs.mkdirSync(bin);
@@ -587,10 +616,10 @@ describe("fakeResolver (test helper)", () => {
       [...detectDeps("mcp:a", "node", []), ...detectDeps("mcp:b", "jq", []), ...detectDeps("hook:x", "a", [])],
       { mode: "prefetch", suitRoots: {} },
     );
-    expect(out.map((d) => [d.status, d.resolvedPath])).toEqual([
-      ["pinned", "/usr/bin/node"],
-      ["pinned", "/usr/bin/jq"],
-      ["pinned", "/usr/bin/a"],
+    expect(out.map((d) => [d.status, d.launchPath, d.resolvedPath])).toEqual([
+      ["pinned", "/usr/bin/node", "/usr/bin/node"],
+      ["pinned", "/usr/bin/jq", "/usr/bin/jq"],
+      ["pinned", "/usr/bin/a", "/usr/bin/a"],
     ]);
     const [missing] = await fakeResolver.resolve(detectDeps("mcp:c", "/nonexistent/tool", []), { mode: "prefetch", suitRoots: {} });
     expect(missing).toMatchObject({ status: "unpinned", reason: "not found" });

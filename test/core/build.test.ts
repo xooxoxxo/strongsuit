@@ -362,6 +362,23 @@ describe("launch (decision Q1)", () => {
     expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["/art/skills/s/run.js"], cwd: "/art/skills/s" });
   });
 
+  it.skipIf(process.platform === "win32")("a host program found through a symlink launches by the symlink; its record keeps the realpath", async () => {
+    const realBin = path.join(path.dirname(libraryDir()), "real", "python3.12");
+    const link = path.join(path.dirname(libraryDir()), "venv", "bin", "python");
+    fs.mkdirSync(path.dirname(realBin), { recursive: true });
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.writeFileSync(realBin, "#!/bin/sh\n");
+    fs.chmodSync(realBin, 0o755);
+    fs.symlinkSync(realBin, link);
+    const yaml = `mcp:\n  py:\n    command: ${q(link)}\n    args: ['-V']\nhooks:\n  - event: stop\n    command: ${q(`${link} -V`)}\n`;
+    const built = await builtFrom({ e: { yaml, skills: {} } }, "e");
+    const [hookKey] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    expect(built.deps.find((d) => d.owner === "mcp:py")).toMatchObject({ kind: "host", launchPath: link, resolvedPath: fs.realpathSync(realBin) });
+    const { launch } = inputFor(built);
+    expect(launch["mcp:py"]).toEqual({ command: link, args: ["-V"] });
+    expect(launch[hookKey]).toEqual({ command: `${shq(link)} -V`, args: [] });
+  });
+
   it("an MCP cwd elsewhere in the library or the strongsuit home refuses", async () => {
     const kindDir = path.join(libraryDir(), "skills");
     fs.mkdirSync(kindDir, { recursive: true });

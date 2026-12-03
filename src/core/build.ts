@@ -309,9 +309,14 @@ function copyPath(d: DepRecord): string {
   return path.join(depsDir(), a.id, ...a.entry.split("/"));
 }
 
-/** Q2: an installed program runs from the path it was approved by. */
+/**
+ * An installed program runs from the path it was found at (`launchPath`),
+ * not its realpath: a venv link, a multicall binary or a shim depends on it.
+ * `resolvedPath`, the approval key (Q2), is the fallback.
+ */
 function hostPath(word: string, deps: DepRecord[]): string | undefined {
-  return deps.find((d) => d.kind === "host" && d.addedFor === undefined && d.spec === word && d.resolvedPath !== undefined)?.resolvedPath;
+  const d = deps.find((r) => r.kind === "host" && r.addedFor === undefined && r.spec === word);
+  return d?.launchPath ?? d?.resolvedPath;
 }
 
 type Trees = BuiltSuit["trees"];
