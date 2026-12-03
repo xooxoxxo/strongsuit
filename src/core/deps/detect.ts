@@ -71,7 +71,7 @@ const WRAPPERS: ReadonlySet<string> = new Set([
 
 /** Package and tool runners this parser doesn't model: they fetch or pick what runs. */
 const OTHER_RUNNERS: ReadonlySet<string> = new Set([
-  "pnpx", "corepack", "dnx", "jbang", "poetry", "pipenv", "conda", "mise", "asdf", "yarn",
+  "pnpx", "corepack", "dnx", "jbang", "poetry", "pipenv", "conda", "mise", "asdf", "yarn", "nix", "nix-shell",
 ]);
 
 /** Shells that take a command string in ways this parser doesn't follow. */
@@ -317,6 +317,10 @@ interface InterpreterSyntax {
   codeLoading?: readonly string[];
   /** A bare word (no `/`, no `.`) as the script names a package.json script (bun). */
   bareIsPackageScript?: boolean;
+  /** A bare first positional is a subcommand; only `skip`/`inlineSub` ones are allowed (deno). */
+  bareIsSubcommand?: boolean;
+  /** Short switches cluster (`-wMEvil`); scan every letter. */
+  cluster?: boolean;
   shell?: boolean;
   python?: boolean;
 }
@@ -325,11 +329,13 @@ const NODE_LOADERS = ["-r", "--require", "--import", "--loader", "--experimental
 
 const SYNTAX: Record<string, InterpreterSyntax> = {
   node: {
-    value: ["-C", "--conditions", "--input-type", "--title", "--inspect-port", "--env-file", "--watch-path",
+    value: ["-C", "--conditions", "--input-type", "--title", "--inspect-port", "--watch-path",
       "--disable-warning", "--redirect-warnings", "--unhandled-rejections", "--dns-result-order",
       "--icu-data-dir", "--openssl-config", "--experimental-default-type"],
     script: NODE_LOADERS,
     inline: ["-e", "--eval", "-p", "--print"],
+    // An env file can set NODE_OPTIONS, which loads code.
+    codeLoading: ["--env-file", "--env-file-if-exists"],
   },
   // Deno's -r is --reload, not a loader.
   deno: {
@@ -342,6 +348,7 @@ const SYNTAX: Record<string, InterpreterSyntax> = {
       "add", "remove", "upgrade", "publish", "jupyter", "doc", "info", "coverage", "cache", "vendor", "clean",
       "outdated", "init"],
     codeLoading: ["-c", "--config", "--import-map"],
+    bareIsSubcommand: true,
   },
   bun: {
     value: ["--cwd", "--env-file", "--tsconfig-override"],
@@ -354,9 +361,10 @@ const SYNTAX: Record<string, InterpreterSyntax> = {
     bareIsPackageScript: true,
   },
   python: { value: ["-X", "-W", "-Q"], script: [], inline: ["-c"], python: true },
-  ruby: { value: ["-I", "-C", "-E"], script: ["-r"], inline: ["-e"] },
-  perl: { value: ["-I"], script: [], inline: ["-e", "-E"], codeLoading: ["-M", "-m"] },
-  php: { value: ["-c", "-z"], script: ["-f", "-F"], inline: ["-r", "-B", "-R", "-E"], codeLoading: ["-d"] },
+  ruby: { value: ["-I", "-C", "-E"], script: ["-r"], inline: ["-e"], cluster: true },
+  perl: { value: ["-I"], script: [], inline: ["-e", "-E"], codeLoading: ["-M", "-m"], cluster: true },
+  // php -c names an ini file, which can auto_prepend code.
+  php: { value: ["-z"], script: ["-f", "-F"], inline: ["-r", "-B", "-R", "-E"], codeLoading: ["-d", "-c"] },
   sh: { value: ["-o", "-O", "+o", "+O"], script: [], inline: [], shell: true },
 };
 SYNTAX.nodejs = SYNTAX.node;
@@ -387,17 +395,9 @@ function interpreter(owner: string, head: DepRecord, name: string, args: string[
   const syntax = SYNTAX[name];
   const out: DepRecord[] = [head];
   const inList = (list: readonly string[] | undefined, flag: string) => list !== undefined && list.includes(flag);
-  let i = 0;
-  const first = args[0];
-  if (first !== undefined && inList(syntax.unknownSub, first)) {
-    out.push(record(owner, "script", `${name} ${first}`, "unknown-form", {
-      reason: `'${name} ${first}' runs something the review can't see; run a script file with ${name} instead`,
-    }));
-    return out;
-  }
-  if (first !== undefined && inList(syntax.skip, first)) i = 1;
-  else if (first !== undefined && inList(syntax.inlineSub, first)) return out;
-  for (; i < args.length; i++) {
+  // The first positional may be a subcommand (`deno -q run x.ts`); global options may come before it.
+  let subDone = syntax.skip === undefined && syntax.inlineSub === undefined && syntax.unknownSub === undefined;
+  for (let i = 0; i < args.length; i++) {
     const t = args[i];
     if (t === "--") {
       const file = args[i + 1];
@@ -406,6 +406,17 @@ function interpreter(owner: string, head: DepRecord, name: string, args: string[
       return out;
     }
     if (t === "-" || !/^[-+]./.test(t)) {
+      if (!subDone) {
+        subDone = true;
+        if (inList(syntax.skip, t)) continue;
+        if (inList(syntax.inlineSub, t)) return out;
+        if (inList(syntax.unknownSub, t) || (syntax.bareIsSubcommand && !/[\\/.]/.test(t))) {
+          out.push(record(owner, "script", `${name} ${t}`, "unknown-form", {
+            reason: `'${name} ${t}' runs something the review can't see; run a script file with ${name}${syntax.skip ? ` ${syntax.skip[0]}` : ""} instead`,
+          }));
+          return out;
+        }
+      }
       if (syntax.bareIsPackageScript && !/[\\/.]/.test(t)) {
         out.push(record(owner, "script", t, "unknown-form", {
           reason: `'${t}' names a package.json script the review can't see; run a script file instead`,
@@ -430,7 +441,39 @@ function interpreter(owner: string, head: DepRecord, name: string, args: string[
       }
       continue;
     }
+    // Perl/ruby clusters (`-wMEvil`, `-wr file`): each letter is a switch until one takes a value.
+    if (syntax.cluster && /^-[A-Za-z]/.test(t)) {
+      for (let k = 1; k < t.length && /[A-Za-z]/.test(t[k]); k++) {
+        const f = `-${t[k]}`;
+        const takes = inList(syntax.inline, f) || inList(syntax.codeLoading, f) || inList(syntax.script, f) || inList(syntax.value, f);
+        if (!takes) continue;
+        if (inList(syntax.inline, f)) return out;
+        const rest = t.slice(k + 1);
+        const value = rest !== "" ? rest : args[++i];
+        if (inList(syntax.codeLoading, f)) {
+          out.push(record(owner, "script", value === undefined ? f : `${f} ${value}`, "unknown-form", {
+            reason: `'${f}' makes ${name} load code the review can't see; remove it or put the code in a script file`,
+          }));
+          return out;
+        }
+        if (inList(syntax.script, f)) {
+          if (value === undefined) {
+            out.push(record(owner, "script", f, "unknown-form", { reason: `${f} needs a value` }));
+            return out;
+          }
+          out.push(scriptRecord(owner, value, cwd, true));
+        } else if (value === undefined) {
+          return out;
+        }
+        break;
+      }
+      continue;
+    }
     if (syntax.shell) {
+      if (t === "--command" || t.startsWith("--command=")) {
+        out.push(record(owner, "script", "--command", "unknown-form", { reason: "a shell --command string runs code the review can't see; put it in a script file" }));
+        return out;
+      }
       if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) {
         out.push(record(owner, "script", t, "unknown-form", { reason: `a shell ${t} string runs code the review can't see; put it in a script file` }));
         return out;
@@ -523,8 +566,12 @@ function detectRaw(owner: string, command: string, args: string[], cwd: string |
     case "pnpm":
       return args[0] === "dlx" ? npmRunner(owner, "pnpm dlx", args.slice(1)) : subUnknown("npm");
     case "go":
-    case "nix":
-      if (args[0] === "run") return subUnknown("host");
+      // generate runs commands from source comments; tool and test build and run code.
+      if (args[0] !== undefined && ["run", "generate", "tool", "test"].includes(args[0])) return subUnknown("host");
+      break;
+    case "gem":
+    case "pixi":
+      if (args[0] === "exec" || (name === "pixi" && args[0] === "run")) return subUnknown("host");
       break;
     case "uvx":
       return pypiRunner(owner, "uvx", args);
@@ -556,7 +603,10 @@ function detectRaw(owner: string, command: string, args: string[], cwd: string |
     head = record(owner, "host", command, "pinned");
   }
   if (hasSyntax(name)) return interpreter(owner, head, name, args, cwd);
-  const launcher = args.find((a) => LAUNCHER_TOKENS.has(a));
+  // Exact token, a path to it (`/usr/local/bin/npx`), or a `=<runner>` value (`--run=npx`).
+  const launches = (a: string) =>
+    LAUNCHER_TOKENS.has(programName(a)) || (a.includes("=") && LAUNCHER_TOKENS.has(programName(a.slice(a.lastIndexOf("=") + 1))));
+  const launcher = args.find(launches);
   if (launcher !== undefined) {
     return [record(owner, head.kind, head.spec, "unknown-form", {
       reason: `'${name}' is passed '${launcher}' and may launch it; ${CANT_SEE}; launch that program directly`,

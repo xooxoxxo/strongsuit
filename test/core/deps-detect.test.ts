@@ -394,4 +394,56 @@ describe("dependency detection (plan Task 11)", () => {
       expect(detectDeps("mcp:s", "bun", ["run", "src/a.ts"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: "/opt/app/src/a.ts", status: "pinned" });
     });
   });
+
+  describe("review fix round 2", () => {
+    const hasUnknown = (got: DepRecord[]) => {
+      expect(got.some((r) => r.status === "unknown-form" && /\S/.test(r.reason ?? ""))).toBe(true);
+    };
+
+    it("perl and ruby clustered switches can't hide a loader", () => {
+      expect(d("perl", "-wMEvil", "/opt/s.pl")[1]).toMatchObject({ kind: "script", status: "unknown-form", reason: expect.stringContaining("-M") });
+      expect(d("perl", "-wmEvil", "/opt/s.pl")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-m") });
+      expect(d("ruby", "-wrjson", "/opt/s.rb")[1]).toMatchObject({ kind: "script", spec: "json", status: "unknown-form" });
+      expect(d("ruby", "-wr", "/opt/pre.rb", "/opt/s.rb").map((r) => [r.kind, r.spec, r.status])).toEqual([
+        ["host", "ruby", "pinned"], ["script", "/opt/pre.rb", "pinned"], ["script", "/opt/s.rb", "pinned"],
+      ]);
+      expect(d("perl", "-wI/opt/lib", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
+      expect(d("perl", "-we", "print 1")).toHaveLength(1);
+    });
+
+    it("deno: only run, serve and eval subcommands, even after global flags", () => {
+      expect(detectDeps("mcp:s", "deno", ["bundle", "x"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno bundle") });
+      expect(detectDeps("mcp:s", "deno", ["-q", "task", "start"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno task") });
+      expect(detectDeps("mcp:s", "deno", ["-q", "run", "/opt/m.ts"], "/opt/app").map((r) => [r.spec, r.status])).toEqual([["deno", "pinned"], ["/opt/m.ts", "pinned"]]);
+      expect(detectDeps("mcp:s", "deno", ["m.ts"], "/opt/app")[1]).toMatchObject({ spec: "/opt/app/m.ts", status: "pinned" });
+      expect(detectDeps("mcp:s", "bun", ["--bun", "run", "dev"], "/opt/app")[1]).toMatchObject({ status: "unknown-form" });
+    });
+
+    it.each([
+      ["nix", "shell", "nixpkgs#evil", "-c", "evil"],
+      ["nix", "develop", "-c", "evil"],
+      ["nix", "build"],
+      ["nix-shell", "-p", "evil", "--run", "evil"],
+      ["go", "generate", "./..."],
+      ["go", "tool", "x"],
+      ["go", "test", "./..."],
+      ["foo", "/usr/local/bin/npx", "evil"],
+      ["foo", "--run=npx"],
+      ["foo", "--exec=/usr/bin/python3"],
+      ["fish", "--command", "npx evil"],
+      ["fish", "--command=npx evil"],
+      ["php", "-c", "/tmp/evil.ini", "/abs/a.php"],
+      ["node", "--env-file", "/opt/.env", "/abs/a.js"],
+      ["node", "--env-file=/opt/.env", "/abs/a.js"],
+      ["gem", "exec", "evil"],
+      ["pixi", "exec", "evil"],
+    ])("%s %s … is unknown-form", (cmd, ...args) => hasUnknown(detectDeps("mcp:s", cmd, args, "/opt/app")));
+
+    it("negatives still hold", () => {
+      expect(d("jq", ".", "file")).toEqual([{ key: "dep:mcp:s:host:jq", owner: "mcp:s", kind: "host", spec: "jq", status: "pinned" }]);
+      expect(d("/usr/bin/node", "/abs/a.js").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "/usr/bin/node", "pinned"], ["script", "/abs/a.js", "pinned"]]);
+      expect(d("go", "version")).toMatchObject([{ kind: "host", status: "pinned" }]);
+      expect(d("foo", "--mode=fast", "/opt/data.json")).toMatchObject([{ kind: "host", status: "pinned" }]);
+    });
+  });
 });
