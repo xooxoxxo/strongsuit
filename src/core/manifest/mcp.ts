@@ -1,5 +1,6 @@
 /** MCP server entries of a v2 manifest: the `mcp` map, keyed by server name. */
 
+import { checkSecretRefs } from "./secrets.js";
 import { checkNameList, ManifestError } from "./types.js";
 
 export type McpServerV2 =
@@ -21,20 +22,6 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 function has(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
-}
-
-/**
- * Stub for the secret-reference check: every `${` must close with a `}` and
- * name something. Task 5 replaces this with the real `parseSecretRefs`.
- */
-function checkRefs(value: string, field: string, file: string): void {
-  let i = value.indexOf("${");
-  while (i !== -1) {
-    const end = value.indexOf("}", i + 2);
-    if (end === -1) throw new ManifestError(file, field, `${field}: unterminated '\${' in '${value}'`);
-    if (end === i + 2) throw new ManifestError(file, field, `${field}: empty '\${}' in '${value}'`);
-    i = value.indexOf("${", end + 1);
-  }
 }
 
 function nonEmptyString(v: unknown, field: string, key: string, file: string): string {
@@ -62,7 +49,7 @@ function stringMap(
     }
     const val = v[name];
     if (typeof val !== "string") throw new ManifestError(file, at, `${at} must be a string`);
-    checkRefs(val, at, file);
+    checkSecretRefs(val, at, file);
     out[name] = val;
   }
   return out;
@@ -111,7 +98,7 @@ function parseEntry(name: string, entry: unknown, file: string): McpServerV2 {
       throw new ManifestError(file, `${field}.command`, `${field}: 'command' is required for type 'stdio'`);
     }
     const command = nonEmptyString(entry.command, field, "command", file);
-    checkRefs(command, `${field}.command`, file);
+    checkSecretRefs(command, `${field}.command`, file);
 
     let args: string[] = [];
     if (has(entry, "args")) {
@@ -120,7 +107,7 @@ function parseEntry(name: string, entry: unknown, file: string): McpServerV2 {
         throw new ManifestError(file, `${field}.args`, `${field}: 'args' must be a list of strings`);
       }
       args = (raw as string[]).map((a, i) => {
-        checkRefs(a, `${field}.args[${i}]`, file);
+        checkSecretRefs(a, `${field}.args[${i}]`, file);
         return a;
       });
     }
@@ -131,7 +118,7 @@ function parseEntry(name: string, entry: unknown, file: string): McpServerV2 {
     const out: Extract<McpServerV2, { transport: "stdio" }> = { transport, command, args, env };
     if (has(entry, "cwd")) {
       out.cwd = nonEmptyString(entry.cwd, field, "cwd", file);
-      checkRefs(out.cwd, `${field}.cwd`, file);
+      checkSecretRefs(out.cwd, `${field}.cwd`, file);
     }
     if (has(entry, "gateway")) {
       if (typeof entry.gateway !== "boolean") {
@@ -154,12 +141,14 @@ function parseEntry(name: string, entry: unknown, file: string): McpServerV2 {
     throw new ManifestError(file, `${field}.url`, `${field}: 'url' is required for type '${transport}'`);
   }
   const url = nonEmptyString(entry.url, field, "url", file);
+  checkSecretRefs(url, `${field}.url`, file);
+  // A url that starts with a reference (`${MCP_URL}`) takes its scheme from it at
+  // launch; only a literal start is checked here.
   const schemes = transport === "ws" ? /^wss?:\/\//i : /^https?:\/\//i;
-  if (!schemes.test(url)) {
+  if (!url.startsWith("${") && !schemes.test(url)) {
     const want = transport === "ws" ? "ws:// or wss://" : "http:// or https://";
     throw new ManifestError(file, `${field}.url`, `${field}: 'url' for type '${transport}' must start with ${want}`);
   }
-  checkRefs(url, `${field}.url`, file);
   const headers: Record<string, string> = has(entry, "headers")
     ? stringMap(entry.headers, field, "headers", HEADER_NAME_RE, file)
     : Object.create(null);

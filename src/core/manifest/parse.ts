@@ -10,6 +10,7 @@ import {
 import { parseHooks } from "./hooks.js";
 import { parseMcpMap } from "./mcp.js";
 import { parseModel } from "./model.js";
+import { checkSecretRefs } from "./secrets.js";
 
 const TOP_KEYS = new Set([
   "version",
@@ -90,6 +91,8 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     permissions: stubPermissions(doc.permissions, file),
     x,
   };
+
+  out.hooks.forEach((h, i) => checkSecretRefs(h.command, `hooks[${i}].command`, file));
 
   if (has(doc, "description") && doc.description !== null) {
     if (typeof doc.description !== "string") {

@@ -124,7 +124,7 @@ describe("parseMcpMap", () => {
     }
   });
 
-  it("checks the syntax of every ${...} reference (stub until the secrets task)", () => {
+  it("checks the syntax of every ${...} reference", () => {
     expect(() => parseMcpMap({ a: { command: "x", args: ["${OPEN"] } }, "f")).toThrow(/unterminated '\$\{'/);
     expect(() => parseMcpMap({ a: { command: "x", env: { K: "${}" } } }, "f")).toThrow(/empty '\$\{\}'/);
     expect(() => parseMcpMap({ a: { type: "http", url: "https://h/${", headers: {} } }, "f")).toThrow(
