@@ -111,18 +111,51 @@ export const TOKEN_PATTERN = new RegExp(
 );
 
 const SECRET_WORDS = "TOKEN|SECRET|KEY|PASSWORD|PASS|AUTH|AUTHORIZATION|CREDENTIALS?|COOKIE";
-/** A key naming a secret anywhere in it: `GITHUB_TOKEN`, `X-Api-Key`, `TOKEN_FILE`. */
+/** The brief's base rule, applied to the key's words joined by `_`. */
 const SECRET_KEY_RE = new RegExp(`(^|[_-])(${SECRET_WORDS})($|[_-])`, "i");
-/** A flag, query or env name that ends in a secret word: `--api-key`, `token`, not `--key-file`. */
-const SECRET_NAME_END_RE = new RegExp(`(^|[_-])(${SECRET_WORDS})$`, "i");
+const SECRET_WORD_RE = new RegExp(`^(${SECRET_WORDS})$`, "i");
+/** Run-together compounds that count as one secret word: `apikey`, `APIKEY`. */
+const COMPOUND_RE = /^(apikey|accesstoken|authtoken|clientsecret|password|passwd)$/i;
+/** A key ending in one of these names where a secret lives, not the secret: `TOKEN_FILE`, `bearer_token_env_var`. */
+const NOT_SECRET_LAST_RE = /^(env|var|file|path|method|store|limit)$/i;
 
-// Stands in for a reference while scanning embedded forms, so `--token ${T} next` stays clean.
+/** Splits a key into words on `_`, `-`, `.`, spaces and camelCase (`APIKey` -> API, Key). */
+function keyWords(key: string): string[] {
+  return key
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .split(/[_\-.\s]+/)
+    .filter((w) => w !== "");
+}
+
+function isSecretWord(w: string): boolean {
+  return SECRET_WORD_RE.test(w) || COMPOUND_RE.test(w);
+}
+
+/** A key naming a secret anywhere in it (`GITHUB_TOKEN`, `X-Api-Key`, `clientSecret`), minus the exclusions. */
+function isSecretKey(key: string): boolean {
+  if (key.toLowerCase() === "env_key") return false;
+  const words = keyWords(key);
+  if (words.length === 0 || NOT_SECRET_LAST_RE.test(words[words.length - 1])) return false;
+  return SECRET_KEY_RE.test(words.join("_")) || words.some(isSecretWord);
+}
+
+/** A name whose last word is a secret word: `--api-key`, `token`, `DB_PASSWORD`; not `--key-file`, `token_limit`. */
+function isSecretName(name: string): boolean {
+  const words = keyWords(name);
+  return words.length > 0 && isSecretWord(words[words.length - 1]);
+}
+
+// Stands in for a reference while scanning, so `--token ${T} next` stays clean.
 const REF_MARK = "\u0001";
 const URL_USERINFO_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/?#@'"]*):([^\s/?#@'"]*)@/g;
-const FLAG_VALUE_RE = /(?:^|[\s'"])--?([A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)([^\s'"]+)/g;
-const ENV_ASSIGN_RE = /(?:^|[\s'"])([A-Za-z_][A-Za-z0-9_]*)=([^\s'"]+)/g;
+// A value never starts with `-` (another flag) or a shell operator (`<`, `>`, `|`, `&`, `;`).
+const FLAG_VALUE_RE = /(?:^|[\s'"])--?([A-Za-z0-9][A-Za-z0-9_-]*)(?:=|\s+)(?![-<>|&;])([^\s'"]+)/g;
+const ENV_ASSIGN_RE = /(?:^|[\s'"])([A-Za-z_][A-Za-z0-9_]*)=(?![-<>|&;])([^\s'"]+)/g;
 const QUERY_PARAM_RE = /[?&]([A-Za-z0-9_.-]+)=([^&#\s'"]+)/g;
+const HEADER_RE = /(?:^|['"])\s*([A-Za-z][A-Za-z0-9-]*):[ \t]+([^'"\n]*)/g;
 const FLAG_RE = /^--?([A-Za-z0-9][A-Za-z0-9_-]*)$/;
+const NOT_A_VALUE_RE = /^[-<>|&;]/;
 
 /** Replaces each well-formed reference; malformed `${` text (only possible in x blocks) stays literal. */
 function replaceRefs(value: string, by: string): string {
@@ -139,17 +172,19 @@ function hasLiteral(s: string): boolean {
   return s.split(REF_MARK).join("").trim() !== "";
 }
 
-/** Key-name rule: a literal part remains once refs and a leading `Bearer `/`Basic ` are removed. */
-function literalUnderSecretKey(value: string): boolean {
-  const lit = replaceRefs(value, "").trim().replace(/^(Bearer|Basic)\b\s*/i, "");
-  return lit.trim() !== "";
+/** Key-name rule on a marked value: a literal part remains once refs and a leading `Bearer `/`Basic ` are removed. */
+function literalUnderSecretKey(marked: string): boolean {
+  return hasLiteral(marked.trim().replace(/^(Bearer|Basic)\b\s*/i, ""));
 }
 
 function embeddedSecretName(marked: string): boolean {
   for (const re of [FLAG_VALUE_RE, ENV_ASSIGN_RE, QUERY_PARAM_RE]) {
     for (const m of marked.matchAll(re)) {
-      if (SECRET_NAME_END_RE.test(m[1]) && hasLiteral(m[2])) return true;
+      if (isSecretName(m[1]) && hasLiteral(m[2])) return true;
     }
+  }
+  for (const m of marked.matchAll(HEADER_RE)) {
+    if (isSecretKey(m[1]) && literalUnderSecretKey(m[2])) return true;
   }
   return false;
 }
@@ -168,18 +203,19 @@ interface Ctx {
 }
 
 function classify(value: string | number, ctx: Ctx): LiteralSecret["reason"] | undefined {
-  const s = String(value);
-  const secretKey = ctx.key !== undefined && SECRET_KEY_RE.test(ctx.key);
-  if (secretKey && literalUnderSecretKey(s)) return "key-name";
-  if (typeof value === "number") return undefined;
-  if (TOKEN_PATTERN.test(s)) return "token-pattern";
-  const marked = replaceRefs(s, REF_MARK);
+  if (typeof value === "number") {
+    // Numbers only under a key whose last word is a secret word: not `token_limit`.
+    return ctx.key !== undefined && isSecretKey(ctx.key) && isSecretName(ctx.key) ? "key-name" : undefined;
+  }
+  const marked = replaceRefs(value, REF_MARK);
+  if (ctx.key !== undefined && isSecretKey(ctx.key) && literalUnderSecretKey(marked)) return "key-name";
+  if (TOKEN_PATTERN.test(marked)) return "token-pattern";
   for (const m of marked.matchAll(URL_USERINFO_RE)) {
     if (hasLiteral(m[2])) return "url-userinfo";
   }
   if (typeof ctx.prev === "string") {
     const flag = FLAG_RE.exec(ctx.prev);
-    if (flag && SECRET_NAME_END_RE.test(flag[1]) && hasLiteral(marked)) return "key-name";
+    if (flag && isSecretName(flag[1]) && !NOT_A_VALUE_RE.test(marked) && hasLiteral(marked)) return "key-name";
   }
   if (embeddedSecretName(marked)) return "key-name";
   return undefined;

@@ -142,10 +142,10 @@ function parseEntry(name: string, entry: unknown, file: string): McpServerV2 {
   }
   const url = nonEmptyString(entry.url, field, "url", file);
   checkSecretRefs(url, `${field}.url`, file);
-  // A url that starts with a reference (`${MCP_URL}`) takes its scheme from it at
-  // launch; only a literal start is checked here.
+  // A url that is exactly one reference (`${MCP_URL}`) gets its scheme at launch;
+  // anything else must start with a literal scheme.
   const schemes = transport === "ws" ? /^wss?:\/\//i : /^https?:\/\//i;
-  if (!url.startsWith("${") && !schemes.test(url)) {
+  if (!/^\$\{[^}]+\}$/.test(url) && !schemes.test(url)) {
     const want = transport === "ws" ? "ws:// or wss://" : "http:// or https://";
     throw new ManifestError(file, `${field}.url`, `${field}: 'url' for type '${transport}' must start with ${want}`);
   }

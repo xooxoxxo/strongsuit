@@ -274,3 +274,73 @@ describe("resolveSecretValue", () => {
     }
   });
 });
+
+describe("fix round 1: false positives and header literals", () => {
+  it("a boolean flag named like a secret does not take the next flag or a shell operator as its value", () => {
+    const m = v2m({
+      mcp: {
+        a: { command: "x", args: ["--no-auth", "--port", "3000"] },
+        b: { command: "x", args: ["--disable-auth --port 3000"] },
+      },
+      hooks: [{ event: "stop", command: "gh auth login --with-token < ~/.tok" }, { event: "stop", command: "x --disable-auth --port 3000" }],
+    });
+    expect(findLiteralSecrets(m)).toEqual([]);
+    expect(findLiteralSecrets(v2m({ hooks: [{ event: "stop", command: "x --no-auth --token abc" }] })).map((s) => s.path)).toEqual([
+      "hooks[0].command",
+    ]);
+  });
+
+  it("numbers are flagged only when the key's last word is a secret word", () => {
+    const m = v2m({ "x-codex": { model_auto_compact_token_limit: 100000, tool_output_token_limit: 5, env: { DB_PASSWORD: 1 } } });
+    expect(findLiteralSecrets(m).map((s) => s.path)).toEqual(["x-codex.env.DB_PASSWORD"]);
+  });
+
+  it("keys ending in ENV/VAR/FILE/PATH/METHOD/STORE/LIMIT, and env_key, are not secret keys", () => {
+    const m = v2m({
+      mcp: { a: { command: "x", env: { TOKEN_FILE: "/path", KEY_PATH: "/k" } } },
+      "x-codex": {
+        model_providers: { p: { env_key: "OPENAI_API_KEY" } },
+        mcp_servers: { s: { bearer_token_env_var: "GH_TOKEN" } },
+        preferred_auth_method: "chatgpt",
+        mcp_oauth_credentials_store: "keyring",
+        model_auto_compact_token_limit: "100",
+      },
+    });
+    expect(findLiteralSecrets(m)).toEqual([]);
+  });
+
+  it("camelCase and run-together secret keys are secret keys", () => {
+    const m = v2m({ "x-claude": { apiKey: "a", accessToken: "b", clientSecret: "c", apikey: "d", APIKEY: "e", authToken: "f", passwd: "g", APIKey: "h" } });
+    expect(findLiteralSecrets(m).map((s) => [s.path, s.reason])).toEqual(
+      ["apiKey", "accessToken", "clientSecret", "apikey", "APIKEY", "authToken", "passwd", "APIKey"].map((k) => [`x-claude.${k}`, "key-name"]),
+    );
+  });
+
+  it("only a url that is exactly one ref skips the scheme check", () => {
+    expect(parseMcpMap({ a: { type: "http", url: "${MCP_URL}" } }, "f").a.transport).toBe("http");
+    expect(() => parseMcpMap({ a: { type: "http", url: "${HOST}/mcp" } }, "f")).toThrow(/http:\/\/ or https:\/\//);
+    expect(() => parseMcpMap({ a: { type: "ws", url: "${A}${B}" } }, "f")).toThrow(/ws:\/\/ or wss:\/\//);
+  });
+
+  it("header-form literals inside strings use the key-name rule; a ref header stays clean", () => {
+    const m = v2m({
+      mcp: { a: { command: "x", args: ["-H", "Authorization: Bearer abc"] } },
+      hooks: [
+        { event: "stop", command: "curl -H 'X-Api-Key: k1' h" },
+        { event: "stop", command: "curl -H 'Authorization: Bearer ${T}' -H 'Content-Type: application/json' h" },
+        { event: "stop", command: 'curl -H "Authorization: Basic ${keychain:svc}" h' },
+      ],
+    });
+    expect(findLiteralSecrets(m).map((s) => [s.path, s.reason])).toEqual([
+      ["mcp.a.args[1]", "key-name"],
+      ["hooks[0].command", "key-name"],
+    ]);
+  });
+
+  it("token pattern ignores ref names; a run-together query key is caught", () => {
+    expect(findLiteralSecrets(v2m({ mcp: { a: { command: "x", env: { LOG: "${ghp_abcdefghijklmnopqrstuvwxyz0123}" } } } }))).toEqual([]);
+    expect(findLiteralSecrets(v2m({ mcp: { a: { type: "http", url: "https://h/mcp?apikey=k3" } } }))).toEqual([
+      { path: "mcp.a.url", owner: "mcp:a", reason: "key-name" },
+    ]);
+  });
+});
