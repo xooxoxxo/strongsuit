@@ -1,0 +1,249 @@
+/**
+ * Dependency resolution (spec gap 9; owner decisions Q1, Q2, Q4).
+ *
+ * - npm and pypi packages are prefetched at review with their full
+ *   dependency set, age-gated and published read-only (see prefetch.ts).
+ *   Check mode (`reviewState`) never downloads: it reuses the lock's record
+ *   after verifying its copy.
+ * - oci images: the digest is the integrity; no prefetch, no age gate.
+ * - host programs are approved by resolved path only (Q2).
+ * - scripts outside the suit tree are content-hashed; inside, the
+ *   component's tree hash covers them (Q2).
+ *
+ * Records that are not `pinned` on input (unknown forms, unpinned specs)
+ * pass through unchanged. Every failure unpins the record with a reason.
+ */
+
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { sha256Hex } from "../hash.js";
+import { depsDir } from "../home.js";
+import type { DepRecord } from "./detect.js";
+import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
+
+export { INSTALL_SCRIPTS_NOTE, MIN_RELEASE_AGE_DAYS, type Fetcher, type Runner } from "./prefetch.js";
+
+export interface DepResolveOptions {
+  /** `prefetch` at review; `check` in reviewState (no downloads). */
+  mode: "prefetch" | "check";
+  /** The lock's records for this owner, matched by `key` (check mode). */
+  previous?: DepRecord[];
+  /** --allow-young-deps */
+  allowYoungDeps?: boolean;
+  now?: Date;
+  /** Component key → live library root, to recognise in-tree scripts. */
+  suitRoots: Record<string, string>;
+}
+
+export interface IntegrityResolver {
+  /** All records of one owner at once. Prefetch-added records come after the input ones. */
+  resolve(deps: DepRecord[], opts: DepResolveOptions): Promise<DepRecord[]>;
+}
+
+const NOT_PREFETCHED = "not prefetched yet; run suit review";
+const COPY_ID = /^[0-9a-f]{32}$/;
+
+/**
+ * The environment for a prefetch tool. Inherited `npm_*`, `UV_*` and `PIP_*`
+ * variables are dropped (any case): they can point the tools at another
+ * registry or index, or change what is installed. When strongsuit runs under
+ * npm or npx, `npm_*` also carries the caller's project settings. `extra` is
+ * laid over the rest (the prefetch's own npm config paths).
+ */
+export function toolEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(npm|uv|pip)_/i.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
+const spawnRunner: Runner = (bin, args, opts = {}) => {
+  const r = spawnSync(bin, args, {
+    cwd: opts.cwd,
+    env: toolEnv(opts.env),
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 15 * 60 * 1000,
+  });
+  return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
+
+/** A registry that doesn't answer within 60 s fails closed (the record is unpinned). */
+const netFetch: Fetcher = (url) => fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(60_000) });
+
+/** True when `p` is `dir` or below it (both absolute and resolved). */
+function within(dir: string, p: string): boolean {
+  const rel = path.relative(dir, p);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function isExecutableFile(p: string): boolean {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The realpath of a program: the command itself when it names a path, else the first PATH hit. */
+function findProgram(command: string, pathEnv: string): string | undefined {
+  const candidates = /[\\/]/.test(command)
+    ? [command]
+    : pathEnv
+        .split(path.delimiter)
+        .filter((d) => d !== "" && path.isAbsolute(d))
+        .map((d) => path.join(d, command));
+  for (const c of candidates) {
+    if (isExecutableFile(c)) {
+      try {
+        return fs.realpathSync(c);
+      } catch {
+        // Gone between the check and the realpath: keep looking.
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveHost(dep: DepRecord, pathEnv: string): DepRecord {
+  const found = findProgram(dep.spec, pathEnv);
+  if (found === undefined) return unpin(dep, "not found");
+  const { contentSha256: _h, inTree: _t, ...rest } = dep;
+  return { ...rest, resolvedPath: found };
+}
+
+function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
+  let real: string;
+  try {
+    real = fs.realpathSync(dep.spec);
+  } catch {
+    return unpin(dep, "not found");
+  }
+  if (!fs.statSync(real).isFile()) return unpin(dep, "not a file");
+  const { contentSha256: _h, inTree: _t, ...rest } = dep;
+  // Both sides realpath'd: on macOS a temp root under /var is /private/var.
+  const roots = Object.entries(suitRoots)
+    .flatMap(([key, root]) => {
+      try {
+        return [[key, fs.realpathSync(root)] as const];
+      } catch {
+        return [];
+      }
+    })
+    .sort((a, b) => b[1].length - a[1].length);
+  for (const [key, root] of roots) {
+    if (!within(root, real)) continue;
+    const rel = path.relative(root, real);
+    const inside = rel === "" ? path.basename(real) : rel.split(path.sep).join("/");
+    return { ...rest, resolvedPath: real, inTree: `${key}/${inside}` };
+  }
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(real);
+  } catch {
+    return unpin(dep, "can't be read");
+  }
+  return { ...rest, resolvedPath: real, contentSha256: sha256Hex(bytes) };
+}
+
+/** Check mode for a package: the lock's record for the same key, if its copy verifies. */
+function fromPrevious(dep: DepRecord, previous: Map<string, DepRecord>): DepRecord {
+  const prev = previous.get(dep.key);
+  if (prev === undefined || prev.status !== "pinned" || prev.artifact === undefined) return unpin(dep, NOT_PREFETCHED);
+  const v = verifyDepArtifact(prev);
+  return v.ok ? prev : unpin(dep, `dependency copy ${v.reason}`);
+}
+
+export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?: string } = {}): IntegrityResolver {
+  const run = opts.run ?? spawnRunner;
+  const fetcher = opts.fetch ?? netFetch;
+  return {
+    async resolve(deps, o) {
+      const pathEnv = opts.pathEnv ?? process.env.PATH ?? "";
+      const ctx: PrefetchContext = {
+        run,
+        fetch: fetcher,
+        now: o.now ?? new Date(),
+        allowYoungDeps: o.allowYoungDeps === true,
+        findProgram: (name) => findProgram(name, pathEnv),
+      };
+      const previous = new Map((o.previous ?? []).map((p) => [p.key, p]));
+      const out: DepRecord[] = new Array(deps.length);
+      const added: DepRecord[] = [];
+      const addOnce = (r: DepRecord) => {
+        if (!added.some((a) => a.key === r.key)) added.push(r);
+      };
+      const pypiGroups = new Map<string, number[]>();
+
+      for (let i = 0; i < deps.length; i++) {
+        const dep = deps[i];
+        if (dep.kind === "pypi" && o.mode === "prefetch") {
+          // One environment per owner: decided as a group below.
+          const g = pypiGroups.get(dep.owner) ?? [];
+          g.push(i);
+          pypiGroups.set(dep.owner, g);
+          continue;
+        }
+        if (dep.status !== "pinned") {
+          out[i] = dep;
+          continue;
+        }
+        switch (dep.kind) {
+          case "host":
+            out[i] = resolveHost(dep, pathEnv);
+            break;
+          case "script":
+            out[i] = resolveScript(dep, o.suitRoots);
+            break;
+          case "oci":
+            out[i] = dep;
+            break;
+          case "npm":
+          case "pypi":
+            if (o.mode === "check") {
+              out[i] = fromPrevious(dep, previous);
+              if (out[i] === previous.get(dep.key)) {
+                // A carried-over host record (the interpreter) is looked up again: it must still be there.
+                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, pathEnv) : p);
+              }
+            } else {
+              out[i] = await prefetchNpm(dep, ctx);
+            }
+            break;
+        }
+      }
+
+      for (const idx of pypiGroups.values()) {
+        const group = idx.map((i) => deps[i]);
+        const blocker = group.find((d) => d.status !== "pinned");
+        if (blocker !== undefined) {
+          for (const i of idx) {
+            out[i] = deps[i].status === "pinned"
+              ? unpin(deps[i], `shares an environment with '${blocker.spec}', which is not pinned`)
+              : deps[i];
+          }
+          continue;
+        }
+        const resolved = await prefetchPypi(group, ctx);
+        idx.forEach((i, k) => (out[i] = resolved[k]));
+        for (const extra of resolved.slice(group.length)) addOnce(extra);
+      }
+      return [...out, ...added];
+    },
+  };
+}
+
+/**
+ * Checks a prefetched copy against its record: `missing` when gone, `changed`
+ * when its tree hash differs, `broken` when a recorded link (the venv's host
+ * python) leads nowhere, so the copy can't start.
+ */
+export function verifyDepArtifact(dep: DepRecord): { ok: true } | { ok: false; reason: string } {
+  const a = dep.artifact;
+  if (a === undefined) return { ok: false, reason: "missing" };
+  if (!COPY_ID.test(a.id) || a.treeHash.slice(0, 32) !== a.id) return { ok: false, reason: "changed" };
+  const state = checkCopy(path.join(depsDir(), a.id), a.treeHash);
+  return state === "ok" ? { ok: true } : { ok: false, reason: state };
+}
