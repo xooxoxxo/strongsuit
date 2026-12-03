@@ -180,9 +180,11 @@ function within(dir: string, p: string): boolean {
  * letter case on a case-insensitive volume. When `p` doesn't exist, its
  * longest existing ancestor is resolved and the rest appended, so a missing
  * file behind a link still lands where the link points. A "not a path" error
- * moves up one level; any other error goes to `onError`.
+ * moves up one level; any other error goes to `onError`. A component that is
+ * a link the OS can't resolve goes to `onBroken`: where a broken link lands
+ * can't be judged, and a write through it would create the target.
  */
-function realPathOf(p: string, onError: (code: string | undefined) => never): string {
+function realPathOf(p: string, onError: (code: string | undefined) => never, onBroken: () => never): string {
   const rest: string[] = [];
   let cur = p;
   for (;;) {
@@ -191,6 +193,14 @@ function realPathOf(p: string, onError: (code: string | undefined) => never): st
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === undefined || !NOT_A_REF_CODES.has(code)) onError(code);
+      let link = false;
+      try {
+        link = fs.lstatSync(cur).isSymbolicLink();
+      } catch (lerr) {
+        const lcode = (lerr as NodeJS.ErrnoException).code;
+        if (lcode === undefined || !NOT_A_REF_CODES.has(lcode)) onError(lcode);
+      }
+      if (link) onBroken();
       const parent = path.dirname(cur);
       if (parent === cur) return p;
       rest.push(path.basename(cur));
@@ -211,9 +221,10 @@ function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file
     ...new Set(
       owned.flatMap((d) => {
         const abs = path.resolve(d);
-        return [abs, realPathOf(abs, (code) => {
-          throw new ManifestError(file, "", `can't resolve an owned directory (${code ?? "unknown error"})`);
-        })];
+        const fail = (why: string): never => {
+          throw new ManifestError(file, "", `can't resolve an owned directory (${why})`);
+        };
+        return [abs, realPathOf(abs, (code) => fail(code ?? "unknown error"), () => fail("broken link"))];
       }),
     ),
   ];
@@ -233,6 +244,8 @@ function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file
         const abs = path.resolve(raw);
         const real = realPathOf(raw, (code) => {
           throw new ManifestError(file, at, `${at}: can't check whether this names a file (${code ?? "unknown error"})`);
+        }, () => {
+          throw new ManifestError(file, at, `${at}: an x- path can't go through a broken link`);
         });
         if ([abs, real].some((p) => ownedForms.some((d) => within(d, p)))) refuse();
         return;

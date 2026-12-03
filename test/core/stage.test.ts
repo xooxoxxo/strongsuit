@@ -297,6 +297,9 @@ describe("stageSuit", () => {
       outside = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-link-"));
       fs.symlinkSync(path.join(home(), "library"), path.join(outside, "lib"));
       fs.symlinkSync(path.join(home(), "library", "skills", "s"), path.join(outside, "s"));
+      // Broken links: the targets don't exist (yet).
+      fs.symlinkSync(path.join(home(), "library", "newdir"), path.join(outside, "dangle"));
+      fs.symlinkSync(path.join(outside, "nowhere"), path.join(outside, "gone"));
     });
     afterEach(() => {
       fs.rmSync(outside, { recursive: true, force: true });
@@ -307,6 +310,9 @@ describe("stageSuit", () => {
       ["existing file through an outside link", () => path.join(outside, "lib", "skills", "s", "run.sh"), true],
       ["'..' after a link, existing file", () => `${outside}/s/../../skills/s/run.sh`, true],
       ["'..' after a link, missing file", () => `${outside}/s/../../skills/s/nope.sh`, true],
+      ["a file behind a broken link into the home", () => path.join(outside, "dangle", "x.sh"), true],
+      ["a broken link into the home", () => path.join(outside, "dangle"), true],
+      ["a broken link to a missing outside path", () => path.join(outside, "gone", "x.sh"), true],
       ["'..' in a ~/ path", () => "~/.claude/skills/x/../../rules/r.md", true],
       ["'..' in a plain absolute path", () => "/usr/bin/../bin/env", true],
       ["case variant into the library", () => path.join(upHome(), "library", "skills", "s", "run.sh"), insensitive],
@@ -317,7 +323,7 @@ describe("stageSuit", () => {
     it.each(refused.filter(([, , on]) => on).map(([label, ref]) => [label, ref] as const))("refuses %s", async (_label, ref) => {
       writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(ref())}}\n`);
       await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(
-        /x-claude\.statusLine\.command: (x-blocks can't reference files|an absolute x- path can't contain '\.\.')/,
+        /x-claude\.statusLine\.command: (x-blocks can't reference files|an absolute x- path can't contain '\.\.'|an x- path can't go through a broken link)/,
       );
       expect(staged()).toEqual([]);
     });
