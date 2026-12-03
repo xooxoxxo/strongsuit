@@ -1,0 +1,472 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { detectDeps, type DepRecord } from "../../src/core/deps/detect.js";
+import {
+  defaultResolver,
+  MIN_RELEASE_AGE_DAYS,
+  verifyDepArtifact,
+  type DepResolveOptions,
+  type Fetcher,
+  type IntegrityResolver,
+  type Runner,
+} from "../../src/core/deps/resolve.js";
+import { sha256Hex } from "../../src/core/hash.js";
+import { depsDir } from "../../src/core/home.js";
+import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
+
+const home = useTempHome();
+const now = new Date("2026-12-03T00:00:00Z"), old = "2026-11-01T00:00:00Z", young = "2026-12-01T00:00:00Z";
+const CUTOFF = "2026-11-28T00:00:00.000Z";
+const posix = process.platform !== "win32";
+
+const integrityOf = (name: string) => `sha512-${Buffer.alloc(64, name).toString("base64")}`;
+
+interface FakeTreeOptions {
+  integrity?: string;
+  /** package.json `bin` per package; default `{foo: {foo: "cli.js"}}`. */
+  bins?: Record<string, Record<string, string> | string>;
+}
+
+/** Fake `npm install` output: node_modules/<n>/package.json (+ bin files) and package-lock.json. */
+function writeFakeNpmTree(prefix: string, pkgs: Record<string, string>, opts: FakeTreeOptions = {}): void {
+  const bins: Record<string, Record<string, string> | string> = opts.bins ?? { foo: { foo: "cli.js" } };
+  const packages: Record<string, unknown> = { "": { dependencies: {} } };
+  for (const [name, version] of Object.entries(pkgs)) {
+    const dir = path.join(prefix, "node_modules", name);
+    fs.mkdirSync(dir, { recursive: true });
+    const manifest: Record<string, unknown> = { name, version };
+    const bin = bins[name];
+    if (bin !== undefined) {
+      manifest.bin = bin;
+      for (const file of typeof bin === "string" ? [bin] : Object.values(bin)) {
+        fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+        fs.writeFileSync(path.join(dir, file), `#!/usr/bin/env node\n// ${name}\n`);
+      }
+    }
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(manifest));
+    packages[`node_modules/${name}`] = {
+      version,
+      resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+      integrity: opts.integrity ?? integrityOf(name),
+    };
+  }
+  fs.writeFileSync(path.join(prefix, "package-lock.json"), JSON.stringify({ name: "x", lockfileVersion: 3, requires: true, packages }));
+}
+
+const npmRun = (pkgs: Record<string, string>, opts: FakeTreeOptions = {}): Runner => (bin, args) => {
+  const prefix = args[args.indexOf("--prefix") + 1];
+  writeFakeNpmTree(prefix, pkgs, opts);
+  return { status: 0, stdout: "", stderr: "" };
+};
+const times = (t: Record<string, string>): Fetcher => async (url) => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ time: { [url.endsWith("/dep") ? "2.0.0" : "1.2.3"]: t[url.split("/").pop()!] } }),
+});
+const resolve = (r: IntegrityResolver, cmd: string, args: string[], over: Partial<DepResolveOptions> = {}) =>
+  r.resolve(detectDeps("mcp:s", cmd, args), { mode: "prefetch", now, suitRoots: {}, ...over });
+
+/** Entries of depsDir(), or [] when it doesn't exist. */
+const depsEntries = () => (fs.existsSync(depsDir()) ? fs.readdirSync(depsDir()) : []);
+
+describe("dependency prefetch and age gate (plan Task 12)", () => {
+  it("uses a 5-day gate", () => {
+    expect(MIN_RELEASE_AGE_DAYS).toBe(5);
+  });
+
+  it("prefetches the package and its full closure, read-only, with --before the cutoff (Q1, Q4)", async () => {
+    const calls: string[][] = [];
+    const r = defaultResolver({ run: (b, a) => { calls.push([b, ...a]); return npmRun({ foo: "1.2.3", dep: "2.0.0" })(b, a); }, fetch: times({ foo: old, dep: old }) });
+    const [dep] = await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(dep).toMatchObject({
+      status: "pinned",
+      closure: [
+        { name: "dep", version: "2.0.0", integrity: integrityOf("dep"), publishedAt: old },
+        { name: "foo", version: "1.2.3", integrity: integrityOf("foo"), publishedAt: old },
+      ],
+    });
+    expect(dep.ageOverride).toBeUndefined();
+    expect(calls[0]).toContain("--before=2026-11-28T00:00:00.000Z");
+    expect(calls[0]).toContain("--ignore-scripts");
+    expect(calls[0][0]).toBe("npm");
+    expect(dep.artifact!.entry).toBe("node_modules/foo/cli.js");
+    expect(dep.artifact!.id).toBe(dep.artifact!.treeHash.slice(0, 32));
+    const dir = path.join(depsDir(), dep.artifact!.id);
+    expect(fs.existsSync(path.join(dir, dep.artifact!.entry))).toBe(true);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))).toEqual({ name: "strongsuit-prefetch-root", private: true, dependencies: { foo: "1.2.3" } });
+    if (posix) expect(fs.statSync(dir).mode & 0o777).toBe(0o555);
+    if (posix) expect(fs.statSync(path.join(dir, "package.json")).mode & 0o777).toBe(0o444);
+    expect(verifyDepArtifact(dep)).toEqual({ ok: true });
+    expect(depsEntries()).toEqual([dep.artifact!.id]);
+  });
+
+  it("a young transitive dependency refuses; the override records itself (Q4)", async () => {
+    const calls: { args: string[]; env?: Record<string, string> }[] = [];
+    const run: Runner = (b, a, o) => { calls.push({ args: a, env: o?.env }); return npmRun({ foo: "1.2.3", dep: "2.0.0" })(b, a); };
+    const r = defaultResolver({ run, fetch: times({ foo: old, dep: young }) });
+    expect((await resolve(r, "npx", ["foo@1.2.3"]))[0]).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/dep@2.0.0 was published less than 5 days ago/) });
+    expect(depsEntries()).toEqual([]);
+    const [over] = await resolve(r, "npx", ["foo@1.2.3"], { allowYoungDeps: true });
+    expect(over).toMatchObject({ status: "pinned", ageOverride: true });
+    expect(calls[1].args.some((a) => a.startsWith("--before"))).toBe(false);
+    expect(calls[1].env).toMatchObject({ npm_config_min_release_age: "0" });
+  });
+
+  it("the override is not recorded when nothing young was used", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: times({ foo: old }) });
+    const [dep] = await resolve(r, "npx", ["foo@1.2.3"], { allowYoungDeps: true });
+    expect(dep.status).toBe("pinned");
+    expect("ageOverride" in dep).toBe(false);
+  });
+
+  it("a version published after the cutoff (ETARGET) names the gate and the override", async () => {
+    const r = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "npm error code ETARGET\nnpm error notarget No matching version found for foo@1.2.3" }), fetch: times({}) });
+    expect((await resolve(r, "npx", ["foo@1.2.3"]))[0]).toEqual({
+      ...detectDeps("mcp:s", "npx", ["foo@1.2.3"])[0],
+      status: "unpinned",
+      reason: "foo@1.2.3 was published less than 5 days ago; pass --allow-young-deps to use it",
+    });
+    expect(depsEntries()).toEqual([]);
+  });
+
+  it("a failed install never copies stderr into the reason", async () => {
+    const r = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "401 for https://user:ghp_SECRETTOKEN@registry" }), fetch: times({}) });
+    const [dep] = await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(dep.status).toBe("unpinned");
+    expect(dep.reason).toMatch(/npm install failed \(exit 1\)/);
+    expect(dep.reason).not.toMatch(/SECRET/);
+    expect(depsEntries()).toEqual([]);
+  });
+
+  it("a malformed lockfile integrity unpins", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }, { integrity: "sha512-fake" }), fetch: times({ foo: old }) });
+    const [dep] = await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(dep).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/integrity/) });
+    expect(dep.artifact).toBeUndefined();
+    expect(depsEntries()).toEqual([]);
+  });
+
+  it("a registry without a publish time unpins", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: async () => ({ ok: true, status: 200, json: async () => ({ time: {} }) }) });
+    expect((await resolve(r, "npx", ["foo@1.2.3"]))[0]).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/publish time/) });
+    const down = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }) });
+    expect((await resolve(down, "npx", ["foo@1.2.3"]))[0]).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/503/) });
+    expect(depsEntries()).toEqual([]);
+  });
+
+  it("fetches each closure name's packument once", async () => {
+    const urls: string[] = [];
+    const fetch: Fetcher = async (url) => (urls.push(url), times({ foo: old, dep: old })(url));
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3", dep: "2.0.0" }), fetch });
+    await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(urls.sort()).toEqual(["https://registry.npmjs.org/dep", "https://registry.npmjs.org/foo"]);
+  });
+
+  it("identical content shares one copy", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: times({ foo: old }) });
+    const [a] = await resolve(r, "npx", ["foo@1.2.3"]);
+    const [b] = await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(b.artifact).toEqual(a.artifact);
+    expect(depsEntries()).toEqual([a.artifact!.id]);
+  });
+
+  it("the entry is the named bin, else the only bin, else the one named like the package", async () => {
+    const two = { foo: { "foo-a": "a.js", "foo-b": "b.js" } };
+    const fetch = times({ foo: old });
+    const named = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: two }), fetch }), "npx", ["-p", "foo@1.2.3", "foo-b"]);
+    expect(named[0].artifact!.entry).toBe("node_modules/foo/b.js");
+    const only = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: { foo: { other: "o.js" } } }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(only[0].artifact!.entry).toBe("node_modules/foo/o.js");
+    const str = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: { foo: "bin/x.js" } }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(str[0].artifact!.entry).toBe("node_modules/foo/bin/x.js");
+    const byName = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: { foo: { foo: "f.js", aux: "x.js" } } }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(byName[0].artifact!.entry).toBe("node_modules/foo/f.js");
+    const unclear = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: two }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(unclear[0]).toMatchObject({ status: "unpinned", reason: "can't tell which program to run" });
+    const none = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: {} }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(none[0]).toMatchObject({ status: "unpinned", reason: "can't tell which program to run" });
+    const escaping = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3" }, { bins: { foo: { foo: "../dep/x.js" } } }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(escaping[0].status).toBe("unpinned");
+  });
+
+  it("verifyDepArtifact catches a changed and a missing copy", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: times({ foo: old }) });
+    const [dep] = await resolve(r, "npx", ["foo@1.2.3"]);
+    const dir = path.join(depsDir(), dep.artifact!.id);
+    expect(verifyDepArtifact(dep)).toEqual({ ok: true });
+    makeWritableRecursive(dir);
+    fs.appendFileSync(path.join(dir, dep.artifact!.entry), "//x");
+    expect(verifyDepArtifact(dep)).toEqual({ ok: false, reason: "changed" });
+    fs.rmSync(dir, { recursive: true });
+    expect(verifyDepArtifact(dep)).toEqual({ ok: false, reason: "missing" });
+  });
+
+  it("verifyDepArtifact refuses a record without a copy or with a malformed id", () => {
+    const base: DepRecord = detectDeps("mcp:s", "npx", ["foo@1.2.3"])[0];
+    expect(verifyDepArtifact(base)).toEqual({ ok: false, reason: "missing" });
+    const bad = { ...base, artifact: { id: "../../etc", treeHash: "a".repeat(64), entry: "x" } };
+    expect(verifyDepArtifact(bad)).toEqual({ ok: false, reason: "changed" });
+  });
+
+  it("check mode never downloads and reuses a verified previous record", async () => {
+    const run = vi.fn(npmRun({ foo: "1.2.3" }));
+    const fetch = vi.fn(times({ foo: old }));
+    const r = defaultResolver({ run, fetch });
+    const [prev] = await resolve(r, "npx", ["foo@1.2.3"]);
+    run.mockClear();
+    fetch.mockClear();
+    expect((await resolve(r, "npx", ["foo@1.2.3"], { mode: "check", previous: [prev] }))[0]).toEqual(prev);
+    expect((await resolve(r, "npx", ["foo@1.2.4"], { mode: "check", previous: [prev] }))[0]).toMatchObject({ status: "unpinned", reason: "not prefetched yet; run suit review" });
+    expect((await resolve(r, "npx", ["foo@1.2.3"], { mode: "check" }))[0]).toMatchObject({ status: "unpinned", reason: "not prefetched yet; run suit review" });
+    const dir = path.join(depsDir(), prev.artifact!.id);
+    makeWritableRecursive(dir);
+    fs.appendFileSync(path.join(dir, prev.artifact!.entry), "//x");
+    expect((await resolve(r, "npx", ["foo@1.2.3"], { mode: "check", previous: [prev] }))[0]).toMatchObject({ status: "unpinned", reason: "dependency copy changed" });
+    fs.rmSync(dir, { recursive: true });
+    const [gone] = await resolve(r, "npx", ["foo@1.2.3"], { mode: "check", previous: [prev] });
+    expect(gone).toMatchObject({ status: "unpinned", reason: "dependency copy missing" });
+    expect(gone.artifact).toBeUndefined();
+    expect(run).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  describe("pypi", () => {
+    const H = (c: string) => `sha256:${c.repeat(64)}`;
+    const REQS = [
+      "cowsay==6.1 \\",
+      `    --hash=${H("b")} \\`,
+      `    --hash=${H("a")}`,
+      "    # via -r requirements.in",
+      "extra==2.0 \\",
+      `    --hash=${H("c")}`,
+      "",
+    ].join("\n");
+
+    function fakePython(): string {
+      const bin = path.join(home(), "pybin");
+      fs.mkdirSync(bin, { recursive: true });
+      const py = path.join(bin, "python3");
+      fs.writeFileSync(py, "#!/bin/sh\n");
+      fs.chmodSync(py, 0o755);
+      return py;
+    }
+
+    function uvRun(calls: string[][], reqs = REQS): Runner {
+      return (bin, args, opts) => {
+        calls.push([bin, ...args]);
+        const at = (p: string) => path.resolve(opts!.cwd!, p);
+        if (args[0] === "pip" && args[1] === "compile") {
+          fs.writeFileSync(at(args[args.indexOf("--output-file") + 1]), reqs);
+        } else if (args[0] === "venv") {
+          const venv = at(args[1]);
+          fs.mkdirSync(path.join(venv, "bin"), { recursive: true });
+          fs.symlinkSync(args[args.indexOf("--python") + 1], path.join(venv, "bin", "python"));
+        } else if (args[0] === "pip" && args[1] === "install") {
+          const venvBin = path.dirname(at(args[args.indexOf("--python") + 1]));
+          fs.writeFileSync(path.join(venvBin, "cowsay"), "#!/bin/sh\n");
+        } else {
+          return { status: 2, stdout: "", stderr: "unexpected" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      };
+    }
+
+    const pypiTimes = (t: Record<string, string>): Fetcher => async (url) => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        const name = url.split("/")[4];
+        return { urls: [{ upload_time_iso_8601: "2026-12-02T00:00:00.000000Z" }, { upload_time_iso_8601: t[name] }] };
+      },
+    });
+
+    it("one environment per owner with hashes and the interpreter as a host record", async () => {
+      const py = fakePython();
+      const calls: string[][] = [];
+      const urls: string[] = [];
+      const fetch: Fetcher = async (u) => (urls.push(u), pypiTimes({ cowsay: old, extra: old })(u));
+      const r = defaultResolver({ run: uvRun(calls), fetch, pathEnv: path.dirname(py) });
+      const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      expect(out).toHaveLength(3);
+      const [main, extra, interp] = out;
+      const closure = [
+        { name: "cowsay", version: "6.1", integrity: `${H("a")},${H("b")}`, publishedAt: old },
+        { name: "extra", version: "2.0", integrity: H("c"), publishedAt: old },
+      ];
+      expect(main).toMatchObject({ kind: "pypi", spec: "cowsay==6.1", status: "pinned", closure });
+      expect(main.artifact!.entry).toBe("venv/bin/cowsay");
+      expect(extra).toMatchObject({ kind: "pypi", spec: "extra==2.0", status: "pinned", closure, artifact: main.artifact });
+      expect(interp).toEqual({
+        key: `dep:mcp:s:host:${fs.realpathSync(py)}`,
+        owner: "mcp:s",
+        kind: "host",
+        spec: fs.realpathSync(py),
+        status: "pinned",
+        resolvedPath: fs.realpathSync(py),
+        addedFor: main.key,
+      });
+      // One environment: one compile, one venv, one install.
+      expect(calls.map((c) => [c[0], c[1], c[1] === "pip" ? c[2] : ""])).toEqual([["uv", "pip", "compile"], ["uv", "venv", ""], ["uv", "pip", "install"]]);
+      expect(calls[0]).toContain("--generate-hashes");
+      expect(calls[0]).toContain("--no-header");
+      expect(calls[0]).toContain(`--exclude-newer=${CUTOFF}`);
+      expect(calls[1]).toContain("--relocatable");
+      expect(calls[1][calls[1].indexOf("--python") + 1]).toBe(fs.realpathSync(py));
+      expect(calls[2]).toEqual(expect.arrayContaining(["--require-hashes", "--no-deps"]));
+      expect(urls.sort()).toEqual(["https://pypi.org/pypi/cowsay/6.1/json", "https://pypi.org/pypi/extra/2.0/json"]);
+      const dir = path.join(depsDir(), main.artifact!.id);
+      expect(fs.readlinkSync(path.join(dir, "venv", "bin", "python"))).toBe(fs.realpathSync(py));
+      expect(fs.readFileSync(path.join(dir, "requirements.in"), "utf8")).toBe("cowsay==6.1\nextra==2.0\n");
+      expect(verifyDepArtifact(main)).toEqual({ ok: true });
+
+      // Check mode reuses the environment and carries the interpreter over.
+      calls.length = 0;
+      const again = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { mode: "check", previous: out });
+      expect(again).toEqual(out);
+      expect(calls).toEqual([]);
+    });
+
+    it("a young package in the environment refuses every package of it; the override records itself", async () => {
+      const py = fakePython();
+      const calls: string[][] = [];
+      const r = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({ cowsay: old, extra: young }), pathEnv: path.dirname(py) });
+      const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      expect(out).toHaveLength(2);
+      for (const d of out) expect(d).toMatchObject({ status: "unpinned", reason: "extra@2.0 was published less than 5 days ago; pass --allow-young-deps to use it" });
+      expect(depsEntries()).toEqual([]);
+      calls.length = 0;
+      const over = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { allowYoungDeps: true });
+      expect(over[0]).toMatchObject({ status: "pinned", ageOverride: true });
+      expect(calls[0].some((a) => a.startsWith("--exclude-newer"))).toBe(false);
+    });
+
+    it("an unpinned package in the environment keeps the others from being prefetched", async () => {
+      const py = fakePython();
+      const calls: string[][] = [];
+      const r = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({}), pathEnv: path.dirname(py) });
+      const [main, extra] = await resolve(r, "uvx", ["--with", "extra", "cowsay==6.1"]);
+      expect(main).toMatchObject({ status: "unpinned", reason: "shares an environment with 'extra', which is not pinned" });
+      expect(extra).toMatchObject({ status: "unpinned", reason: "no exact version (got 'extra')" });
+      expect(calls).toEqual([]);
+    });
+
+    it("a requirement without hashes unpins", async () => {
+      const py = fakePython();
+      const r = defaultResolver({ run: uvRun([], "cowsay==6.1\n"), fetch: pypiTimes({ cowsay: old }), pathEnv: path.dirname(py) });
+      const [main] = await resolve(r, "uvx", ["cowsay==6.1"]);
+      expect(main).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/hash/) });
+      expect(depsEntries()).toEqual([]);
+    });
+
+    it("no host python unpins", async () => {
+      const empty = path.join(home(), "empty");
+      fs.mkdirSync(empty);
+      const r = defaultResolver({ run: uvRun([]), fetch: pypiTimes({}), pathEnv: empty });
+      expect((await resolve(r, "uvx", ["cowsay==6.1"]))[0]).toMatchObject({ status: "unpinned", reason: "no python3 found on PATH for the environment" });
+    });
+  });
+
+  it("host programs are approved by path only (Q2)", async () => {
+    const bin = path.join(home(), "bin");
+    fs.mkdirSync(bin);
+    const tool = path.join(bin, "tool");
+    fs.writeFileSync(tool, "v1");
+    fs.chmodSync(tool, 0o755);
+    const r = defaultResolver({ pathEnv: bin });
+    const before = await resolve(r, "tool", []);
+    fs.writeFileSync(tool, "v2");
+    expect(await resolve(r, "tool", [])).toEqual(before);
+    expect(before[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync(tool) });
+    expect(before[0].contentSha256).toBeUndefined();
+    expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
+  });
+
+  it("host lookup: a path is used directly; a missing program is not found", async () => {
+    const bin = path.join(home(), "bin");
+    fs.mkdirSync(bin);
+    const tool = path.join(bin, "tool");
+    fs.writeFileSync(tool, "v1");
+    fs.chmodSync(tool, 0o755);
+    const r = defaultResolver({ pathEnv: path.join(home(), "nowhere") });
+    expect((await resolve(r, tool, []))[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync(tool) });
+    expect((await resolve(r, "tool", []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
+    expect((await resolve(r, path.join(bin, "gone"), []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
+    if (posix) {
+      const plain = path.join(bin, "plain");
+      fs.writeFileSync(plain, "x");
+      fs.chmodSync(plain, 0o644);
+      const rr = defaultResolver({ pathEnv: bin });
+      expect((await resolve(rr, "plain", []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
+    }
+  });
+
+  it("a script outside the suit tree is content-hashed; one inside is covered by the tree (Q2)", async () => {
+    const outside = path.join(home(), "srv.js");
+    fs.writeFileSync(outside, "a");
+    const inside = writeLibraryFile("skills", "s", { "SKILL.md": "x", "srv.js": "b" });
+    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
+    const [host, out] = await resolve(r, "node", [outside]);
+    expect(host).toMatchObject({ kind: "host", status: "pinned", resolvedPath: fs.realpathSync(process.execPath) });
+    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync(outside) });
+    expect(out.contentSha256).toBe(sha256Hex("a"));
+    expect(out.inTree).toBeUndefined();
+    fs.writeFileSync(outside, "changed");
+    expect((await resolve(r, "node", [outside]))[1].contentSha256).toBe(sha256Hex("changed"));
+    const [, inn] = await resolve(r, "node", [path.join(inside, "srv.js")], { suitRoots: { "skills:s": inside } });
+    expect(inn).toMatchObject({ inTree: "skills:s/srv.js" });
+    expect(inn.contentSha256).toBeUndefined();
+    // The same in check mode: reading local files is not a download.
+    expect((await resolve(r, "node", [outside], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
+  });
+
+  it("a missing script is not found; a directory is not a script", async () => {
+    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
+    expect((await resolve(r, "node", [path.join(home(), "nope.js")]))[1]).toMatchObject({ status: "unpinned", reason: "not found" });
+    expect((await resolve(r, "node", [home()]))[1]).toMatchObject({ status: "unpinned", reason: "not a file" });
+  });
+
+  it("oci digests and records that aren't pinned pass through unchanged", async () => {
+    const r = defaultResolver({ run: () => { throw new Error("no run"); }, fetch: async () => { throw new Error("no fetch"); } });
+    const img = `img@sha256:${"a".repeat(64)}`;
+    for (const mode of ["prefetch", "check"] as const) {
+      expect(await resolve(r, "docker", ["run", img], { mode })).toEqual(detectDeps("mcp:s", "docker", ["run", img]));
+      expect(await resolve(r, "npx", ["foo@latest"], { mode })).toEqual(detectDeps("mcp:s", "npx", ["foo@latest"]));
+      expect((await resolve(r, "sh", ["-c", "x"], { mode, previous: [] }))[1]).toEqual(detectDeps("mcp:s", "sh", ["-c", "x"])[1]);
+    }
+  });
+});
+
+describe("fakeResolver (test helper)", () => {
+  it("maps host programs, and any other bare command to /usr/bin/<name> (C9)", async () => {
+    const out = await fakeResolver.resolve(
+      [...detectDeps("mcp:a", "node", []), ...detectDeps("mcp:b", "jq", []), ...detectDeps("hook:x", "a", [])],
+      { mode: "prefetch", suitRoots: {} },
+    );
+    expect(out.map((d) => [d.status, d.resolvedPath])).toEqual([
+      ["pinned", "/usr/bin/node"],
+      ["pinned", "/usr/bin/jq"],
+      ["pinned", "/usr/bin/a"],
+    ]);
+    const [missing] = await fakeResolver.resolve(detectDeps("mcp:c", "/nonexistent/tool", []), { mode: "prefetch", suitRoots: {} });
+    expect(missing).toMatchObject({ status: "unpinned", reason: "not found" });
+  });
+
+  it("gives packages a real one-file copy with valid-shaped digests, and reuses it in check mode", async () => {
+    const [npm] = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "prefetch", suitRoots: {} });
+    expect(npm).toMatchObject({ status: "pinned", artifact: { entry: "bin.js" } });
+    expect(npm.closure![0].integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+    expect(Date.parse(npm.closure![0].publishedAt)).toBeLessThan(Date.now() - MIN_RELEASE_AGE_DAYS * 86_400_000);
+    expect(verifyDepArtifact(npm)).toEqual({ ok: true });
+    const [py] = await fakeResolver.resolve(detectDeps("mcp:b", "uvx", ["cow==1.0"]), { mode: "prefetch", suitRoots: {} });
+    expect(py.closure![0].integrity).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(py.artifact!.id).not.toBe(npm.artifact!.id);
+    expect(verifyDepArtifact(py)).toEqual({ ok: true });
+    const again = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "check", suitRoots: {}, previous: [npm] });
+    expect(again).toEqual([npm]);
+    const outside = path.join(home(), "s.js");
+    fs.writeFileSync(outside, "z");
+    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [outside]), { mode: "check", suitRoots: {} });
+    expect(script.contentSha256).toBe(sha256Hex("z"));
+  });
+});

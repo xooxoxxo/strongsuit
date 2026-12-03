@@ -2,8 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
-import { libraryDir, suitsDir } from "../../src/core/home.js";
-import { makeWritableRecursive } from "../../src/core/publish.js";
+import type { DepRecord } from "../../src/core/deps/detect.js";
+import { defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
+import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
+import { makeWritableRecursive, publishDir } from "../../src/core/publish.js";
+import { treeHash, walkTree } from "../../src/core/tree.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
@@ -86,3 +89,62 @@ export function hook(command: string, extra: Partial<HookV2> = {}): HookV2 {
 export function perms(doc: unknown): Permissions {
   return parsePermissions(doc, "f");
 }
+
+const FAKE_HOSTS: Record<string, string> = { node: "/usr/bin/node", jq: "/usr/bin/jq" };
+const FAKE_PUBLISHED = "2020-01-01T00:00:00.000Z";
+const FAKE_NPM_INTEGRITY = `sha512-${"A".repeat(86)}==`;
+const FAKE_PYPI_HASH = `sha256:${"0".repeat(64)}`;
+
+function fakeHost(dep: DepRecord): DepRecord {
+  if (/[\\/]/.test(dep.spec)) {
+    // C9: an explicit path is checked on disk, so "not found" stays testable.
+    if (!fs.existsSync(dep.spec)) return { ...dep, status: "unpinned", reason: "not found" };
+    return { ...dep, resolvedPath: fs.realpathSync(dep.spec) };
+  }
+  // C9: any other bare command resolves to /usr/bin/<name>.
+  return { ...dep, resolvedPath: FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}` };
+}
+
+/** A real one-file copy (`bin.js`) in depsDir() with a correct tree hash. */
+function fakeCopy(dep: DepRecord): DepRecord {
+  fs.mkdirSync(depsDir(), { recursive: true });
+  const tmp = fs.mkdtempSync(path.join(depsDir(), ".tmp-"));
+  fs.writeFileSync(path.join(tmp, "bin.js"), `// ${dep.kind} ${dep.spec}\n`);
+  const hash = treeHash(walkTree(tmp, { recordExternalLinks: true }));
+  const id = hash.slice(0, 32);
+  publishDir(tmp, path.join(depsDir(), id), (d) => treeHash(walkTree(d, { recordExternalLinks: true })) === hash);
+  const integrity = dep.kind === "npm" ? FAKE_NPM_INTEGRITY : FAKE_PYPI_HASH;
+  return {
+    ...dep,
+    artifact: { id, treeHash: hash, entry: "bin.js" },
+    closure: [{ name: dep.name!, version: dep.version!, integrity, publishedAt: FAKE_PUBLISHED }],
+  };
+}
+
+/**
+ * An IntegrityResolver without network or host lookups: host programs from a
+ * fixed map (any other bare command is `/usr/bin/<name>`), packages get a
+ * one-file copy at prefetch, everything else (scripts, check mode, oci) is
+ * the real resolver's.
+ */
+export const fakeResolver: IntegrityResolver = {
+  async resolve(deps, opts) {
+    const real = defaultResolver({
+      run: () => {
+        throw new Error("fakeResolver runs nothing");
+      },
+      fetch: async () => {
+        throw new Error("fakeResolver fetches nothing");
+      },
+      pathEnv: "",
+    });
+    const out: DepRecord[] = [];
+    for (const dep of deps) {
+      if (dep.status !== "pinned") out.push(dep);
+      else if (dep.kind === "host") out.push(fakeHost(dep));
+      else if ((dep.kind === "npm" || dep.kind === "pypi") && opts.mode === "prefetch") out.push(fakeCopy(dep));
+      else out.push(...(await real.resolve([dep], opts)));
+    }
+    return out;
+  },
+};

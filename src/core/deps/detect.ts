@@ -43,6 +43,11 @@ export interface DepRecord {
   contentSha256?: string;
   /** script inside a suit component: `"<kind>:<name>/<path>"`. */
   inTree?: string;
+  /**
+   * A record added at prefetch (the pypi interpreter): the key of the record
+   * it belongs to. Check mode carries it over when that record is reused.
+   */
+  addedFor?: string;
 }
 
 export const INTERPRETERS: readonly string[] = Object.freeze([
