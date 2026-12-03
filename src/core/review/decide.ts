@@ -58,7 +58,10 @@ async function defaultConfirm(p: Pending): Promise<boolean> {
 
 /** The item as the owner sees it before deciding: a diff when changed, a notice when removed. */
 function render(p: Pending): string {
-  if (p.state === "changed") return renderItem({ ...p.item, detail: lineDiff(p.previousDetail ?? "", p.item.detail) });
+  if (p.state === "changed") {
+    if (p.previousDetail === undefined) return `${renderItem(p.item)}\n  ${chalk.yellow("(previous detail unknown)")}`;
+    return renderItem({ ...p.item, detail: lineDiff(p.previousDetail, p.item.detail) });
+  }
   if (p.state === "removed") return `${renderItem(p.item)}\n  ${chalk.yellow("will be removed")}`;
   return renderItem(p.item);
 }
@@ -104,14 +107,45 @@ export async function decide(pending: Pending[], opts: DecideOptions): Promise<D
   return out;
 }
 
+/** Above this many table cells, `lineDiff` stops looking for common lines. */
+const MAX_DIFF_CELLS = 4_000_000;
+
 /**
  * A line diff over the longest common subsequence, keeping order and
  * duplicates. Each line is prefixed `  ` (kept), `- ` (only in `before`) or
  * `+ ` (only in `after`). On a tie a deletion is written before an insertion.
+ *
+ * Common leading and trailing lines are stripped first. If the rest would
+ * need more than `MAX_DIFF_CELLS` table cells, every remaining `before` line
+ * is printed as `- ` and every remaining `after` line as `+ `: still in full,
+ * just without alignment, so a huge item can't stall or exhaust memory.
  */
 export function lineDiff(before: string, after: string): string {
   const a = before.split("\n");
   const b = after.split("\n");
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const lines: string[] = a.slice(0, start).map((l) => `  ${l}`);
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  if (midA.length * midB.length > MAX_DIFF_CELLS) {
+    for (const l of midA) lines.push(`- ${l}`);
+    for (const l of midB) lines.push(`+ ${l}`);
+  } else {
+    lines.push(...lcsDiff(midA, midB));
+  }
+  for (const l of a.slice(endA)) lines.push(`  ${l}`);
+  return lines.join("\n");
+}
+
+/** The LCS diff of two line lists, from a suffix table. */
+function lcsDiff(a: string[], b: string[]): string[] {
   const w = b.length + 1;
   // lcs[i*w + j] = LCS length of a[i..] and b[j..].
   const lcs = new Uint32Array((a.length + 1) * w);
@@ -135,5 +169,5 @@ export function lineDiff(before: string, after: string): string {
   }
   while (i < a.length) lines.push(`- ${a[i++]}`);
   while (j < b.length) lines.push(`+ ${b[j++]}`);
-  return lines.join("\n");
+  return lines;
 }

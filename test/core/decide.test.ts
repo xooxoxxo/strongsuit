@@ -117,6 +117,37 @@ describe("decide", () => {
     expect(out).toContain("\\x1b[2Jx\\u202e");
   });
 
+  it("local origin wins over yes for a new yellow item", async () => {
+    const d = await decide([p("yellow")], { origin: "local", yes: true, interactive: false, print: () => {} });
+    expect(d[0]).toMatchObject({ approved: true, via: "local-origin" });
+  });
+
+  it("a changed item without a previous detail says so instead of diffing against nothing", async () => {
+    const log: string[] = [];
+    const pend: Pending = { item: item("yellow"), state: "changed" };
+    const d = await decide([pend], { origin: "remote", interactive: false, print: (l) => log.push(l) });
+    const out = log.join("\n");
+    expect(out).toContain("(previous detail unknown)");
+    expect(out).toContain("    DETAIL yellow");
+    expect(out).not.toMatch(/^    - $/m);
+    expect(out).not.toContain("+ DETAIL");
+    expect(d[0]).toMatchObject({ approved: false, via: "refused-noninteractive" });
+  });
+
+  it("a huge changed item is still printed and refused without a TTY, quickly", async () => {
+    const before = Array.from({ length: 50000 }, (_, i) => `old ${i}`).join("\n");
+    const after = Array.from({ length: 50000 }, (_, i) => `new ${i}`).join("\n");
+    const it0: ReviewItemV2 = { ...item("yellow"), detail: after, hash: sha256Hex(after) };
+    const log: string[] = [];
+    const t = Date.now();
+    const d = await decide([{ item: it0, state: "changed", previousDetail: before }], { origin: "local", yes: true, interactive: false, print: (l) => log.push(l) });
+    expect(Date.now() - t).toBeLessThan(3000);
+    expect(d[0]).toMatchObject({ approved: false, via: "refused-noninteractive" });
+    const out = log.join("\n");
+    expect(out).toContain("    - old 49999");
+    expect(out).toContain("    + new 0");
+  }, 10000);
+
   it("returns one decision per pending item, in order, and nothing for an empty list", async () => {
     expect(await decide([], { origin: "remote", interactive: false, print: () => {} })).toEqual([]);
     const items = [p("yellow"), p("orange"), p("yellow", "removed")];
@@ -134,5 +165,28 @@ describe("lineDiff", () => {
     expect(lineDiff("x", "x\ny")).toBe("  x\n+ y");
     expect(lineDiff("x\ny", "y")).toBe("- x\n  y");
     expect(lineDiff("a\nb", "c")).toBe("- a\n- b\n+ c");
+  });
+
+  it("trims common lines, so a small change in a large text diffs exactly", () => {
+    const base = Array.from({ length: 20000 }, (_, i) => `l${i}`);
+    const changed = [...base];
+    changed[10000] = "CHANGED";
+    const t = Date.now();
+    const out = lineDiff(base.join("\n"), changed.join("\n")).split("\n");
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect(out).toHaveLength(20001);
+    expect(out[9999]).toBe("  l9999");
+    expect(out[10000]).toBe("- l10000");
+    expect(out[10001]).toBe("+ CHANGED");
+    expect(out[20000]).toBe("  l19999");
+  });
+
+  it("above the cell cap, prints every remaining line as removed then added", () => {
+    const a = Array.from({ length: 20000 }, (_, i) => `a${i}`);
+    const b = Array.from({ length: 20000 }, (_, i) => `b${i}`);
+    const t = Date.now();
+    const out = lineDiff(["same", ...a, "end"].join("\n"), ["same", ...b, "end"].join("\n"));
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect(out).toBe(["  same", ...a.map((x) => `- ${x}`), ...b.map((x) => `+ ${x}`), "  end"].join("\n"));
   });
 });
