@@ -208,3 +208,12 @@ export async function builtFrom(layers: Record<string, LayerFixture>, spec: stri
   const resolved = resolveLayers(parseLayerSpec(spec), snapshotLoader(snaps), opts);
   return buildSuit(resolved, snaps, opts);
 }
+
+/**
+ * A `builtFrom` suit (layer `p`) whose manifest has only this `permissions`
+ * block. A scalar axis value sets all four scopes, as in the manifest.
+ */
+export async function builtWithPermissions(permissions: Record<string, unknown>): Promise<BuiltSuit> {
+  // JSON is valid YAML flow syntax, so the block is written as given.
+  return builtFrom({ p: { yaml: `permissions: ${JSON.stringify(permissions)}\n`, skills: {} } }, "p");
+}
