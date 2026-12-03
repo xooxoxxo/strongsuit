@@ -153,6 +153,20 @@ function removeTmp(dir: string): void {
 }
 
 /**
+ * The content digest a snapshot of `body` with the staged trees named in
+ * `keepTrees` gets: `digestOf({ body, trees: <key → treeHash> })`, keys
+ * sorted and de-duplicated. Throws on a key the stage doesn't have.
+ */
+export function snapshotDigest(stage: Stage, body: SnapshotBody, keepTrees: string[]): string {
+  const hashes: Record<string, string> = Object.create(null);
+  for (const key of [...new Set(keepTrees)].sort()) {
+    if (!Object.hasOwn(stage.trees, key)) throw new Error(`${key}: not a staged tree`);
+    hashes[key] = stage.trees[key].hash;
+  }
+  return digestOf({ body, trees: hashes });
+}
+
+/**
  * Publishes `approved` with the staged trees named in `keepTrees`
  * (`<kind>:<name>` keys) as a read-only snapshot, and returns its ref.
  * Consumes the stage: it is discarded whether publication succeeds or not.
@@ -171,12 +185,7 @@ export function publishSnapshot(stage: Stage, approved: SnapshotBody, keepTrees:
       if (!stage.hookIds.includes(id)) throw new Error(`snapshot body: hookIds names '${id}', which the stage doesn't have`);
     }
     const keys = [...new Set(keepTrees)].sort();
-    const hashes: Record<string, string> = Object.create(null);
-    for (const key of keys) {
-      if (!Object.hasOwn(stage.trees, key)) throw new Error(`${key}: not a staged tree`);
-      hashes[key] = stage.trees[key].hash;
-    }
-    const digest = digestOf({ body: approved, trees: hashes });
+    const digest = snapshotDigest(stage, approved, keys);
     const ref: SnapshotRef = { suit: stage.suit, id: digest.slice(0, 16), digest };
 
     const suitDir = path.join(snapshotsDir(), stage.suit);

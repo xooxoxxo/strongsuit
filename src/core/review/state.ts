@@ -39,8 +39,11 @@ function typeOfKey(key: string): ItemType {
  * hash; carries the approved detail), then `removed` (pinned keys the plan no
  * longer has, in lock order). A removed item keeps the pinned detail, hash and
  * `restriction`, which is all `decide` looks at for it (C25).
+ *
+ * `held` names the owners the stage holds inactive: they are still listed,
+ * so a pin for one is not `removed` (its pin is carried forward).
  */
-export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined): Pending[] {
+export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined, held: Iterable<string> = []): Pending[] {
   const pinned = lock?.items ?? {};
   const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
   const out: Pending[] = [];
@@ -48,7 +51,7 @@ export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined): 
     if (!has(item.key)) out.push({ item, state: "new" });
     else if (pinned[item.key].hash !== item.hash) out.push({ item, state: "changed", previousDetail: pinned[item.key].detail });
   }
-  const live = new Set(items.map((i) => i.key));
+  const live = new Set([...items.map((i) => i.key), ...held]);
   for (const key of Object.keys(pinned)) {
     if (live.has(key)) continue;
     const p = pinned[key];

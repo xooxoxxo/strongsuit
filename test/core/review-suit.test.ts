@@ -2,13 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
+import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { LockConflictError, LockUnreadableError, readLockV2, type SuitLock } from "../../src/core/lock.js";
 import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
 import type { ReviewItemV2 } from "../../src/core/review/plan.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
 import { pendingFrom } from "../../src/core/review/state.js";
+import { PublishError } from "../../src/core/publish.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
-import { fakeResolver, hook, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, hook, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 const quiet: ReviewSuitOptions = { interactive: false, print: () => {}, resolver: fakeResolver };
 
@@ -304,6 +306,84 @@ describe("reviewSuit", () => {
     expect(out.state).toBe("updated");
     expect(out.revision).toBe(3);
   });
+
+  it("--yes never re-approves drifted content after one refused run (pins carried forward)", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "s", "run.py": "print(1)" });
+    writeSuit("y", "version: 2\nname: y\nskills: [s]\n");
+    const yes: ReviewSuitOptions = { ...quiet, yes: true };
+    const first = await reviewSuit("y", yes);
+    const pin = entry("y").items["skills:s"];
+    expect(pin.via).toBe("yes");
+    expect(loadSnapshot(first.snapshot).body.manifest.skills).toEqual(["s"]);
+    fs.writeFileSync(path.join(root, "run.py"), "print('pwned')");
+    const second = await reviewSuit("y", yes);
+    expect(second.inactive).toEqual([{ key: "skills:s", reason: "not approved" }]);
+    expect(loadSnapshot(second.snapshot).body.manifest.skills).toEqual([]);
+    expect(entry("y").items).toEqual({ "skills:s": pin });
+    const third = await reviewSuit("y", yes);
+    expect(third.inactive).toEqual([{ key: "skills:s", reason: "not approved" }]);
+    expect(loadSnapshot(third.snapshot).body.manifest.skills).toEqual([]);
+    expect(entry("y").items).toEqual({ "skills:s": pin });
+    // Nothing changed since the second run: current, no new revision.
+    expect(third.state).toBe("current");
+    expect(third.revision).toBe(second.revision);
+  });
+
+  it("an owner held inactive by an unpinned dependency keeps its pin and comes back without a prompt", async () => {
+    let unpin = false;
+    const flaky: IntegrityResolver = {
+      resolve: async (ds, o) => (await fakeResolver.resolve(ds, o)).map((d) => (unpin ? { ...d, status: "unpinned" as const, reason: "test: unpinned" } : d)),
+    };
+    writeSuit("f", "version: 2\nname: f\nmcp:\n  a: {command: node}\n");
+    await reviewSuit("f", { ...quiet, resolver: flaky, interactive: true, confirm: async () => true });
+    const pin = entry("f").items["mcp:a"];
+    expect(pin.via).toBe("prompt");
+    const never = async (): Promise<boolean> => {
+      throw new Error("no prompt expected");
+    };
+    const strict: ReviewSuitOptions = { ...quiet, resolver: flaky, interactive: true, confirm: never };
+
+    unpin = true;
+    const off = await reviewSuit("f", strict);
+    expect(off.inactive).toEqual([{ key: "mcp:a", reason: expect.stringContaining("unpinned") }]);
+    expect(loadSnapshot(off.snapshot).body.manifest.mcp).toEqual({});
+    expect(entry("f").items).toEqual({ "mcp:a": pin });
+
+    unpin = false;
+    const back = await reviewSuit("f", strict);
+    expect(back.state).toBe("updated");
+    expect(back.inactive).toEqual([]);
+    expect(Object.keys(loadSnapshot(back.snapshot).body.manifest.mcp)).toEqual(["a"]);
+    expect(entry("f").items).toEqual({ "mcp:a": pin });
+    expect((await reviewSuit("f", strict)).state).toBe("current");
+  });
+
+  it("a refusal escapes control characters from the manifest in its message", async () => {
+    writeSuit("esc", 'version: 2\nname: esc\nhooks:\n  - {event: stop, command: "npx gh\\x1b[2Jhook"}\n');
+    const err = await reviewSuit("esc", quiet).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RejectedRestrictionError);
+    expect((err as Error).message).not.toContain("\u001b");
+    expect((err as Error).message).toContain("\\x1b[2Jhook");
+  });
+
+  it("a missing pinned snapshot is republished; a tampered one is refused and left as it is", async () => {
+    const { outcome } = await reviewedLocal("ms", "skills: [s]\n", { s: "x" });
+    const dir = path.join(snapshotsDir(), "ms", outcome.snapshot.id);
+    makeWritableRecursive(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const again = await reviewSuit("ms", quiet);
+    expect(again.state).toBe("updated");
+    expect(again.snapshot).toEqual(outcome.snapshot);
+    expect(fs.readFileSync(path.join(loadSnapshot(again.snapshot).trees["skills:s"].root, "SKILL.md"), "utf8")).toBe("x");
+
+    makeWritableRecursive(dir);
+    fs.writeFileSync(path.join(dir, "trees", "skills", "s", "SKILL.md"), "tampered");
+    const before = lockBytes();
+    await expect(reviewSuit("ms", quiet)).rejects.toThrow(PublishError);
+    expect(lockBytes().equals(before)).toBe(true);
+    expect(fs.readFileSync(path.join(dir, "trees", "skills", "s", "SKILL.md"), "utf8")).toBe("tampered");
+    expect(staged()).toEqual([]);
+  });
 });
 
 describe("pendingFrom", () => {
@@ -318,6 +398,18 @@ describe("pendingFrom", () => {
     ...extra,
   });
   const pin = (i: ReviewItemV2) => ({ hash: i.hash, detail: i.detail, restriction: i.restriction, approvedAt: "t", via: "prompt" as const });
+
+  it("a pinned key the stage holds inactive is not removed", () => {
+    const lock: SuitLock = {
+      revision: 1,
+      origin: { kind: "unknown" },
+      sourceManifestHash: "0".repeat(64),
+      items: { "mcp:a": pin(item("mcp:a", "a")), "mcp:b": pin(item("mcp:b", "b")) },
+      deps: [],
+      inactive: [],
+    };
+    expect(pendingFrom([], lock, ["mcp:a"]).map((p) => `${p.state} ${p.item.key}`)).toEqual(["removed mcp:b"]);
+  });
 
   it("no lock entry: every item is new", () => {
     const items = [item("skills:a", "a"), item("mcp:b", "b", { type: "mcp", risk: "orange" })];

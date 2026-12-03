@@ -13,7 +13,10 @@
  *   Ctrl-C included), discards the stage and leaves the lock and the
  *   previous snapshot as they were.
  * - Rejected optional hooks, file components and MCP servers are dropped and
- *   recorded inactive as "not approved".
+ *   recorded inactive as "not approved". Their previous pins, and the pins of
+ *   owners the stage holds inactive, are carried forward unchanged, so a
+ *   refused change still shows as changed next time (`--yes` can't approve it).
+ * - A review that would change nothing returns `current` without committing.
  *
  * Replaces legacy `up.ts` `reviewSuit` and the delta review in `sync.ts`.
  * An entry without pins no longer counts as "trusted local": only the lock's
@@ -21,15 +24,15 @@
  */
 
 import { defaultResolver, type IntegrityResolver } from "../deps/resolve.js";
-import { digestOf } from "../hash.js";
+import { canonicalJson } from "../hash.js";
 import { lockFilePath } from "../home.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
 import type { FileKind, ManifestV2 } from "../manifest/types.js";
-import { loadSnapshot, publishSnapshot, SnapshotTamperError } from "../snapshot.js";
+import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError } from "../snapshot.js";
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
 import { discardStage, stageSuit, type Stage, type StageSource } from "../stage.js";
 import { decide, type DecideOptions, type Pending } from "./decide.js";
-import { buildPlan } from "./plan.js";
+import { buildPlan, escapeText } from "./plan.js";
 import { pendingFrom } from "./state.js";
 
 export interface ReviewSuitOptions {
@@ -55,12 +58,15 @@ export interface ReviewOutcome {
   revision: number;
 }
 
-/** The suit was refused: the lock and the previous snapshot are unchanged. */
+/**
+ * The suit was refused: the lock and the previous snapshot are unchanged.
+ * Keys and reasons can carry manifest text, so the message escapes them.
+ */
 export class RejectedRestrictionError extends Error {
   readonly keys: string[];
   constructor(refused: { key: string; reason: string }[]) {
     super(
-      `suit refused; the lock and the previous snapshot are unchanged:\n  ${refused.map((r) => `${r.key}: ${r.reason}`).join("\n  ")}`,
+      `suit refused; the lock and the previous snapshot are unchanged:\n  ${refused.map((r) => `${escapeText(r.key)}: ${escapeText(r.reason)}`).join("\n  ")}`,
     );
     this.name = "RejectedRestrictionError";
     this.keys = refused.map((r) => r.key);
@@ -111,14 +117,7 @@ function approvedBody(stage: Stage, rejected: string[]): { body: SnapshotBody; k
   };
 }
 
-/** The digest `publishSnapshot` would give `body` with the trees in `keep`. */
-function digestFor(stage: Stage, body: SnapshotBody, keep: string[]): string {
-  const trees: Record<string, string> = Object.create(null);
-  for (const key of [...new Set(keep)].sort()) trees[key] = stage.trees[key].hash;
-  return digestOf({ body, trees });
-}
-
-/** True when the snapshot loads and verifies; a missing or tampered one is republished (or refused there). */
+/** True when the snapshot loads and verifies. A missing one is republished; publishing over a tampered one is refused. */
 function snapshotIntact(ref: SnapshotRef): boolean {
   try {
     loadSnapshot(ref);
@@ -163,21 +162,13 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     const blocked = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:"));
     if (blocked.length > 0) throw new RejectedRestrictionError(blocked.map((i) => ({ key: i.key, reason: i.reason })));
 
-    // 3. Plan, and what is pending against the lock.
+    // 3. Plan, and what is pending against the lock. Owners the stage holds
+    // inactive are still listed: their pins are not removed.
     const items = buildPlan(stage);
-    const pending = pendingFrom(items, entry);
+    const held = stage.inactive.map((i) => i.key);
+    const pending = pendingFrom(items, entry, held);
 
-    // 4. Nothing pending and the snapshot already holds exactly this: current.
-    if (pending.length === 0 && entry?.snapshot !== undefined && entry.sourceManifestHash === stage.sourceManifestHash) {
-      const { body, keep } = approvedBody(stage, []);
-      if (digestFor(stage, body, keep) === entry.snapshot.digest && snapshotIntact(entry.snapshot)) {
-        consumed = true;
-        discardStage(stage);
-        return { state: "current", snapshot: entry.snapshot, inactive: publicInactive(body.inactive), warnings, revision: entry.revision };
-      }
-    }
-
-    // 5. Decide, one item at a time.
+    // 4. Decide, one item at a time (nothing is printed when nothing is pending).
     const decideOpts: DecideOptions = { origin: origin.kind };
     if (opts.yes !== undefined) decideOpts.yes = opts.yes;
     if (opts.interactive !== undefined) decideOpts.interactive = opts.interactive;
@@ -185,7 +176,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     if (opts.print !== undefined) decideOpts.print = opts.print;
     const decisions = await decide(pending, decideOpts);
 
-    // 6. A rejected restriction, or a rejected manifest item (ruling 19b), refuses the suit.
+    // 5. A rejected restriction, or a rejected manifest item (ruling 19b), refuses the suit.
     const refused = decisions.filter((d) => !d.approved && (d.item.restriction || d.item.type === "manifest"));
     if (refused.length > 0) {
       throw new RejectedRestrictionError(
@@ -193,34 +184,55 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       );
     }
 
-    // 7. The approved body. Only live items reach here rejected (removals of optional items are approved).
+    // 6. The approved body. Only live items reach here rejected (removals of optional items are approved).
     const rejected = decisions.filter((d) => !d.approved && d.state !== "removed").map((d) => d.item.key);
     const { body, keep } = approvedBody(stage, rejected);
+    const inactive = publicInactive(body.inactive);
 
-    // 8. Publish; this consumes the stage whatever happens.
-    consumed = true;
-    const snapshot = publishSnapshot(stage, body, keep);
-
-    // 9. Commit: pins for every kept item, the new approvals stamped now.
+    // 7. Pins: new approvals stamped now; every other pin of a key still
+    // listed (unchanged, rejected, or held inactive) carried forward as it
+    // was, so a refusal never drops a pin and --yes can't re-approve drift.
     const now = new Date().toISOString();
     const fresh = new Map(decisions.filter((d) => d.approved && d.state !== "removed").map((d) => [d.item.key, d]));
-    const off = new Set(rejected);
+    const pinnedBefore = (key: string): PinnedItem | undefined =>
+      entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
     const pins: Record<string, PinnedItem> = Object.create(null);
     for (const item of items) {
-      if (off.has(item.key)) continue;
       const d = fresh.get(item.key);
+      const old = pinnedBefore(item.key);
       if (d !== undefined) {
         // decide never approves with "refused-noninteractive".
         pins[item.key] = { hash: item.hash, detail: item.detail, restriction: item.restriction, approvedAt: now, via: d.via };
-      } else {
-        // Not pending, so pinned with this very hash.
-        const old = entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, item.key) ? entry.items[item.key] : undefined;
-        if (old === undefined || old.hash !== item.hash) throw new Error(`${item.key}: neither pinned nor decided`);
+      } else if (old !== undefined) {
         pins[item.key] = old;
+      } else if (!rejected.includes(item.key)) {
+        throw new Error(`${item.key}: neither pinned nor decided`);
       }
     }
-    const inactive = publicInactive(body.inactive);
-    // 10. A LockConflictError propagates: another review won; run again.
+    for (const key of held) {
+      const old = pinnedBefore(key);
+      if (old !== undefined) pins[key] = old;
+    }
+
+    // 8. Nothing would change: the snapshot already holds exactly this body,
+    // and the pins and inactive list are the lock's. Current; no commit.
+    if (
+      entry?.snapshot !== undefined &&
+      snapshotDigest(stage, body, keep) === entry.snapshot.digest &&
+      canonicalJson(pins) === canonicalJson(entry.items) &&
+      canonicalJson(inactive) === canonicalJson(entry.inactive) &&
+      snapshotIntact(entry.snapshot)
+    ) {
+      consumed = true;
+      discardStage(stage);
+      return { state: "current", snapshot: entry.snapshot, inactive, warnings, revision: entry.revision };
+    }
+
+    // 9. Publish; this consumes the stage whatever happens.
+    consumed = true;
+    const snapshot = publishSnapshot(stage, body, keep);
+
+    // 10. Commit. A LockConflictError propagates: another review won; run again.
     const written = commitSuitLock(name, revision, {
       origin,
       sourceManifestHash: stage.sourceManifestHash,
