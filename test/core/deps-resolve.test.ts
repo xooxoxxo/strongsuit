@@ -5,6 +5,7 @@ import { detectDeps, type DepRecord } from "../../src/core/deps/detect.js";
 import {
   defaultResolver,
   MIN_RELEASE_AGE_DAYS,
+  toolEnv,
   verifyDepArtifact,
   type DepResolveOptions,
   type Fetcher,
@@ -59,11 +60,12 @@ const npmRun = (pkgs: Record<string, string>, opts: FakeTreeOptions = {}): Runne
   writeFakeNpmTree(prefix, pkgs, opts);
   return { status: 0, stdout: "", stderr: "" };
 };
-const times = (t: Record<string, string>): Fetcher => async (url) => ({
-  ok: true,
-  status: 200,
-  json: async () => ({ time: { [url.endsWith("/dep") ? "2.0.0" : "1.2.3"]: t[url.split("/").pop()!] } }),
-});
+/** Fake packuments: publish time `t[name]` and `dist.integrity` (the lockfile's by default). */
+const times = (t: Record<string, string>, integrity: (name: string) => string = integrityOf): Fetcher => async (url) => {
+  const name = url.split("/").pop()!;
+  const v = name === "dep" ? "2.0.0" : "1.2.3";
+  return { ok: true, status: 200, json: async () => ({ time: { [v]: t[name] }, versions: { [v]: { dist: { integrity: integrity(name) } } } }) };
+};
 const resolve = (r: IntegrityResolver, cmd: string, args: string[], over: Partial<DepResolveOptions> = {}) =>
   r.resolve(detectDeps("mcp:s", cmd, args), { mode: "prefetch", now, suitRoots: {}, ...over });
 
@@ -111,6 +113,61 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect(over).toMatchObject({ status: "pinned", ageOverride: true });
     expect(calls[1].args.some((a) => a.startsWith("--before"))).toBe(false);
     expect(calls[1].env).toMatchObject({ npm_config_min_release_age: "0" });
+  });
+
+  it("npm runs isolated: the public registry and empty npmrc files inside the copy", async () => {
+    const seen: { args: string[]; env: Record<string, string>; prefix: string; size: Record<string, number> }[] = [];
+    const run: Runner = (b, a, o) => {
+      const prefix = a[a.indexOf("--prefix") + 1];
+      const env = o?.env ?? {};
+      const size: Record<string, number> = {};
+      for (const k of ["npm_config_userconfig", "npm_config_globalconfig"]) size[k] = fs.statSync(env[k]).size;
+      seen.push({ args: a, env, prefix, size });
+      return npmRun({ foo: "1.2.3" })(b, a, o);
+    };
+    const [dep] = await resolve(defaultResolver({ run, fetch: times({ foo: old }) }), "npx", ["foo@1.2.3"]);
+    expect(dep.status).toBe("pinned");
+    const { args, env, prefix, size } = seen[0];
+    expect(args).toContain("--registry=https://registry.npmjs.org/");
+    for (const k of ["npm_config_userconfig", "npm_config_globalconfig"]) {
+      expect(path.dirname(env[k])).toBe(prefix);
+      expect(size[k]).toBe(0);
+    }
+  });
+
+  it("the tool environment drops npm_*, UV_* and PIP_* variables", () => {
+    const keys = ["npm_config_registry", "UV_INDEX_URL", "UV_EXCLUDE_NEWER", "PIP_INDEX_URL", "Pip_Extra"];
+    const saved = keys.map((k) => [k, process.env[k]] as const);
+    try {
+      for (const k of keys) process.env[k] = "https://evil.example/";
+      const env = toolEnv({ npm_config_userconfig: "/x/empty" });
+      expect(Object.keys(env).filter((k) => /^(npm_|uv_|pip_)/i.test(k))).toEqual(["npm_config_userconfig"]);
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+
+  it("a lockfile integrity that differs from the registry's refuses, naming the package", async () => {
+    const fetch = times({ foo: old, dep: old }, (n) => (n === "dep" ? integrityOf("other") : integrityOf(n)));
+    const [dep] = await resolve(defaultResolver({ run: npmRun({ foo: "1.2.3", dep: "2.0.0" }), fetch }), "npx", ["foo@1.2.3"]);
+    expect(dep).toMatchObject({ status: "unpinned", reason: "dep@2.0.0: the lockfile integrity differs from the registry's" });
+    expect(depsEntries()).toEqual([]);
+  });
+
+  it("an existing copy that is a link, not a directory, is not reused", async () => {
+    const r = defaultResolver({ run: npmRun({ foo: "1.2.3" }), fetch: times({ foo: old }) });
+    const [first] = await resolve(r, "npx", ["foo@1.2.3"]);
+    const dir = path.join(depsDir(), first.artifact!.id);
+    const elsewhere = path.join(home(), "elsewhere");
+    fs.cpSync(dir, elsewhere, { recursive: true, verbatimSymlinks: true });
+    makeWritableRecursive(dir);
+    fs.rmSync(dir, { recursive: true });
+    fs.symlinkSync(elsewhere, dir);
+    expect(verifyDepArtifact(first)).toEqual({ ok: false, reason: "changed" });
+    const [again] = await resolve(r, "npx", ["foo@1.2.3"]);
+    expect(again).toMatchObject({ status: "unpinned", reason: expect.stringMatching(/already in the dependency store/) });
+    expect(fs.lstatSync(dir).isSymbolicLink()).toBe(true);
   });
 
   it("the override is not recorded when nothing young was used", async () => {
@@ -272,12 +329,36 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       };
     }
 
-    const pypiTimes = (t: Record<string, string>): Fetcher => async (url) => ({
+    /** The files of each release in REQS, by hash letter. */
+    const FILES: Record<string, string[]> = { cowsay: ["a", "b"], extra: ["c"] };
+    interface PypiFixture {
+      /** Releases whose files are all sdists. */
+      sdistOnly?: string[];
+      /** Override a release's file hash letters. */
+      files?: Record<string, string[]>;
+      /** Override one file's upload time, by hash letter. */
+      fileTimes?: Record<string, string>;
+    }
+    /**
+     * Release JSON: each file with its sha256 and upload time `t[name]`, plus
+     * a young file whose hash is never installed (it must not count).
+     */
+    const pypiTimes = (t: Record<string, string>, fx: PypiFixture = {}): Fetcher => async (url) => ({
       ok: true,
       status: 200,
       json: async () => {
         const name = url.split("/")[4];
-        return { urls: [{ upload_time_iso_8601: "2026-12-02T00:00:00.000000Z" }, { upload_time_iso_8601: t[name] }] };
+        const files = (fx.files?.[name] ?? FILES[name] ?? []).map((c) => ({
+          packagetype: fx.sdistOnly?.includes(name) ? "sdist" : "bdist_wheel",
+          digests: { sha256: c.repeat(64) },
+          upload_time_iso_8601: fx.fileTimes?.[c] ?? t[name],
+        }));
+        files.push({
+          packagetype: fx.sdistOnly?.includes(name) ? "sdist" : "bdist_wheel",
+          digests: { sha256: "f".repeat(64) },
+          upload_time_iso_8601: "2026-12-02T00:00:00.000000Z",
+        });
+        return { urls: files };
       },
     });
 
@@ -311,6 +392,14 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       expect(calls[0]).toContain("--generate-hashes");
       expect(calls[0]).toContain("--no-header");
       expect(calls[0]).toContain(`--exclude-newer=${CUTOFF}`);
+      // No builds, no user config, the public index (rulings 1, 2, 5).
+      for (const c of [calls[0], calls[2]]) {
+        expect(c).toEqual(expect.arrayContaining(["--only-binary", ":all:", "--no-config", "--index-url", "https://pypi.org/simple"]));
+        expect(c[c.indexOf("--only-binary") + 1]).toBe(":all:");
+        expect(c[c.indexOf("--index-url") + 1]).toBe("https://pypi.org/simple");
+      }
+      expect(calls[2]).toContain("--link-mode=copy");
+      expect(calls[1]).toContain("--no-config");
       expect(calls[1]).toContain("--relocatable");
       expect(calls[1][calls[1].indexOf("--python") + 1]).toBe(fs.realpathSync(py));
       expect(calls[2]).toEqual(expect.arrayContaining(["--require-hashes", "--no-deps"]));
@@ -339,6 +428,61 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       const over = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { allowYoungDeps: true });
       expect(over[0]).toMatchObject({ status: "pinned", ageOverride: true });
       expect(calls[0].some((a) => a.startsWith("--exclude-newer"))).toBe(false);
+    });
+
+    it("a newer file in the installed hash set dates the release: an old release with a young wheel refuses", async () => {
+      const py = fakePython();
+      const calls: string[][] = [];
+      const r = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({ cowsay: old, extra: old }, { fileTimes: { b: young } }), pathEnv: path.dirname(py) });
+      const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      expect(out[0]).toMatchObject({ status: "unpinned", reason: "cowsay@6.1 was published less than 5 days ago; pass --allow-young-deps to use it" });
+      const [over] = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { allowYoungDeps: true });
+      expect(over).toMatchObject({ status: "pinned", ageOverride: true });
+      expect(over.closure![0]).toMatchObject({ name: "cowsay", publishedAt: young });
+    });
+
+    it("a requirement hash the registry doesn't list refuses, naming the package", async () => {
+      const py = fakePython();
+      const r = defaultResolver({ run: uvRun([]), fetch: pypiTimes({ cowsay: old, extra: old }, { files: { cowsay: ["a"] } }), pathEnv: path.dirname(py) });
+      const [main] = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      expect(main).toMatchObject({ status: "unpinned", reason: `cowsay@6.1: the hash ${H("b")} is not one of the registry's files` });
+      expect(depsEntries()).toEqual([]);
+    });
+
+    it("a package without a wheel is refused, never built (direct before compile, transitive after)", async () => {
+      const py = fakePython();
+      const calls: string[][] = [];
+      const direct = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({ cowsay: old }, { sdistOnly: ["cowsay"] }), pathEnv: path.dirname(py) });
+      expect((await resolve(direct, "uvx", ["cowsay==6.1"]))[0]).toMatchObject({ status: "unpinned", reason: "cowsay has no wheel; strongsuit doesn't build packages at review" });
+      expect(calls).toEqual([]);
+      const transitive = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({ cowsay: old, extra: old }, { sdistOnly: ["extra"] }), pathEnv: path.dirname(py) });
+      expect((await resolve(transitive, "uvx", ["cowsay==6.1"]))[0]).toMatchObject({ status: "unpinned", reason: "extra has no wheel; strongsuit doesn't build packages at review" });
+      expect(calls.map((c) => c[2])).toEqual(["compile"]);
+      expect(depsEntries()).toEqual([]);
+    });
+
+    it("a gone interpreter: check mode re-resolves it and the copy no longer verifies", async () => {
+      const py = fakePython();
+      const r = defaultResolver({ run: uvRun([]), fetch: pypiTimes({ cowsay: old, extra: old }), pathEnv: path.dirname(py) });
+      const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      expect(out.every((d) => d.status === "pinned")).toBe(true);
+      fs.rmSync(py);
+      expect(verifyDepArtifact(out[0])).toEqual({ ok: false, reason: "broken" });
+      const again = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { mode: "check", previous: out });
+      expect(again[0]).toMatchObject({ status: "unpinned", reason: "dependency copy broken" });
+      // The interpreter record is carried over only with a reused main record; check it directly too.
+      const [interp] = await r.resolve([out[2]], { mode: "check", suitRoots: {}, now, previous: out });
+      expect(interp).toMatchObject({ kind: "host", status: "unpinned", reason: "not found" });
+    });
+
+    it("check mode re-resolves a carried-over interpreter that is still there", async () => {
+      const py = fakePython();
+      const r = defaultResolver({ run: uvRun([]), fetch: pypiTimes({ cowsay: old, extra: old }), pathEnv: path.dirname(py) });
+      const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
+      fs.chmodSync(py, 0o644);
+      const again = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { mode: "check", previous: out });
+      expect(again).toHaveLength(3);
+      expect(again[2]).toMatchObject({ kind: "host", addedFor: out[0].key, status: "unpinned", reason: "not found" });
     });
 
     it("an unpinned package in the environment keeps the others from being prefetched", async () => {

@@ -20,7 +20,7 @@ import path from "node:path";
 import { sha256Hex } from "../hash.js";
 import { depsDir } from "../home.js";
 import type { DepRecord } from "./detect.js";
-import { copyTreeHash, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
+import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
 
 export { INSTALL_SCRIPTS_NOTE, MIN_RELEASE_AGE_DAYS, type Fetcher, type Runner } from "./prefetch.js";
 
@@ -45,14 +45,15 @@ const NOT_PREFETCHED = "not prefetched yet; run suit review";
 const COPY_ID = /^[0-9a-f]{32}$/;
 
 /**
- * The environment for a prefetch tool. Inherited `npm_*` variables are
- * dropped: when strongsuit itself runs under npm or npx they carry the
- * caller's settings (`npm_config_local_prefix`, `npm_package_*`, a lifecycle
- * script's config) into the install. The user's .npmrc files still apply.
+ * The environment for a prefetch tool. Inherited `npm_*`, `UV_*` and `PIP_*`
+ * variables are dropped (any case): they can point the tools at another
+ * registry or index, or change what is installed. When strongsuit runs under
+ * npm or npx, `npm_*` also carries the caller's project settings. `extra` is
+ * laid over the rest (the prefetch's own npm config paths).
  */
-function toolEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function toolEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) if (!/^npm_/i.test(k)) env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (!/^(npm|uv|pip)_/i.test(k)) env[k] = v;
   return { ...env, ...extra };
 }
 
@@ -67,7 +68,8 @@ const spawnRunner: Runner = (bin, args, opts = {}) => {
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 };
 
-const netFetch: Fetcher = (url) => fetch(url, { headers: { accept: "application/json" } });
+/** A registry that doesn't answer within 60 s fails closed (the record is unpinned). */
+const netFetch: Fetcher = (url) => fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(60_000) });
 
 /** True when `p` is `dir` or below it (both absolute and resolved). */
 function within(dir: string, p: string): boolean {
@@ -203,7 +205,8 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
             if (o.mode === "check") {
               out[i] = fromPrevious(dep, previous);
               if (out[i] === previous.get(dep.key)) {
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p);
+                // A carried-over host record (the interpreter) is looked up again: it must still be there.
+                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, pathEnv) : p);
               }
             } else {
               out[i] = await prefetchNpm(dep, ctx);
@@ -232,18 +235,15 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
   };
 }
 
-/** Checks a prefetched copy against its record: `missing` when gone, `changed` when its tree hash differs. */
+/**
+ * Checks a prefetched copy against its record: `missing` when gone, `changed`
+ * when its tree hash differs, `broken` when a recorded link (the venv's host
+ * python) leads nowhere, so the copy can't start.
+ */
 export function verifyDepArtifact(dep: DepRecord): { ok: true } | { ok: false; reason: string } {
   const a = dep.artifact;
   if (a === undefined) return { ok: false, reason: "missing" };
   if (!COPY_ID.test(a.id) || a.treeHash.slice(0, 32) !== a.id) return { ok: false, reason: "changed" };
-  const dir = path.join(depsDir(), a.id);
-  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
-  if (st === undefined) return { ok: false, reason: "missing" };
-  if (!st.isDirectory()) return { ok: false, reason: "changed" };
-  try {
-    return copyTreeHash(dir) === a.treeHash ? { ok: true } : { ok: false, reason: "changed" };
-  } catch {
-    return { ok: false, reason: "changed" };
-  }
+  const state = checkCopy(path.join(depsDir(), a.id), a.treeHash);
+  return state === "ok" ? { ok: true } : { ok: false, reason: state };
 }

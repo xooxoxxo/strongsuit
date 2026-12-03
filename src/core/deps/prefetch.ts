@@ -25,7 +25,10 @@ export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; js
 
 export const MIN_RELEASE_AGE_DAYS = 5;
 
-/** Shown in the review detail of a prefetched package (plan Task 13). */
+/**
+ * Shown in the review detail of a prefetched package (plan Task 13). npm runs
+ * with --ignore-scripts; pypi installs wheels only, so no build backend runs.
+ */
 export const INSTALL_SCRIPTS_NOTE = "install scripts not run";
 
 export interface PrefetchContext {
@@ -46,6 +49,10 @@ const NPM_INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 const PYPI_HASH = /^sha256:[0-9a-f]{64}$/;
 const FETCH_LIMIT = 8;
 const NPM_ROOT_NAME = "strongsuit-prefetch-root";
+// Corporate mirrors are not supported in M1: publish times and digests come from these public registries.
+const NPM_REGISTRY = "https://registry.npmjs.org/";
+const PYPI_INDEX = "https://pypi.org/simple";
+const PYPI_JSON = "https://pypi.org/pypi";
 
 export function youngReason(name: string, version: string): string {
   return `${name}@${version} was published less than ${MIN_RELEASE_AGE_DAYS} days ago; pass --allow-young-deps to use it`;
@@ -60,6 +67,26 @@ export function unpin(dep: DepRecord, reason: string): DepRecord {
 /** The tree hash of a dependency copy: links to the host (a venv's python) are recorded, never followed. */
 export function copyTreeHash(dir: string): string {
   return treeHash(walkTree(dir, { recordExternalLinks: true }));
+}
+
+/**
+ * Checks a published copy: `missing` when nothing is there, `changed` when it
+ * is not a real directory or its tree hash differs, `broken` when a link in
+ * it (a venv's link to the host python) leads nowhere.
+ */
+export function checkCopy(dir: string, expected: string): "ok" | "missing" | "changed" | "broken" {
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (st === undefined) return "missing";
+  if (!st.isDirectory()) return "changed";
+  let entries: ReturnType<typeof walkTree>;
+  try {
+    entries = walkTree(dir, { recordExternalLinks: true });
+  } catch {
+    return "changed";
+  }
+  if (treeHash(entries) !== expected) return "changed";
+  for (const e of entries) if (e.type === "symlink" && !fs.existsSync(path.join(dir, e.path))) return "broken";
+  return "ok";
 }
 
 export function reasonOf(err: unknown): string {
@@ -94,13 +121,7 @@ async function inTmp<T>(fn: (tmp: string) => Promise<T>): Promise<T> {
 function publishCopy(tmp: string, entry: string): NonNullable<DepRecord["artifact"]> {
   const hash = copyTreeHash(tmp);
   const id = hash.slice(0, 32);
-  publishDir(tmp, path.join(depsDir(), id), (dest) => {
-    try {
-      return copyTreeHash(dest) === hash;
-    } catch {
-      return false;
-    }
-  });
+  publishDir(tmp, path.join(depsDir(), id), (dest) => checkCopy(dest, hash) === "ok");
   return { id, treeHash: hash, entry };
 }
 
@@ -128,7 +149,7 @@ async function fetchJson(fetch: Fetcher, url: string, what: string): Promise<unk
   try {
     return await res.json();
   } catch {
-    throw new Refusal(`the registry sent malformed metadata for ${what}`);
+    throw new Refusal(`the registry sent no readable metadata for ${what}`);
   }
 }
 
@@ -234,8 +255,15 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
       // name into both lockfiles, and equal content would hash differently.
       const root = { name: NPM_ROOT_NAME, private: true, dependencies: { [name]: version } };
       fs.writeFileSync(path.join(tmp, "package.json"), `${JSON.stringify(root, null, 2)}\n`);
-      const args = ["install", "--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--package-lock=true"];
-      const env: Record<string, string> = {};
+      // Isolated from the user's and the global npmrc (registry, scopes, tokens):
+      // each points at an empty file (npm refuses one file for both), and the
+      // registry is named explicitly.
+      const userRc = path.join(tmp, "empty-user.npmrc");
+      const globalRc = path.join(tmp, "empty-global.npmrc");
+      fs.writeFileSync(userRc, "");
+      fs.writeFileSync(globalRc, "");
+      const args = ["install", "--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--package-lock=true", `--registry=${NPM_REGISTRY}`];
+      const env: Record<string, string> = { npm_config_userconfig: userRc, npm_config_globalconfig: globalRc };
       if (ctx.allowYoungDeps) env.npm_config_min_release_age = "0";
       else args.push(`--before=${cutoffOf(ctx.now).toISOString()}`);
       const res = ctx.run("npm", args, { cwd: tmp, env });
@@ -250,12 +278,17 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
       const names = [...new Set(partial.map((c) => c.name))];
       const packuments = new Map<string, any>();
       await mapLimit(names, FETCH_LIMIT, async (n) => {
-        const url = `https://registry.npmjs.org/${n.replace("/", "%2f")}`;
+        const url = `${NPM_REGISTRY}${n.replace("/", "%2f")}`;
         packuments.set(n, await fetchJson(ctx.fetch, url, n));
       });
       const closure: Closure = partial.map((c) => {
-        const t = packuments.get(c.name)?.time?.[c.version];
+        const doc = packuments.get(c.name);
+        const t = doc?.time?.[c.version];
         if (!validTime(t)) throw new Refusal(`the registry gives no publish time for ${c.name}@${c.version}`);
+        // The gate is tied to the installed bytes: the lockfile's integrity must be the registry's.
+        if (doc?.versions?.[c.version]?.dist?.integrity !== c.integrity) {
+          throw new Refusal(`${c.name}@${c.version}: the lockfile integrity differs from the registry's`);
+        }
         return { ...c, publishedAt: t };
       });
       const young = ageGate(closure, ctx);
@@ -276,6 +309,26 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
 function requirementOf(dep: DepRecord): string {
   const extras = /^[^[=@<>!~\s]*(\[[^\]]*\])/.exec(dep.spec)?.[1] ?? "";
   return `${dep.name}${extras}==${dep.version}`;
+}
+
+function noWheel(name: string): Refusal {
+  return new Refusal(`${name} has no wheel; strongsuit doesn't build packages at review`);
+}
+
+interface ReleaseFile {
+  sha256: string;
+  wheel: boolean;
+  uploaded: string;
+}
+
+/** The files of a PyPI release, from its JSON (`urls`). */
+function releaseFiles(meta: any): ReleaseFile[] {
+  const urls: any[] = Array.isArray(meta?.urls) ? meta.urls : [];
+  return urls.flatMap((u) =>
+    typeof u?.digests?.sha256 === "string"
+      ? [{ sha256: `sha256:${u.digests.sha256}`, wheel: u.packagetype === "bdist_wheel", uploaded: u.upload_time_iso_8601 }]
+      : [],
+  );
 }
 
 /** Packages and hashes from `uv pip compile --generate-hashes` output. */
@@ -312,14 +365,31 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
       if (python === undefined) throw new Refusal("no python3 found on PATH for the environment");
       const bin = main.bin ?? main.name!;
       if (bin.includes("/") || bin.includes("\\") || bin === "." || bin === "..") throw new Refusal("can't tell which program to run");
+      const releases = new Map<string, Promise<unknown>>();
+      const release = (name: string, version: string): Promise<unknown> => {
+        const id = `${name.toLowerCase().replace(/[-_.]+/g, "-")}/${version}`;
+        if (!releases.has(id)) {
+          const p = fetchJson(ctx.fetch, `${PYPI_JSON}/${id}/json`, `${name}@${version}`);
+          p.catch(() => {}); // Awaited by the caller; never an unhandled rejection.
+          releases.set(id, p);
+        }
+        return releases.get(id)!;
+      };
+      // A requested package without a wheel is refused before anything runs.
+      for (const d of deps) {
+        if (!releaseFiles(await release(d.name!, d.version!)).some((f) => f.wheel)) throw noWheel(d.name!);
+      }
       fs.writeFileSync(path.join(tmp, "requirements.in"), `${deps.map(requirementOf).join("\n")}\n`);
       // Relative paths with cwd = tmp keep the temporary name out of the files, so equal content hashes equal.
-      const compile = ["pip", "compile", "requirements.in", "--output-file", "requirements.txt", "--generate-hashes", "--no-header", "--python", python];
+      // Wheels only (no build backend runs at review), no uv.toml or pyproject
+      // config, the public index; UV_* and PIP_* are dropped by the runner.
+      const isolated = ["--only-binary", ":all:", "--no-config", "--index-url", PYPI_INDEX];
+      const compile = ["pip", "compile", "requirements.in", "--output-file", "requirements.txt", "--generate-hashes", "--no-header", "--python", python, ...isolated];
       if (!ctx.allowYoungDeps) compile.push(`--exclude-newer=${cutoffOf(ctx.now).toISOString()}`);
       const c = ctx.run("uv", compile, { cwd: tmp });
       if (c.status !== 0) {
         throw new Refusal(
-          `the environment can't be resolved (uv pip compile exit ${c.status})${ctx.allowYoungDeps ? "" : `; packages published less than ${MIN_RELEASE_AGE_DAYS} days ago are left out unless you pass --allow-young-deps`}`,
+          `the environment can't be resolved (uv pip compile exit ${c.status}); packages without a wheel are not built${ctx.allowYoungDeps ? "" : `, and packages published less than ${MIN_RELEASE_AGE_DAYS} days ago are left out unless you pass --allow-young-deps`}`,
         );
       }
       let reqText: string;
@@ -330,18 +400,25 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
       }
       const partial = parseRequirements(reqText);
       const closure: Closure = await mapLimit(partial, FETCH_LIMIT, async (p) => {
-        const meta: any = await fetchJson(ctx.fetch, `https://pypi.org/pypi/${p.name}/${p.version}/json`, `${p.name}@${p.version}`);
-        const times = (Array.isArray(meta?.urls) ? meta.urls : [])
-          .map((u: any) => u?.upload_time_iso_8601)
-          .filter(validTime) as string[];
-        if (times.length === 0) throw new Refusal(`the registry gives no publish time for ${p.name}@${p.version}`);
-        const earliest = times.reduce((a, b) => (Date.parse(b) < Date.parse(a) ? b : a));
-        return { ...p, publishedAt: earliest };
+        const files = releaseFiles(await release(p.name, p.version));
+        // Every allowed hash must be a file of this release: the gate is tied to the installed bytes.
+        const installed = p.integrity.split(",").map((h) => {
+          const f = files.find((x) => x.sha256 === h);
+          if (f === undefined) throw new Refusal(`${p.name}@${p.version}: the hash ${h} is not one of the registry's files`);
+          return f;
+        });
+        if (!installed.some((f) => f.wheel)) throw noWheel(p.name);
+        // A release's age is its newest installable file: a young wheel added to an old release counts as young.
+        const times = installed.map((f) => f.uploaded).filter(validTime);
+        if (times.length !== installed.length) throw new Refusal(`the registry gives no publish time for ${p.name}@${p.version}`);
+        const latest = times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
+        return { ...p, publishedAt: latest };
       });
       const young = ageGate(closure, ctx);
-      const v = ctx.run("uv", ["venv", "venv", "--python", python, "--relocatable"], { cwd: tmp });
+      const v = ctx.run("uv", ["venv", "venv", "--python", python, "--relocatable", "--no-config"], { cwd: tmp });
       if (v.status !== 0) throw new Refusal(`uv venv failed (exit ${v.status})`);
-      const install = ["pip", "install", "--python", "venv/bin/python", "--require-hashes", "--no-deps", "-r", "requirements.txt"];
+      // --link-mode=copy: hard links into uv's cache would make setReadOnlyModes chmod the cache.
+      const install = ["pip", "install", "--python", "venv/bin/python", "--require-hashes", "--no-deps", ...isolated, "--link-mode=copy", "-r", "requirements.txt"];
       const i = ctx.run("uv", install, { cwd: tmp });
       if (i.status !== 0) throw new Refusal(`uv pip install failed (exit ${i.status})`);
       const entry = `venv/bin/${bin}`;
