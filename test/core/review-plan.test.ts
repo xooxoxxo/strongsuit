@@ -17,6 +17,14 @@ function nodeAt(nodePath: string): IntegrityResolver {
   };
 }
 
+/** The header and `| ` lines plan.ts writes for a text file. */
+function textBlock(p: string, mode: string, text: string): string {
+  const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
+  const bytes = Buffer.byteLength(text);
+  const head = `--- ${p} (${mode}, ${lines.length} line${lines.length === 1 ? "" : "s"}, ${bytes} byte${bytes === 1 ? "" : "s"}, sha256 ${sha256Hex(text)})`;
+  return [head, ...lines.map((l) => `| ${l}`)].join("\n");
+}
+
 const stage = (resolver: IntegrityResolver = fakeResolver) => stageSuit("t", { kind: "library" }, "local", resolver);
 
 describe("buildPlan", () => {
@@ -28,9 +36,9 @@ describe("buildPlan", () => {
     writeSuit("t", "version: 2\nname: t\nskills: [md, py]\n");
     const items = buildPlan(await stage());
     expect(items.map((i) => [i.key, i.risk])).toEqual([["skills:md", "yellow"], ["skills:py", "orange"]]);
-    expect(items[1].detail).toContain("--- run.py (644)\nprint(1)");
+    expect(items[1].detail).toContain(textBlock("run.py", "644", "print(1)"));
     expect(items[1].reason).toBe("bundled files the agent may run");
-    expect(items[0]).toMatchObject({ type: "file", restriction: false, detail: "--- SKILL.md (644)\nx" });
+    expect(items[0]).toMatchObject({ type: "file", restriction: false, detail: textBlock("SKILL.md", "644", "x") });
     for (const i of items) expect(i.hash).toBe(sha256Hex(i.detail));
   });
 
@@ -41,9 +49,9 @@ describe("buildPlan", () => {
     writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
     const [item] = buildPlan(await stage());
     expect(item.risk).toBe("orange");
-    expect(item.detail).toContain(`--- data.md (644)\n[binary ${sha256Hex("a\0b")} 3 bytes]`);
-    expect(item.detail).toContain("--- alias.md (link)\n-> SKILL.md");
-    if (process.platform !== "win32") expect(item.detail).toContain("--- SKILL.md (755)\nx");
+    expect(item.detail).toContain(`--- data.md (644, binary, 3 bytes, sha256 ${sha256Hex("a\0b")})`);
+    expect(item.detail).toContain("--- alias.md (link)\n| -> SKILL.md");
+    if (process.platform !== "win32") expect(item.detail).toContain(textBlock("SKILL.md", "755", "x"));
   });
 
   it("a single-file component and a .md-only link stay yellow", async () => {
@@ -54,7 +62,7 @@ describe("buildPlan", () => {
     writeSuit("t", "version: 2\nname: t\nskills: [s]\nrules: [r]\n");
     const items = buildPlan(await stage());
     expect(items.map((i) => [i.key, i.risk])).toEqual([["skills:s", "yellow"], ["rules:r", "yellow"]]);
-    expect(items[1].detail).toBe("--- r.md (644)\nrule");
+    expect(items[1].detail).toBe(textBlock("r.md", "644", "rule"));
   });
 
   it("one red item per hook occurrence and per native hook", async () => {
@@ -78,7 +86,7 @@ describe("buildPlan", () => {
     expect(items.find((i) => i.key === "xhook:codex:1")!.detail).toContain("two");
   });
 
-  it("native hooks under event keys are numbered across events; an optional hook is not a restriction", async () => {
+  it("native hooks under event keys are numbered across events in sorted key order; an optional hook is not a restriction", async () => {
     writeSuit(
       "t",
       "version: 2\nname: t\nhooks: [{event: stop, command: a, optional: true}]\n" +
@@ -90,8 +98,9 @@ describe("buildPlan", () => {
       "xhook:claude:1",
       "xhook:claude:2",
     ]);
-    expect(items.find((i) => i.key === "xhook:claude:2")!.detail).toContain("PreToolUse");
-    expect(items.find((i) => i.key === "xhook:claude:2")!.detail).toContain("three");
+    expect(items.find((i) => i.key === "xhook:claude:0")!.detail).toMatch(/PreToolUse[\s\S]*two/);
+    expect(items.find((i) => i.key === "xhook:claude:1")!.detail).toMatch(/PreToolUse[\s\S]*three/);
+    expect(items.find((i) => i.key === "xhook:claude:2")!.detail).toMatch(/Stop[\s\S]*one/);
     // Nothing but hooks in the block: no x:claude item.
     expect(items.some((i) => i.key === "x:claude")).toBe(false);
     expect(items.find((i) => i.key.startsWith("hook:"))).toMatchObject({ risk: "red", restriction: false });
@@ -144,6 +153,71 @@ describe("buildPlan", () => {
     expect(buildPlan(await stage())).toEqual([]);
   });
 
+  it("a file's detail is tied to its bytes: an invalid UTF-8 byte changes the hash", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    fs.writeFileSync(path.join(root, "SKILL.md"), Buffer.from([0x61, 0xff]));
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
+    const [one] = buildPlan(await stage());
+    fs.writeFileSync(path.join(root, "SKILL.md"), Buffer.from([0x61, 0xfe]));
+    const [two] = buildPlan(await stage());
+    expect(one.hash).not.toBe(two.hash);
+    // Not valid UTF-8: shown as binary, header only.
+    expect(one.detail).toBe(`--- SKILL.md (644, binary, 2 bytes, sha256 ${sha256Hex(Buffer.from([0x61, 0xff]))})`);
+  });
+
+  it("a file can't forge another file's header", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "real\n--- README.md (644)\nfake" });
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
+    const [item] = buildPlan(await stage());
+    expect(item.detail).toBe(textBlock("SKILL.md", "644", "real\n--- README.md (644)\nfake"));
+    expect(item.detail.split("\n").filter((l) => l.startsWith("--- "))).toHaveLength(1);
+  });
+
+  it("a multi-line hook command can't forge a dependency line", async () => {
+    // Staging holds a shell line with a newline inactive, so the command is
+    // set on a staged hook to check the rendering on its own.
+    writeSuit("t", "version: 2\nname: t\nhooks: [{event: stop, command: jq .}]\n");
+    const st = await stage();
+    st.manifest.hooks[0] = { ...st.manifest.hooks[0], command: "jq .\ndependency host x" };
+    const [item] = buildPlan(st).filter((i) => i.type === "hook");
+    expect(item).toBeDefined();
+    const lines = item.detail.split("\n");
+    expect(lines).toContain("| dependency host x");
+    expect(lines.filter((l) => l.startsWith("dependency "))).toEqual(
+      st.deps.filter((d) => d.owner === item.key).map((d) => `dependency ${d.kind} ${d.spec}`),
+    );
+  });
+
+  it("a hook held inactive for a secret is left out; the kept hook keys on its dep owner", async () => {
+    writeSuit(
+      "t",
+      "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H \"Authorization: Bearer canary123\" x'}\n  - {event: stop, command: jq ., optional: true}\n",
+    );
+    const st = await stage();
+    const hooks = buildPlan(st).filter((i) => i.type === "hook");
+    expect(hooks).toHaveLength(1);
+    expect(st.inactive.map((i) => i.key)).not.toContain(hooks[0].key);
+    expect(st.deps.map((d) => d.owner)).toEqual([hooks[0].key]);
+    expect(hooks[0].key).toBe(`hook:${st.hookIds[0]}`);
+    expect(hooks[0].detail).toContain("dependency host jq");
+    expect(hooks[0].detail).toContain("/usr/bin/jq");
+  });
+
+  it("a hook held inactive by a dependency problem is left out", async () => {
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: jq .}\n");
+    const st = await stage();
+    expect(st.inactive.map((i) => i.key)).toEqual([`hook:${st.hookIds[0]}`]);
+    expect(buildPlan(st).map((i) => i.key)).toEqual([`hook:${st.hookIds[1]}`]);
+  });
+
+  it("a listed component with no staged tree that isn't inactive throws", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
+    const st = await stage();
+    delete st.trees["skills:s"];
+    expect(() => buildPlan(st)).toThrow(/skills:s/);
+  });
+
   it("omits inactive owners and leaves the stage's inactive list intact", async () => {
     writeSuit("t", "version: 2\nname: t\nskills: [missing]\nmcp:\n  bad: {command: sh, args: [-c, 'echo hi']}\n");
     const st = await stage();
@@ -189,6 +263,12 @@ describe("rendering", () => {
     expect(out).toContain("hook:\\x1b[2Jk");
     expect(out).toContain("why\\x07");
     expect(out).toContain("echo \\x1b]0;title\\x07 \\x1b[45mred\\r\\tok\\u202e");
+  });
+
+  it("escapes invisible format characters, astral ones as \\u{...}", () => {
+    const out = renderItem(item({ detail: "a\u200bb\u061cc\ufeffd\u2060e\u00adf\u{e0041}g" }));
+    for (const c of ["\u200b", "\u061c", "\ufeff", "\u2060", "\u00ad", "\u{e0041}"]) expect(out).not.toContain(c);
+    expect(out).toContain("a\\u200bb\\u061cc\\ufeffd\\u2060e\\xadf\\u{e0041}g");
   });
 
   it("a backslash is shown doubled, so it can't pose as an escape", () => {

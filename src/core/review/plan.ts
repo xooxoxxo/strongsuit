@@ -19,7 +19,7 @@ import path from "node:path";
 import chalk from "chalk";
 import type { DepRecord } from "../deps/detect.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
-import { formatHookV2, hookOccurrenceIds } from "../manifest/hooks.js";
+import { formatHookV2 } from "../manifest/hooks.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
 import { HARNESSES } from "../manifest/types.js";
 import type { Stage, StagedTree } from "../stage.js";
@@ -73,27 +73,60 @@ function make(key: string, type: ItemType, risk: RiskClass, reason: string, deta
 
 const isMd = (p: string): boolean => p.toLowerCase().endsWith(".md");
 
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Each line of untrusted text prefixed `| `, so it can't pose as a header or a record line. */
+function quoted(text: string): string[] {
+  return text.split("\n").map((l) => `| ${l}`);
+}
+
+/** `label value` when the value is one line, else `label` then the value quoted. */
+function field(label: string, value: string): string[] {
+  return value.includes("\n") ? [label, ...quoted(value)] : [`${label} ${value}`];
+}
+
+/** A path in a header: one line, whatever the file name holds. */
+const headerPath = (p: string): string => (p.includes("\n") || p.includes("\r") ? JSON.stringify(p) : p);
+
+/** The text of `data`, or undefined when it is binary (a NUL early on, or not valid UTF-8). */
+function textOf(data: Buffer): string | undefined {
+  if (data.subarray(0, BINARY_PROBE).includes(0)) return undefined;
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The detail of a staged tree, and whether every entry is plain, non-executable markdown. */
 function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
   const single = fs.lstatSync(t.root).isFile();
   let markdownOnly = true;
   const blocks: string[] = [];
   for (const e of t.entries) {
+    const at = headerPath(e.path);
     if (e.type === "dir") {
-      blocks.push(`--- ${e.path} (dir)`);
+      blocks.push(`--- ${at} (dir)`);
     } else if (e.type === "symlink") {
       if (!isMd(e.path) || !isMd(e.target ?? "")) markdownOnly = false;
-      blocks.push(`--- ${e.path} (link)\n-> ${e.target ?? ""}`);
+      blocks.push([`--- ${at} (link)`, ...quoted(`-> ${e.target ?? ""}`)].join("\n"));
     } else {
       if (!isMd(e.path) || e.mode !== "644") markdownOnly = false;
       const file = single ? t.root : path.join(t.root, ...e.path.split("/"));
       const data = fs.readFileSync(file);
       // The stage is private, but its bytes are what was hashed: fail closed.
       if (sha256Hex(data) !== e.sha256) throw new Error(`${t.kind}:${t.name}/${e.path}: staged file changed after staging`);
-      const body = data.subarray(0, BINARY_PROBE).includes(0)
-        ? `[binary ${e.sha256} ${data.length} bytes]`
-        : data.toString("utf8");
-      blocks.push(`--- ${e.path} (${e.mode})\n${body}`);
+      // Header carries the size and digest, so the detail changes with any byte.
+      const text = textOf(data);
+      const size = plural(data.length, "byte");
+      if (text === undefined) {
+        blocks.push(`--- ${at} (${e.mode}, binary, ${size}, sha256 ${e.sha256})`);
+      } else {
+        // A final newline ends the last line; it doesn't start another.
+        const lines = text === "" ? [] : text.replace(/\n$/, "").split("\n");
+        const head = `--- ${at} (${e.mode}, ${plural(lines.length, "line")}, ${size}, sha256 ${e.sha256})`;
+        blocks.push([head, ...lines.map((l) => `| ${l}`)].join("\n"));
+      }
     }
   }
   return { detail: blocks.join("\n"), markdownOnly };
@@ -101,14 +134,14 @@ function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
 
 /** One block per dependency record: everything its approval rests on. */
 function depLines(d: DepRecord): string[] {
-  const out = [`dependency ${d.kind} ${d.spec}`];
-  if (d.resolvedPath !== undefined) out.push(`  resolved ${d.resolvedPath}`);
+  const out = field(`dependency ${d.kind}`, d.spec);
+  if (d.resolvedPath !== undefined) out.push(...field("  resolved", d.resolvedPath));
   if (d.contentSha256 !== undefined) out.push(`  content sha256 ${d.contentSha256}`);
-  if (d.inTree !== undefined) out.push(`  in the suit tree at ${d.inTree}`);
-  if (d.digest !== undefined) out.push(`  digest ${d.digest}`);
+  if (d.inTree !== undefined) out.push(...field("  in the suit tree at", d.inTree));
+  if (d.digest !== undefined) out.push(...field("  digest", d.digest));
   if (d.artifact !== undefined) {
-    out.push(`  copy tree ${d.artifact.treeHash}, runs ${d.artifact.entry}`);
-    for (const c of d.closure ?? []) out.push(`  ${c.name}@${c.version} ${c.integrity} published ${c.publishedAt}`);
+    out.push(...field(`  copy tree ${d.artifact.treeHash}, runs`, d.artifact.entry));
+    for (const c of d.closure ?? []) out.push(...field("  package", `${c.name}@${c.version} ${c.integrity} published ${c.publishedAt}`));
     out.push("  install scripts not run");
   }
   if (d.ageOverride === true) out.push("  younger than 5 days: allowed by --allow-young-deps");
@@ -116,7 +149,8 @@ function depLines(d: DepRecord): string[] {
 }
 
 function withDeps(head: string, owner: string, deps: DepRecord[]): string {
-  const lines = [head];
+  // A multi-line head (a hook command with a newline) is quoted whole.
+  const lines = head.includes("\n") ? ["hook:", ...quoted(head)] : [head];
   for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
   return lines.join("\n");
 }
@@ -134,7 +168,8 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
     for (const name of m[kind]) {
       const key = `${kind}:${name}`;
       const t = stage.trees[key];
-      if (t === undefined || off.has(key)) continue;
+      if (off.has(key)) continue;
+      if (t === undefined) throw new Error(`${key}: listed and active, but the stage has no tree for it`);
       const { detail, markdownOnly } = treeDetail(t);
       push(make(key, "file", markdownOnly ? "yellow" : "orange", markdownOnly ? REASONS.markdown : REASONS.bundled, detail, false));
     }
@@ -145,11 +180,11 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
     push(make(key, "mcp", "orange", REASONS.mcp, withDeps(pretty(m.mcp[name]), key, stage.deps), false));
   }
 
-  // The stage drops hooks only as a whole identical group (a literal secret is
-  // in every copy), so ids recomputed over the kept hooks match the stage's.
-  const hookIds = hookOccurrenceIds(m.name, m.hooks);
+  if (stage.hookIds.length !== m.hooks.length) {
+    throw new Error(`stage has ${stage.hookIds.length} hook ids for ${m.hooks.length} hooks`);
+  }
   m.hooks.forEach((h, i) => {
-    const key = `hook:${hookIds[i]}`;
+    const key = `hook:${stage.hookIds[i]}`;
     push(make(key, "hook", "red", REASONS.hook, withDeps(formatHookV2(h), key, stage.deps), !h.optional));
   });
 
@@ -168,9 +203,10 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
       for (const el of hooks) native(pretty(el));
     } else if (isPlainObject(hooks)) {
       const left: Record<string, unknown> = {};
-      for (const event of Object.keys(hooks)) {
+      // Sorted, so the numbering doesn't depend on the order keys were written in.
+      for (const event of Object.keys(hooks).sort()) {
         const list = hooks[event];
-        if (Array.isArray(list)) for (const el of list) native(`event: ${event}\n${pretty(el)}`);
+        if (Array.isArray(list)) for (const el of list) native(`event: ${JSON.stringify(event)}\n${pretty(el)}`);
         else left[event] = list;
       }
       if (Object.keys(left).length > 0) rest.hooks = left;
@@ -203,12 +239,12 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
 }
 
 /**
- * Control characters (C0, DEL, C1), invisible direction marks, line
- * separators, and the backslash itself, so an escape in the output can't be
- * forged by the input.
+ * Control characters (Cc), invisible format characters (Cf: direction marks
+ * and overrides, zero-width characters, the BOM, soft hyphen, tag
+ * characters), lone surrogates, line and paragraph separators, and the backslash itself, so an
+ * escape in the output can't be forged by the input.
  */
-// eslint-disable-next-line no-control-regex
-const UNSAFE = /[\x00-\x1f\x7f-\x9f\\\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\\]/gu;
 
 /** One line of untrusted text, safe to print: every unsafe character shown as an escape. */
 export function escapeText(s: string): string {
@@ -217,8 +253,10 @@ export function escapeText(s: string): string {
     if (c === "\t") return "\\t";
     if (c === "\r") return "\\r";
     if (c === "\n") return "\\n";
-    const code = c.charCodeAt(0);
-    return code <= 0xff ? `\\x${code.toString(16).padStart(2, "0")}` : `\\u${code.toString(16).padStart(4, "0")}`;
+    const code = c.codePointAt(0)!;
+    if (code <= 0xff) return `\\x${code.toString(16).padStart(2, "0")}`;
+    if (code <= 0xffff) return `\\u${code.toString(16).padStart(4, "0")}`;
+    return `\\u{${code.toString(16)}}`;
   });
 }
 

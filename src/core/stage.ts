@@ -64,6 +64,8 @@ export interface Stage {
   sourceManifestHash: string;
   /** `"skills:foo"` → its staged copy. */
   trees: Record<string, StagedTree>;
+  /** Occurrence ids of `manifest.hooks`, parallel to it (item key `hook:<id>`). */
+  hookIds: string[];
   deps: DepRecord[];
   inactive: InactiveOwner[];
   warnings: string[];
@@ -428,6 +430,7 @@ export async function stageSuit(
       manifest,
       sourceManifestHash: loaded.rawHash,
       trees,
+      hookIds: keptHookIds,
       deps,
       inactive,
       warnings: [...loaded.warnings, ...policy.warnings],
