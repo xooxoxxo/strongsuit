@@ -9,9 +9,15 @@
  * changes what the reviewer is shown (a file, a dependency resolution, a
  * script's content) asks again.
  *
- * Rendering follows the legacy `src/review.ts` format, and escapes control
- * characters and terminal sequences in every text it prints, so a manifest
- * can't repaint the terminal or hide what is being approved.
+ * Details are tied to bytes and can't be forged: a file header carries its
+ * mode, line count, size and sha256, and every line of untrusted text (file
+ * content, a link target, server JSON, a multi-line hook command or record
+ * value) is prefixed `| `.
+ *
+ * Rendering keeps the layout of legacy `src/review.ts` (risk label and key,
+ * dim reason, indented detail) but not its detail format, and escapes control
+ * and invisible characters in every text it prints, so a manifest can't
+ * repaint the terminal or hide what is being approved.
  */
 
 import fs from "node:fs";
@@ -148,9 +154,12 @@ function depLines(d: DepRecord): string[] {
   return out;
 }
 
-function withDeps(head: string, owner: string, deps: DepRecord[]): string {
-  // A multi-line head (a hook command with a newline) is quoted whole.
-  const lines = head.includes("\n") ? ["hook:", ...quoted(head)] : [head];
+/**
+ * `head`, then the owner's dependency records. A multi-line head (server JSON,
+ * a hook command with a newline) goes under `label` with every line quoted.
+ */
+function withDeps(label: "hook:" | "server:", head: string, owner: string, deps: DepRecord[]): string {
+  const lines = head.includes("\n") ? [label, ...quoted(head)] : [head];
   for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
   return lines.join("\n");
 }
@@ -177,7 +186,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
 
   for (const name of Object.keys(m.mcp)) {
     const key = `mcp:${name}`;
-    push(make(key, "mcp", "orange", REASONS.mcp, withDeps(pretty(m.mcp[name]), key, stage.deps), false));
+    push(make(key, "mcp", "orange", REASONS.mcp, withDeps("server:", pretty(m.mcp[name]), key, stage.deps), false));
   }
 
   if (stage.hookIds.length !== m.hooks.length) {
@@ -185,7 +194,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
   m.hooks.forEach((h, i) => {
     const key = `hook:${stage.hookIds[i]}`;
-    push(make(key, "hook", "red", REASONS.hook, withDeps(formatHookV2(h), key, stage.deps), !h.optional));
+    push(make(key, "hook", "red", REASONS.hook, withDeps("hook:", formatHookV2(h), key, stage.deps), !h.optional));
   });
 
   for (const h of HARNESSES) {

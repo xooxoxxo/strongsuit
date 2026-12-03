@@ -113,6 +113,8 @@ describe("buildPlan", () => {
     const one = buildPlan(await stage(nodeAt("/opt/one/node"))).find((i) => i.key === "mcp:b")!;
     const two = buildPlan(await stage(nodeAt("/opt/two/node"))).find((i) => i.key === "mcp:b")!;
     expect(one).toMatchObject({ type: "mcp", risk: "orange", restriction: false });
+    // The server JSON is labelled as a server and quoted; its records follow.
+    expect(one.detail.split("\n").slice(0, 2)).toEqual(["server:", "| {"]);
     expect(one.detail).toContain("/opt/one/node");
     expect(two.detail).toContain("/opt/two/node");
     expect(one.hash).not.toBe(two.hash);
@@ -182,7 +184,7 @@ describe("buildPlan", () => {
     const [item] = buildPlan(st).filter((i) => i.type === "hook");
     expect(item).toBeDefined();
     const lines = item.detail.split("\n");
-    expect(lines).toContain("| dependency host x");
+    expect(lines.slice(0, 3)).toEqual(["hook:", "| stop required: jq .", "| dependency host x"]);
     expect(lines.filter((l) => l.startsWith("dependency "))).toEqual(
       st.deps.filter((d) => d.owner === item.key).map((d) => `dependency ${d.kind} ${d.spec}`),
     );
