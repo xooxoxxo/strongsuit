@@ -7,10 +7,14 @@
  * that were written. Review, snapshot and build then work from the stage,
  * never from the live library (Review Focus 5).
  *
- * Restrictions fail closed: a literal secret in a remote or unknown suit, an
- * x-block file reference, or an unsafe tree throws, and the staging dir is
- * removed on every failure path. Missing components and dependencies that
- * aren't pinned only make their owner inactive, with the reason.
+ * Restrictions fail closed: a literal secret in a remote or unknown suit
+ * (in the manifest or in a component file), an x-block file reference, an
+ * unsafe tree, or a required hook that breaks the launch rules throws, and
+ * the staging dir is removed on every failure path. Missing components,
+ * dependencies that aren't pinned, and MCP servers or optional hooks that
+ * break the launch rules (launch-rules.ts) only make their owner inactive,
+ * with the reason. A component file carrying a token in a local suit makes
+ * that component inactive; its bytes are never written to the stage.
  */
 
 import fs from "node:fs";
@@ -21,9 +25,10 @@ import type { DepResolveOptions, IntegrityResolver } from "./deps/resolve.js";
 import { sha256Hex } from "./hash.js";
 import { defaultStrongsuitHome, libraryDir, stagingDir, strongsuitHome } from "./home.js";
 import { readComponent } from "./library.js";
+import { launchProblem, type LaunchTarget } from "./launch-rules.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
 import { parseManifestV2 } from "./manifest/parse.js";
-import { findLiteralSecrets, redact, secretPolicy } from "./manifest/secrets.js";
+import { findLiteralSecrets, redact, secretPolicy, TOKEN_PATTERN } from "./manifest/secrets.js";
 import { checkName, HARNESSES, ManifestError, type FileKind, type ManifestV2 } from "./manifest/types.js";
 import { convertV1ToV2 } from "./manifest/v1.js";
 import { expandHome, hasDotDot, NOT_A_PATH_CODES, realPathOf, within } from "./owned-path.js";
@@ -226,6 +231,18 @@ function componentExists(root: string, kind: FileKind, name: string): boolean {
   return kind !== "skills" && lstatOrNull(path.join(kindDir, `${name}.md`)) !== null;
 }
 
+/** A staged component file (or its name or link target) carries a token; `rel` names it, never the value. */
+class TokenInComponent extends Error {
+  constructor(public rel: string) {
+    super(`a token in ${rel}`);
+  }
+}
+
+/** Throws TokenInComponent when `text` (a file's bytes as latin1, a name or a link target) matches TOKEN_PATTERN. */
+function refuseToken(text: string, rel: string): void {
+  if (TOKEN_PATTERN.test(text)) throw new TokenInComponent(rel);
+}
+
 /**
  * Copies one file: reads its bytes once (without following a link swapped in
  * after the walk), hashes them and writes them. The entry describes what was
@@ -249,6 +266,9 @@ function copyFile(from: string, to: string, rel: string): TreeEntry {
   } finally {
     fs.closeSync(fd);
   }
+  // Final-review ruling #1: compile scans every artifact file, so the bytes
+  // are scanned here, before they are written (latin1: every byte one char).
+  refuseToken(data.toString("latin1"), rel);
   const mode = exec ? 0o755 : 0o644;
   fs.writeFileSync(to, data, { flag: "wx", mode });
   // The umask may have dropped bits; the staged mode must match the entry.
@@ -258,6 +278,10 @@ function copyFile(from: string, to: string, rel: string): TreeEntry {
 
 /** Copies a walked component tree from `live` to `dest`; returns the entries of the copy. */
 function copyTree(live: string, single: boolean, entries: TreeEntry[], dest: string): TreeEntry[] {
+  for (const e of entries) {
+    refuseToken(e.path, e.path);
+    if (e.type === "symlink") refuseToken(e.target ?? "", e.path);
+  }
   if (single) return [copyFile(live, dest, entries[0].path)];
   fs.mkdirSync(dest);
   const out: TreeEntry[] = [];
@@ -331,6 +355,8 @@ export async function stageSuit(
   try {
     const trees: Record<string, StagedTree> = Object.create(null);
     const suitRoots: Record<string, string> = Object.create(null);
+    /** Component key → the file carrying a token (its name only). */
+    const tokenFiles = new Map<string, string>();
     const sourceRoot = src.kind === "quarantine" ? src.root : libraryDir();
     for (const kind of FILE_KINDS) {
       for (const comp of manifest[kind]) {
@@ -345,10 +371,25 @@ export async function stageSuit(
         });
         fs.mkdirSync(path.join(dir, kind), { recursive: true });
         const dest = path.join(dir, kind, c.single ? `${comp}.md` : comp);
-        const entries = copyTree(c.root, c.single, c.entries, dest);
+        let entries: TreeEntry[];
+        try {
+          entries = copyTree(c.root, c.single, c.entries, dest);
+        } catch (err) {
+          if (!(err instanceof TokenInComponent)) throw err;
+          // The file was never written; drop what this tree had so far.
+          if (lstatOrNull(dest) !== null) removeStageDir(dest);
+          tokenFiles.set(key, `${key}/${err.rel}`);
+          continue;
+        }
         trees[key] = { kind, name: comp, root: dest, entries, hash: treeHash(entries) };
         suitRoots[key] = c.root;
       }
+    }
+    if (tokenFiles.size > 0) {
+      const files = [...tokenFiles.values()];
+      const lines = files.map((f) => `a token in the file ${f}; remove it (a secret belongs in an \${ENV} or \${keychain:…} reference)`);
+      if (origin !== "local") throw new LiteralSecretError(files, lines);
+      for (const [key, file] of tokenFiles) inactive.push({ key, reason: `a token in the file ${file}; remove it` });
     }
 
     // 5. Dependencies, one owner at a time.
@@ -375,6 +416,20 @@ export async function stageSuit(
         const at = o.key.startsWith("hook:") ? keptHookIds.indexOf(o.key.slice("hook:".length)) : -1;
         inactive.push(at === -1 ? { key: o.key, reason: problem } : { key: o.key, reason: problem, required: !manifest.hooks[at].optional });
       }
+    }
+
+    // 6. The launch rules (launch-rules.ts) for every owner still active.
+    const held = new Set(inactive.map((i) => i.key));
+    const treeKeys = Object.keys(trees);
+    const targets: { key: string; target: LaunchTarget; required: boolean }[] = [];
+    for (const n of Object.keys(manifest.mcp)) targets.push({ key: `mcp:${n}`, target: { server: manifest.mcp[n] }, required: false });
+    manifest.hooks.forEach((h, i) => targets.push({ key: `hook:${keptHookIds[i]}`, target: { hook: h.command }, required: !h.optional }));
+    for (const t of targets) {
+      if (held.has(t.key)) continue;
+      const problem = launchProblem(t.key, t.target, deps.filter((d) => d.owner === t.key), treeKeys);
+      if (problem === undefined) continue;
+      if (t.required) throw new ManifestError(manifestFile, "hooks", `required hook ${t.key}: ${problem}; a required hook can't be left out`);
+      inactive.push(t.key.startsWith("hook:") ? { key: t.key, reason: problem, required: false } : { key: t.key, reason: problem });
     }
 
     return {

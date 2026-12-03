@@ -22,7 +22,7 @@
 
 import type { Adapter, CapabilityTable, EntryPoint, Note } from "./adapter.js";
 import { buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "./build.js";
-import { compile, type CompileResult } from "./compile.js";
+import { compile, SecretInOutputError, type CompileResult } from "./compile.js";
 import { estimateCost, type CostEstimate, type SchemaInventory } from "./cost.js";
 import type { DepRecord } from "./deps/detect.js";
 import { defaultResolver, verifyDepArtifact, type IntegrityResolver } from "./deps/resolve.js";
@@ -323,8 +323,14 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
     return invalid([message(err)]);
   }
 
-  // 13. Compile.
-  const compiled = compile(input, adapter);
+  // 13. Compile. Output carrying a token or a session path is a result, not a throw.
+  let compiled: CompileResult;
+  try {
+    compiled = compile(input, adapter);
+  } catch (err) {
+    if (err instanceof SecretInOutputError) return invalid([err.message]);
+    throw err;
+  }
   notes.push(...compiled.notes);
 
   // 14. Validate.

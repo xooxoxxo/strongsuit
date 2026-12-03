@@ -132,7 +132,7 @@ function inTreeOf(real: string, suitRoots: Record<string, string>): string | und
 }
 
 /**
- * Q2: a host program is approved by realpath and launched by the path it was
+ * Q2: a host program (and a script, `resolveScript`) is approved by realpath and launched by the path it was
  * found at. One that lands inside a suit tree is an in-tree script instead
  * (covered by the tree hash, run from the artifact); one inside the library,
  * the dependency store or the strongsuit home but outside the suit's trees is
@@ -171,6 +171,14 @@ function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRe
   const { contentSha256: _h, inTree: _t, ...rest } = dep;
   const inTree = inTreeOf(real, suitRoots);
   if (inTree !== undefined) return { ...rest, resolvedPath: real, inTree };
+  // The same rule as a host program: inside strongsuit's home only from a suit tree.
+  let owned: string[];
+  try {
+    owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
+  } catch {
+    return unpin(dep, "can't check whether the script is inside strongsuit's home");
+  }
+  if (placeUnder(owned, { abs: path.resolve(dep.spec), real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(real);

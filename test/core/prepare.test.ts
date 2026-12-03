@@ -457,4 +457,23 @@ describe("prepare", () => {
     expect((both as { details: string[] }).details).toContain(`${hb}: dependency copy missing or changed; run suit review`);
     expect(both).not.toHaveProperty("lossDigest");
   });
+
+  it("a relative MCP cwd is held inactive at review; prepare launches the rest (I2)", async () => {
+    const { outcome } = await reviewedLocal("rc", "mcp:\n  rel: {command: jq, cwd: rel/dir}\n  ok: {command: jq}\n", {});
+    expect(outcome.inactive).toEqual([{ key: "mcp:rel", reason: "cwd 'rel/dir' must be absolute" }]);
+    const r = await prepare({ ...base(), spec: "rc" });
+    if (!r.ok) throw new Error(r.details.join());
+    expect(Object.keys(r.input.launch)).toEqual(["mcp:ok"]);
+    expect(Object.keys(r.input.suit.resolved.manifest.mcp)).toEqual(["ok"]);
+  });
+
+  it("compiled output carrying a token is an invalid result naming where, never a throw (I1)", async () => {
+    await reviewedLocal("lk", "skills: [s]\n", { s: "x" });
+    const token = `ghp_${"y".repeat(36)}`;
+    const r = await prepare({ ...base(), adapter: makeFakeAdapter({ leak: { into: "file", token } }), spec: "lk" });
+    expect(r).toMatchObject({ ok: false, reason: "invalid" });
+    const details = (r as { details: string[] }).details;
+    expect(details.join("\n")).toContain("file leak.txt");
+    expect(details.join("\n")).not.toContain(token);
+  });
 });

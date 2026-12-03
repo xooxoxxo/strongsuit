@@ -1,8 +1,9 @@
 /**
  * Where a path really is, for the checks that keep strongsuit's own files
  * (the library, the dependency store, the home) out of what a suit points at:
- * x-block strings (stage), an MCP server's cwd (build) and a host program
- * (dependency resolution).
+ * x-block strings (stage), an MCP server's cwd and every path value an
+ * owner launches with (launch-rules.ts, at stage and build), and a host
+ * program or script (dependency resolution).
  *
  * A path is placed by both its spelling and its real path: `~/` expanded,
  * `..` refused in an absolute value (a link before it can't be judged by

@@ -19,22 +19,36 @@ import path from "node:path";
 import type { AmbientInventory, EntryPoint } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
-import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "./home.js";
-import { ownedForms, placePath, placeUnder } from "./owned-path.js";
+import { depsDir } from "./home.js";
 import type { ResolvedSuit } from "./layers.js";
+import {
+  foldedKey,
+  isPathValue,
+  packageOf,
+  pathInWord,
+  pathValues,
+  placeProblem,
+  placeValue,
+  refuseReservedIn,
+  runnerWords,
+  shellSpans,
+  type LaunchTarget,
+  type Place,
+  type Span,
+} from "./launch-rules.js";
 import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
 import type { Snapshot } from "./snapshot-types.js";
 
 /**
  * Stands for the compiled artifact dir in `launch`; `bindArtifact` (Task 22)
- * replaces it. Every `${STRONGSUIT_…}` name is reserved: `buildSuit` refuses a
- * manifest that writes one in a command, argument, cwd, env value, URL or
- * header, so the only occurrences in `launch` are the ones this module put
+ * replaces it. Every `${STRONGSUIT_…}` name is reserved: staging holds an
+ * owner that writes one in a command, argument, cwd, env value, URL or header
+ * inactive (launch-rules.ts), and `buildSuit` refuses such a manifest as a
+ * backstop, so the only occurrences in `launch` are the ones this module put
  * there. In a hook line it only ever appears inside single quotes, which is
  * why `bindArtifact` refuses a dir that could leave them.
  */
 export const ARTIFACT_VAR = "${STRONGSUIT_ARTIFACT}";
-const RESERVED = "${STRONGSUIT_";
 
 export interface BuiltSuit {
   resolved: ResolvedSuit;
@@ -49,13 +63,16 @@ export interface BuiltSuit {
 
 /**
  * What one consumer runs. An MCP server is a program, its arguments and, if
- * set, its working directory. A hook is a shell command line in `command`,
- * with `args` empty and no `cwd`. Adapters never read the manifest's `cwd`.
+ * set, its working directory and environment. A hook is a shell command line
+ * in `command`, with `args` empty and no `cwd` or `env`. Adapters never read
+ * the manifest's `command`, `args`, `cwd` or `env` for a stdio server.
  */
 export interface LaunchEntry {
   command: string;
   args: string[];
   cwd?: string;
+  /** A stdio server's env (present when it sets any), path values inside a suit tree taken from the artifact. */
+  env?: Record<string, string>;
 }
 
 export interface CompileInput {
@@ -81,57 +98,23 @@ function has(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-/** The key in `keys` equal to `key` ignoring case (layers fold name case). */
-function foldedKey(keys: string[], key: string): string | undefined {
-  if (keys.includes(key)) return key;
-  const folded = key.toLowerCase();
-  return keys.find((k) => k.toLowerCase() === folded);
-}
-
 function treeIn(snap: Snapshot, key: string): Snapshot["trees"][string] | undefined {
   const k = foldedKey(Object.keys(snap.trees), key);
   return k === undefined ? undefined : snap.trees[k];
 }
 
-/** Where an MCP cwd points: inside a suit-tree-shaped library path, elsewhere in the library or the home, or outside. */
-type CwdPlace = { tree: string; sub: string[] } | { owned: "library" | "home" } | { outside: string };
-
 /**
- * Places an MCP server's cwd by where it really is (owned-path.ts: `~/`
- * expanded, `..` refused, links and case resolved). Throws when it is
- * relative, has `..`, or can't be resolved.
+ * Places an MCP server's cwd by where it really is (launch-rules.ts). Throws
+ * when it is relative, has `..`, or can't be resolved.
  */
-function cwdPlace(owner: string, cwd: string): CwdPlace {
-  const placed = placePath(cwd, `${owner}: cwd '${cwd}'`);
-  const lib = placeUnder(ownedForms([libraryDir()]), placed);
-  if (lib !== undefined) {
-    const [kind, name, ...sub] = lib.segments;
-    const k = FILE_KINDS.find((f) => kind !== undefined && f === kind.toLowerCase());
-    return k !== undefined && name !== undefined ? { tree: `${k}:${name}`, sub } : { owned: "library" };
-  }
-  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome()]), placed) !== undefined) return { owned: "home" };
-  return { outside: placed.abs };
+function cwdPlace(owner: string, cwd: string): Place {
+  return placeValue(`${owner}: cwd '${cwd}'`, cwd);
 }
 
-/** Throws when a manifest string uses a reserved `${STRONGSUIT_…}` name. */
+/** Throws when a manifest string uses a reserved `${STRONGSUIT_…}` name (staging holds such owners inactive). */
 function refuseReserved(m: ManifestV2): void {
-  const check = (where: string, value: string): void => {
-    if (value.includes(RESERVED)) throw new Error(`${where} uses the reserved name ${RESERVED}…}; rename it`);
-  };
-  for (const name of Object.keys(m.mcp)) {
-    const s = m.mcp[name];
-    const at = `mcp:${name}`;
-    if (s.transport === "stdio") {
-      check(`${at} command`, s.command);
-      s.args.forEach((a, i) => check(`${at} args[${i}]`, a));
-      if (s.cwd !== undefined) check(`${at} cwd`, s.cwd);
-      for (const k of Object.keys(s.env)) check(`${at} env ${k}`, s.env[k]);
-    } else {
-      check(`${at} url`, s.url);
-      for (const k of Object.keys(s.headers)) check(`${at} header ${k}`, s.headers[k]);
-    }
-  }
-  m.hooks.forEach((h, i) => check(`hooks[${i}] command`, h.command));
+  for (const name of Object.keys(m.mcp)) refuseReservedIn(`mcp:${name}`, { server: m.mcp[name] });
+  m.hooks.forEach((h, i) => refuseReservedIn(`hooks[${i}]`, { hook: h.command }));
 }
 
 /**
@@ -212,12 +195,29 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
   for (const d of deps) {
     if (d.kind === "script" && d.inTree !== undefined) sameTree(d.owner, d.inTree.slice(0, d.inTree.indexOf("/")), `runs ${d.inTree}`);
   }
+  // The same for a cwd, and for every path value launch takes from the artifact (ruling #5b).
+  const pathsInTrees = (owner: string, target: LaunchTarget): void => {
+    let values;
+    try {
+      values = pathValues(target);
+    } catch {
+      return; // An unparseable hook line: makeCompileInput refuses it.
+    }
+    for (const v of values) {
+      const place = placeValue(`${owner}: ${v.what} '${v.value}'`, v.value);
+      if ("tree" in place) sameTree(owner, place.tree, `uses ${v.what} in ${place.tree}`);
+    }
+  };
   for (const name of Object.keys(m.mcp)) {
     const s = m.mcp[name];
-    if (s.transport !== "stdio" || s.cwd === undefined) continue;
-    const place = cwdPlace(`mcp:${name}`, s.cwd);
-    if ("tree" in place) sameTree(`mcp:${name}`, place.tree, `has its cwd in ${place.tree}`);
+    if (s.transport !== "stdio") continue;
+    if (s.cwd !== undefined) {
+      const place = cwdPlace(`mcp:${name}`, s.cwd);
+      if ("tree" in place) sameTree(`mcp:${name}`, place.tree, `has its cwd in ${place.tree}`);
+    }
+    pathsInTrees(`mcp:${name}`, { server: s });
   }
+  m.hooks.forEach((h, i) => pathsInTrees(`hook:${resolved.hookOrigins[i].id}`, { hook: h.command }));
 
   const active = new Set(
     [...Object.keys(trees), ...Object.keys(m.mcp).map((n) => `mcp:${n}`), ...resolved.hookOrigins.map((h) => `hook:${h.id}`)].map((k) =>
@@ -242,52 +242,6 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
 
 function isAbsolutePath(p: string): boolean {
   return path.posix.isAbsolute(p) || path.win32.isAbsolute(p);
-}
-
-/** The program name: basename without a Windows suffix. */
-function programName(command: string): string {
-  const base = command.split(/[\\/]/).pop() ?? command;
-  return base.replace(/\.(exe|cmd|bat)$/i, "");
-}
-
-/**
- * What a package runner does with a `--` right after the program it names
- * (checked against npm 10.9, pnpm 11.25 and uv 0.13): `npm exec`/`npm x`
- * drop it, unless a `--` came before the package; npx, pnpm dlx, uvx and
- * `uv tool run` pass it to the program. bunx, `bun x` and `pipx run` weren't
- * checked, so a `--` there is refused rather than guessed.
- */
-function dashDash(words: string[]): "drop" | "keep" | "unknown" {
-  const name = programName(words[0] ?? "");
-  if (name === "npm" && (words[1] === "exec" || words[1] === "x")) return "drop";
-  if (name === "npx" || name === "uvx" || (name === "pnpm" && words[1] === "dlx") || (name === "uv" && words[1] === "tool")) return "keep";
-  return "unknown";
-}
-
-/**
- * How many leading words (the runner and its own arguments, up to and
- * including the program token) a prefetched package replaces, plus a `--`
- * right after the token where the runner drops it.
- */
-function runnerWords(owner: string, words: string[], pkg: DepRecord): number {
-  const token = pkg.bin ?? pkg.spec;
-  const at = words.indexOf(token, 1);
-  if (at < 0) throw new Error(`${owner}: can't find '${token}' in its command to run the prefetched copy`);
-  if (words[at + 1] !== "--") return at + 1;
-  const rule = dashDash(words);
-  if (rule === "unknown") throw new Error(`${owner}: can't tell whether ${programName(words[0])} passes the '--' after '${token}' to the program; remove it`);
-  const dashBefore = words.slice(1, at).includes("--");
-  return rule === "drop" && !dashBefore ? at + 2 : at + 1;
-}
-
-/** The prefetched package an owner runs, if any. A package without a copy, or two npm packages, fail closed. */
-function packageOf(owner: string, deps: DepRecord[]): DepRecord | undefined {
-  const pkgs = deps.filter((d) => (d.kind === "npm" || d.kind === "pypi") && d.addedFor === undefined);
-  for (const d of pkgs) if (d.artifact === undefined) throw new Error(`${owner}: package '${d.spec}' has no prefetched copy`);
-  if (pkgs.filter((d) => d.kind === "npm").length > 1) {
-    throw new Error(`${owner}: runs more than one npm package (${pkgs.map((d) => d.spec).join(", ")}); can't tell which copy to run`);
-  }
-  return pkgs[0];
 }
 
 function copyPath(d: DepRecord): string {
@@ -353,12 +307,26 @@ function launchCwd(owner: string, trees: Trees, cwd: string): string {
   const place = cwdPlace(owner, cwd);
   if ("tree" in place) return inArtifact(owner, trees, place.tree, place.sub);
   if ("outside" in place) return place.outside;
-  if (place.owned === "library") throw new Error(`${owner}: cwd '${cwd}' is in the library but outside the suit's trees`);
-  throw new Error(`${owner}: cwd '${cwd}' is inside the strongsuit home`);
+  throw new Error(`${owner}: ${placeProblem(`cwd '${cwd}'`, place, Object.keys(trees))}`);
 }
 
-/** An MCP stdio server: program, arguments and cwd. */
-function launchArgv(owner: string, trees: Trees, server: { command: string; args: string[]; cwd?: string }, deps: DepRecord[]): LaunchEntry {
+/**
+ * Ruling #5b: a path value (absolute or `~/`, alone or after `--opt=`) inside
+ * a suit tree is taken from the artifact; one outside strongsuit's home is
+ * left unchanged (undefined); anywhere else under the home refuses.
+ */
+function pathWord(owner: string, trees: Trees, word: string, envValue = false): string | undefined {
+  const p = envValue ? (isPathValue(word) ? { prefix: "", value: word } : undefined) : pathInWord(word);
+  if (p === undefined) return undefined;
+  const what = `'${p.value}'`;
+  const place = placeValue(`${owner}: ${what}`, p.value);
+  if ("outside" in place) return undefined;
+  if ("tree" in place) return `${p.prefix}${inArtifact(owner, trees, place.tree, place.sub)}`;
+  throw new Error(`${owner}: ${placeProblem(what, place, Object.keys(trees))}`);
+}
+
+/** An MCP stdio server: program, arguments, cwd and env. */
+function launchArgv(owner: string, trees: Trees, server: { command: string; args: string[]; cwd?: string; env: Record<string, string> }, deps: DepRecord[]): LaunchEntry {
   let words = [server.command, ...server.args];
   const pkg = packageOf(owner, deps);
   let fixed = 0;
@@ -374,62 +342,17 @@ function launchArgv(owner: string, trees: Trees, server: { command: string; args
   }
   const scripts = inTreeScripts(deps);
   const found = new Set<DepRecord>();
-  const out = words.map((w, i) => (i < fixed ? w : (scriptWord(owner, trees, w, server.cwd, scripts, found) ?? w)));
+  const out = words.map((w, i) => (i < fixed ? w : (scriptWord(owner, trees, w, server.cwd, scripts, found) ?? pathWord(owner, trees, w) ?? w)));
   checkAllFound(owner, scripts, found);
   const entry: LaunchEntry = { command: out[0], args: out.slice(1) };
   if (server.cwd !== undefined) entry.cwd = launchCwd(owner, trees, server.cwd);
-  return entry;
-}
-
-interface Span {
-  text: string;
-  start: number;
-  end: number;
-}
-
-/**
- * The words of a simple shell command with their source spans. Only the
- * syntax `detectHookDeps` accepts reaches here (an active hook); anything
- * else throws.
- */
-function shellSpans(s: string): Span[] {
-  const out: Span[] = [];
-  let text = "";
-  let start = -1;
-  const end = (i: number): void => {
-    if (start >= 0) out.push({ text, start, end: i });
-    text = "";
-    start = -1;
-  };
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === " " || c === "\t") {
-      end(i);
-      continue;
-    }
-    if (start < 0) start = i;
-    if (c === "'") {
-      const close = s.indexOf("'", i + 1);
-      if (close < 0) throw new Error("unterminated quote");
-      text += s.slice(i + 1, close);
-      i = close;
-    } else if (c === '"') {
-      let j = i + 1;
-      for (; j < s.length && s[j] !== '"'; j++) {
-        if (s[j] === "\\" && j + 1 < s.length && '$`"\\\n'.includes(s[j + 1])) j++;
-        text += s[j];
-      }
-      if (j >= s.length) throw new Error("unterminated quote");
-      i = j;
-    } else if (c === "\\") {
-      if (i + 1 >= s.length) throw new Error("trailing backslash");
-      text += s[++i];
-    } else {
-      text += c;
-    }
+  const names = Object.keys(server.env);
+  if (names.length > 0) {
+    const env: Record<string, string> = Object.create(null);
+    for (const k of names) env[k] = pathWord(owner, trees, server.env[k], true) ?? server.env[k];
+    entry.env = env;
   }
-  end(s.length);
-  return out;
+  return entry;
 }
 
 /** A word the shell reads back unchanged: bare when it is plain, otherwise single-quoted. */
@@ -449,7 +372,6 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
     throw new Error(`${owner}: can't rewrite the hook command (${(err as Error).message})`);
   }
   if (words.length === 0) throw new Error(`${owner}: can't rewrite an empty hook command`);
-  if (pkg === undefined && scripts.length === 0 && hostPath(words[0].text, deps) === undefined) return line;
   const edits: { start: number; end: number; text: string }[] = [];
   let from = 0;
   if (pkg !== undefined) {
@@ -464,10 +386,11 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
   }
   const found = new Set<DepRecord>();
   for (const w of words.slice(from)) {
-    const swapped = scriptWord(owner, trees, w.text, undefined, scripts, found);
+    const swapped = scriptWord(owner, trees, w.text, undefined, scripts, found) ?? pathWord(owner, trees, w.text);
     if (swapped !== undefined) edits.push({ start: w.start, end: w.end, text: shellWord(swapped) });
   }
   checkAllFound(owner, scripts, found);
+  if (edits.length === 0) return line;
   let out = line;
   for (const e of edits.reverse()) out = out.slice(0, e.start) + e.text + out.slice(e.end);
   return out;
@@ -505,14 +428,18 @@ export function makeCompileInput(fields: Omit<CompileInput, "hash" | "launch">):
   const launch = launchOf(fields.suit, off);
   const { model, ...rest } = fields;
   const input: Omit<CompileInput, "hash"> = model === undefined ? { ...rest, launch } : { ...rest, model, launch };
+  return { ...input, hash: compileInputHash(input) };
+}
 
-  const { trees, ...suitRest } = fields.suit;
+/** The cache key of `input`: every field except the suit's tree roots (compile recomputes it). */
+export function compileInputHash(input: Omit<CompileInput, "hash">): string {
+  const { trees, ...suitRest } = input.suit;
   const rootless: Record<string, { kind: FileKind; name: string; hash: string; layer: string }> = Object.create(null);
   for (const key of Object.keys(trees)) {
     const { root: _root, ...t } = trees[key];
     rootless[key] = t;
   }
-  return { ...input, hash: digestOf({ ...input, suit: { ...suitRest, trees: rootless } }) };
+  return digestOf({ ...input, suit: { ...suitRest, trees: rootless } });
 }
 
 /** Characters that could leave a single-quoted shell word, or end a line or string, on every platform. */
@@ -537,6 +464,11 @@ export function bindArtifact(launch: CompileInput["launch"], artifactDir: string
     const e = launch[key];
     const bound: LaunchEntry = { command: bind(e.command), args: e.args.map(bind) };
     if (e.cwd !== undefined) bound.cwd = bind(e.cwd);
+    if (e.env !== undefined) {
+      const env: Record<string, string> = Object.create(null);
+      for (const k of Object.keys(e.env)) env[k] = bind(e.env[k]);
+      bound.env = env;
+    }
     out[key] = bound;
   }
   return out;

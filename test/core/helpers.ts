@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach, onTestFinished } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
@@ -54,6 +54,16 @@ export function useTempHome(): () => string {
     if (!current) throw new Error("useTempHome: no temp home outside a test");
     return current.dir;
   };
+}
+
+/** A fresh dir outside the strongsuit home (real path, native form), removed when the test ends. */
+export function outsideDir(): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-out-")));
+  onTestFinished(() => {
+    makeWritableRecursive(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
 }
 
 /** Writes `suits/<name>/suit.yaml` under the current home; returns its path. */

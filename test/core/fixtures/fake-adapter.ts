@@ -143,7 +143,8 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
       for (const name of Object.keys(mcp)) {
         const s = mcp[name];
         if (s.transport !== "stdio" || !Object.hasOwn(input.launch, `mcp:${name}`)) continue;
-        for (const [k, v] of Object.entries(s.env)) {
+        // Launch entries only (adapter.ts): env values in a suit tree are taken from the artifact there.
+        for (const [k, v] of Object.entries(input.launch[`mcp:${name}`].env ?? {})) {
           const refs = parseSecretRefs(v);
           env[k] = refs.length > 0 ? { template: v, refs } : { literal: v };
         }

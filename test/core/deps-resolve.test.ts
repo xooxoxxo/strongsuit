@@ -6,6 +6,7 @@ import { detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/
 import {
   defaultResolver,
   MIN_RELEASE_AGE_DAYS,
+  OWNED_PROGRAM,
   toolEnv,
   verifyDepArtifact,
   type DepResolveOptions,
@@ -14,7 +15,7 @@ import {
   type Runner,
 } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
-import { depsDir } from "../../src/core/home.js";
+import { depsDir, libraryDir } from "../../src/core/home.js";
 import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
 
 const home = useTempHome();
@@ -629,22 +630,37 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
   });
 
   it("a script outside the suit tree is content-hashed; one inside is covered by the tree (Q2)", async () => {
-    const outside = path.join(home(), "srv.js");
-    fs.writeFileSync(outside, "a");
+    const outsideScript = path.join(outside(), "srv.js");
+    fs.writeFileSync(outsideScript, "a");
     const inside = writeLibraryFile("skills", "s", { "SKILL.md": "x", "srv.js": "b" });
     const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
-    const [host, out] = await resolve(r, "node", [outside]);
+    const [host, out] = await resolve(r, "node", [outsideScript]);
     expect(host).toMatchObject({ kind: "host", status: "pinned", resolvedPath: fs.realpathSync.native(process.execPath) });
-    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync.native(outside) });
+    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync.native(outsideScript) });
     expect(out.contentSha256).toBe(sha256Hex("a"));
     expect(out.inTree).toBeUndefined();
-    fs.writeFileSync(outside, "changed");
-    expect((await resolve(r, "node", [outside]))[1].contentSha256).toBe(sha256Hex("changed"));
+    fs.writeFileSync(outsideScript, "changed");
+    expect((await resolve(r, "node", [outsideScript]))[1].contentSha256).toBe(sha256Hex("changed"));
     const [, inn] = await resolve(r, "node", [path.join(inside, "srv.js")], { suitRoots: { "skills:s": inside } });
     expect(inn).toMatchObject({ inTree: "skills:s/srv.js" });
     expect(inn.contentSha256).toBeUndefined();
     // The same in check mode: reading local files is not a download.
-    expect((await resolve(r, "node", [outside], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
+    expect((await resolve(r, "node", [outsideScript], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
+  });
+
+  it("a script inside strongsuit's home but outside the suit's trees is refused, like a host program (I5a)", async () => {
+    writeLibraryFile("skills", "other", { "SKILL.md": "x", "run.js": "// other\n" });
+    const mine = writeLibraryFile("skills", "mine", { "SKILL.md": "x", "run.js": "// mine\n" });
+    fs.mkdirSync(path.join(home(), "suits"), { recursive: true });
+    fs.writeFileSync(path.join(home(), "suits", "x.js"), "// in the home\n");
+    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
+    const roots = { suitRoots: { "skills:mine": mine } };
+    for (const script of [path.join(libraryDir(), "skills", "other", "run.js"), path.join(home(), "suits", "x.js")]) {
+      for (const mode of ["prefetch", "check"] as const) {
+        expect((await resolve(r, "node", [script], { ...roots, mode }))[1], script).toMatchObject({ status: "unpinned", reason: OWNED_PROGRAM });
+      }
+    }
+    expect((await resolve(r, "node", [path.join(mine, "run.js")], roots))[1]).toMatchObject({ status: "pinned", inTree: "skills:mine/run.js" });
   });
 
   it("a missing script is not found; a directory is not a script", async () => {
@@ -691,9 +707,9 @@ describe("fakeResolver (test helper)", () => {
     expect(verifyDepArtifact(py)).toEqual({ ok: true });
     const again = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "check", suitRoots: {}, previous: [npm] });
     expect(again).toEqual([npm]);
-    const outside = path.join(home(), "s.js");
-    fs.writeFileSync(outside, "z");
-    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [outside]), { mode: "check", suitRoots: {} });
+    const script0 = path.join(outside(), "s.js");
+    fs.writeFileSync(script0, "z");
+    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [script0]), { mode: "check", suitRoots: {} });
     expect(script.contentSha256).toBe(sha256Hex("z"));
   });
 });
