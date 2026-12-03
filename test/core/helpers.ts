@@ -4,6 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { libraryDir, suitsDir } from "../../src/core/home.js";
 import { makeWritableRecursive } from "../../src/core/publish.js";
+import { parseManifestV2 } from "../../src/core/manifest/parse.js";
+import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 
 export { makeWritableRecursive };
 
@@ -62,4 +64,19 @@ export function writeLibraryFile(kind: string, name: string, files: Record<strin
     fs.writeFileSync(file, body);
   }
   return root;
+}
+
+/** A parsed minimal v2 manifest named `name`, with `fields` laid over it. */
+export function v2(name: string, fields: Partial<ManifestV2> = {}): ManifestV2 {
+  return { ...parseManifestV2({ version: 2, name }, "mem"), ...fields };
+}
+
+/** A normalized stdio MCP server entry. */
+export function stdio(command: string, args: string[] = [], env: Record<string, string> = {}): McpServerV2 {
+  return { transport: "stdio", command, args, env };
+}
+
+/** A normalized portable hook: event `stop`, required, with `extra` laid over it. */
+export function hook(command: string, extra: Partial<HookV2> = {}): HookV2 {
+  return { event: "stop", command, optional: false, ...extra };
 }
