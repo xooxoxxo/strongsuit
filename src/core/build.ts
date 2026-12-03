@@ -15,12 +15,12 @@
  * `launch` only, never from the manifest's `command` or `cwd`.
  */
 
-import fs from "node:fs";
 import path from "node:path";
 import type { AmbientInventory, EntryPoint } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
 import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "./home.js";
+import { ownedForms, placePath, placeUnder } from "./owned-path.js";
 import type { ResolvedSuit } from "./layers.js";
 import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
 import type { Snapshot } from "./snapshot-types.js";
@@ -93,38 +93,24 @@ function treeIn(snap: Snapshot, key: string): Snapshot["trees"][string] | undefi
   return k === undefined ? undefined : snap.trees[k];
 }
 
-function within(dir: string, p: string): boolean {
-  const rel = path.relative(dir, p);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
-/** A dir and its realpath when that differs (macOS: /var → /private/var). */
-function spellings(dir: string): string[] {
-  const out = [path.resolve(dir)];
-  try {
-    const real = fs.realpathSync(dir);
-    if (real !== out[0]) out.push(real);
-  } catch {
-    // Not there: only the written form can match.
-  }
-  return out;
-}
+/** Where an MCP cwd points: inside a suit-tree-shaped library path, elsewhere in the library or the home, or outside. */
+type CwdPlace = { tree: string; sub: string[] } | { owned: "library" | "home" } | { outside: string };
 
 /**
- * Where an absolute `cwd` points: `{ key, sub }` for `<library>/<kind>/<name>/<sub>`,
- * `"library"` or `"home"` for elsewhere inside those, `undefined` outside both.
+ * Places an MCP server's cwd by where it really is (owned-path.ts: `~/`
+ * expanded, `..` refused, links and case resolved). Throws when it is
+ * relative, has `..`, or can't be resolved.
  */
-function cwdPlace(cwd: string): { key: string; sub: string[] } | "library" | "home" | undefined {
-  if (!path.isAbsolute(cwd)) return undefined;
-  const p = path.resolve(cwd);
-  for (const lib of spellings(libraryDir())) {
-    if (!within(lib, p)) continue;
-    const segs = path.relative(lib, p).split(path.sep).filter((s) => s !== "");
-    if (segs.length >= 2 && (FILE_KINDS as readonly string[]).includes(segs[0])) return { key: `${segs[0]}:${segs[1]}`, sub: segs.slice(2) };
-    return "library";
+function cwdPlace(owner: string, cwd: string): CwdPlace {
+  const placed = placePath(cwd, `${owner}: cwd '${cwd}'`);
+  const lib = placeUnder(ownedForms([libraryDir()]), placed);
+  if (lib !== undefined) {
+    const [kind, name, ...sub] = lib.segments;
+    const k = FILE_KINDS.find((f) => kind !== undefined && f === kind.toLowerCase());
+    return k !== undefined && name !== undefined ? { tree: `${k}:${name}`, sub } : { owned: "library" };
   }
-  for (const home of [...spellings(strongsuitHome()), ...spellings(defaultStrongsuitHome())]) if (within(home, p)) return "home";
-  return undefined;
+  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome()]), placed) !== undefined) return { owned: "home" };
+  return { outside: placed.abs };
 }
 
 /** Throws when a manifest string uses a reserved `${STRONGSUIT_…}` name. */
@@ -229,8 +215,8 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
   for (const name of Object.keys(m.mcp)) {
     const s = m.mcp[name];
     if (s.transport !== "stdio" || s.cwd === undefined) continue;
-    const place = cwdPlace(s.cwd);
-    if (typeof place === "object") sameTree(`mcp:${name}`, place.key, `has its cwd in ${place.key}`);
+    const place = cwdPlace(`mcp:${name}`, s.cwd);
+    if ("tree" in place) sameTree(`mcp:${name}`, place.tree, `has its cwd in ${place.tree}`);
   }
 
   const active = new Set(
@@ -364,10 +350,11 @@ const inTreeScripts = (deps: DepRecord[]): DepRecord[] => deps.filter((d) => d.k
 
 /** The launch cwd: a suit tree's is taken from the artifact; the rest of the library and the strongsuit home refuse. */
 function launchCwd(owner: string, trees: Trees, cwd: string): string {
-  const place = cwdPlace(cwd);
-  if (place === "library") throw new Error(`${owner}: cwd '${cwd}' is in the library but outside the suit's trees`);
-  if (place === "home") throw new Error(`${owner}: cwd '${cwd}' is inside the strongsuit home`);
-  return place === undefined ? cwd : inArtifact(owner, trees, place.key, place.sub);
+  const place = cwdPlace(owner, cwd);
+  if ("tree" in place) return inArtifact(owner, trees, place.tree, place.sub);
+  if ("outside" in place) return place.outside;
+  if (place.owned === "library") throw new Error(`${owner}: cwd '${cwd}' is in the library but outside the suit's trees`);
+  throw new Error(`${owner}: cwd '${cwd}' is inside the strongsuit home`);
 }
 
 /** An MCP stdio server: program, arguments and cwd. */
@@ -454,8 +441,7 @@ function shellWord(s: string): string {
 function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[]): string {
   const pkg = packageOf(owner, deps);
   const scripts = inTreeScripts(deps);
-  const firstWord = line.trim().split(/\s+/)[0] ?? "";
-  if (pkg === undefined && scripts.length === 0 && hostPath(firstWord, deps) === undefined) return line;
+  // Always parsed: detect records the unquoted first word, so `"jq" .` is host `jq`.
   let words: Span[];
   try {
     words = shellSpans(line);
@@ -463,6 +449,7 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
     throw new Error(`${owner}: can't rewrite the hook command (${(err as Error).message})`);
   }
   if (words.length === 0) throw new Error(`${owner}: can't rewrite an empty hook command`);
+  if (pkg === undefined && scripts.length === 0 && hostPath(words[0].text, deps) === undefined) return line;
   const edits: { start: number; end: number; text: string }[] = [];
   let from = 0;
   if (pkg !== undefined) {

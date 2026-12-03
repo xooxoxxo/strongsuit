@@ -101,13 +101,8 @@ const FAKE_PUBLISHED = "2020-01-01T00:00:00.000Z";
 const FAKE_NPM_INTEGRITY = `sha512-${"A".repeat(86)}==`;
 const FAKE_PYPI_HASH = `sha256:${"0".repeat(64)}`;
 
+/** C9: a bare command resolves to /usr/bin/<name>, found there and approved there. */
 function fakeHost(dep: DepRecord): DepRecord {
-  if (/[\\/]/.test(dep.spec)) {
-    // C9: an explicit path is checked on disk, so "not found" stays testable.
-    if (!fs.existsSync(dep.spec)) return { ...dep, status: "unpinned", reason: "not found" };
-    return { ...dep, launchPath: path.resolve(dep.spec), resolvedPath: fs.realpathSync(dep.spec) };
-  }
-  // C9: any other bare command resolves to /usr/bin/<name>, found there and approved there.
   const at = FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}`;
   return { ...dep, launchPath: at, resolvedPath: at };
 }
@@ -129,10 +124,10 @@ function fakeCopy(dep: DepRecord): DepRecord {
 }
 
 /**
- * An IntegrityResolver without network or host lookups: host programs from a
- * fixed map (any other bare command is `/usr/bin/<name>`), packages get a
- * one-file copy at prefetch, everything else (scripts, check mode, oci) is
- * the real resolver's.
+ * An IntegrityResolver without network or PATH lookups: bare host commands
+ * from a fixed map (any other is `/usr/bin/<name>`), packages get a one-file
+ * copy at prefetch, everything else (explicit program paths, scripts, check
+ * mode, oci) is the real resolver's.
  */
 export const fakeResolver: IntegrityResolver = {
   async resolve(deps, opts) {
@@ -148,7 +143,8 @@ export const fakeResolver: IntegrityResolver = {
     const out: DepRecord[] = [];
     for (const dep of deps) {
       if (dep.status !== "pinned") out.push(dep);
-      else if (dep.kind === "host") out.push(fakeHost(dep));
+      // C9: an explicit path goes to the real lookup (on disk: "not found", in a suit tree, inside the home).
+      else if (dep.kind === "host" && !/[\\/]/.test(dep.spec)) out.push(fakeHost(dep));
       else if ((dep.kind === "npm" || dep.kind === "pypi") && opts.mode === "prefetch") out.push(fakeCopy(dep));
       else out.push(...(await real.resolve([dep], opts)));
     }

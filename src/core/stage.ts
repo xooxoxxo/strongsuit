@@ -19,13 +19,14 @@ import { parse } from "yaml";
 import { detectDeps, detectHookDeps, type DepRecord } from "./deps/detect.js";
 import type { DepResolveOptions, IntegrityResolver } from "./deps/resolve.js";
 import { sha256Hex } from "./hash.js";
-import { defaultStrongsuitHome, libraryDir, stagingDir, strongsuitHome, userHome } from "./home.js";
+import { defaultStrongsuitHome, libraryDir, stagingDir, strongsuitHome } from "./home.js";
 import { readComponent } from "./library.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
 import { parseManifestV2 } from "./manifest/parse.js";
 import { findLiteralSecrets, redact, secretPolicy } from "./manifest/secrets.js";
 import { checkName, HARNESSES, ManifestError, type FileKind, type ManifestV2 } from "./manifest/types.js";
 import { convertV1ToV2 } from "./manifest/v1.js";
+import { expandHome, hasDotDot, NOT_A_PATH_CODES, realPathOf, within } from "./owned-path.js";
 import { makeWritableRecursive } from "./publish.js";
 import { loadSuitDoc, suitFile, yamlErrorText } from "./suits.js";
 import { TreeError, treeHash, type TreeEntry } from "./tree.js";
@@ -149,9 +150,6 @@ function removeOwners(m: ManifestV2, owners: Set<string>, hookIds: string[]): vo
   for (const h of HARNESSES) if (owners.has(`x:${h}`)) delete m.x[h];
 }
 
-/** fs errors that mean "this string is not a path to anything" in the x-block check. */
-const NOT_A_REF_CODES = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL", "ELOOP", "EACCES"]);
-
 /**
  * Runs an fs probe for the x-block check. A "not a path" error gives
  * `fallback`; any other error becomes a ManifestError naming only the field,
@@ -162,52 +160,8 @@ function probe<T>(fn: () => T, fallback: T, file: string, at: string): T {
     return fn();
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code !== undefined && NOT_A_REF_CODES.has(code)) return fallback;
+    if (code !== undefined && NOT_A_PATH_CODES.has(code)) return fallback;
     throw new ManifestError(file, at, `${at}: can't check whether this names a file (${code ?? "unknown error"})`);
-  }
-}
-
-/** Case-insensitive file systems by default: compare without case there (fails closed). */
-const FOLD_CASE = process.platform === "darwin" || process.platform === "win32";
-
-/** True when `p` is `dir` or below it; without case on darwin and win32. */
-function within(dir: string, p: string): boolean {
-  const [d, q] = FOLD_CASE ? [dir.toLowerCase(), p.toLowerCase()] : [dir, p];
-  const rel = path.relative(d, q);
-  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-
-/**
- * The real path of `p` (absolute), by the OS: `realpathSync.native` also fixes
- * letter case on a case-insensitive volume. When `p` doesn't exist, its
- * longest existing ancestor is resolved and the rest appended, so a missing
- * file behind a link still lands where the link points. A "not a path" error
- * moves up one level; any other error goes to `onError`. A component that is
- * a link the OS can't resolve goes to `onBroken`: where a broken link lands
- * can't be judged, and a write through it would create the target.
- */
-function realPathOf(p: string, onError: (code: string | undefined) => never, onBroken: () => never): string {
-  const rest: string[] = [];
-  let cur = p;
-  for (;;) {
-    try {
-      return path.join(fs.realpathSync.native(cur), ...rest.reverse());
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === undefined || !NOT_A_REF_CODES.has(code)) onError(code);
-      let link = false;
-      try {
-        link = fs.lstatSync(cur).isSymbolicLink();
-      } catch (lerr) {
-        const lcode = (lerr as NodeJS.ErrnoException).code;
-        if (lcode === undefined || !NOT_A_REF_CODES.has(lcode)) onError(lcode);
-      }
-      if (link) onBroken();
-      const parent = path.dirname(cur);
-      if (parent === cur) return p;
-      rest.push(path.basename(cur));
-      cur = parent;
-    }
   }
 }
 
@@ -237,10 +191,10 @@ function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file
         throw new ManifestError(file, at, `${at}: ${X_FILE_REF}`);
       };
       // Raw (not normalised): the OS resolves a link before a following `..`.
-      const raw = v.startsWith("~/") ? `${userHome()}/${v.slice(2)}` : path.isAbsolute(v) ? v : undefined;
+      const raw = expandHome(v);
       if (raw !== undefined) {
         // Fail closed: `..` after a link can't be judged by text.
-        if (raw.split(/[\\/]/).includes("..")) {
+        if (hasDotDot(raw)) {
           throw new ManifestError(file, at, `${at}: an absolute x- path can't contain '..'; write the path without it`);
         }
         const abs = path.resolve(raw);

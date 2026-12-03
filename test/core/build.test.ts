@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
 import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
-import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
+import { depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
 import { resolveLayers } from "../../src/core/layers.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
@@ -21,6 +22,15 @@ import {
 } from "./helpers.js";
 
 const q = (s: string): string => JSON.stringify(s);
+const FOLD_CASE = process.platform === "darwin" || process.platform === "win32";
+
+/** A per-test dir outside the strongsuit home (host programs, links into the library). */
+let scratch: string | undefined;
+afterEach(() => {
+  if (scratch !== undefined) fs.rmSync(scratch, { recursive: true, force: true });
+  scratch = undefined;
+});
+const outside = (): string => (scratch ??= fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-out-"))));
 /** The shell's own reading of a word: bare when plain, else single-quoted. */
 const shq = (s: string): string => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
@@ -363,8 +373,8 @@ describe("launch (decision Q1)", () => {
   });
 
   it.skipIf(process.platform === "win32")("a host program found through a symlink launches by the symlink; its record keeps the realpath", async () => {
-    const realBin = path.join(path.dirname(libraryDir()), "real", "python3.12");
-    const link = path.join(path.dirname(libraryDir()), "venv", "bin", "python");
+    const realBin = path.join(outside(), "real", "python3.12");
+    const link = path.join(outside(), "venv", "bin", "python");
     fs.mkdirSync(path.dirname(realBin), { recursive: true });
     fs.mkdirSync(path.dirname(link), { recursive: true });
     fs.writeFileSync(realBin, "#!/bin/sh\n");
@@ -377,6 +387,72 @@ describe("launch (decision Q1)", () => {
     const { launch } = inputFor(built);
     expect(launch["mcp:py"]).toEqual({ command: link, args: ["-V"] });
     expect(launch[hookKey]).toEqual({ command: `${shq(link)} -V`, args: [] });
+  });
+
+  it.skipIf(process.platform === "win32")("a cwd spelled through a link or in another case is placed by where it really is", async () => {
+    const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    const link = path.join(outside(), "lnk");
+    fs.symlinkSync(tree, link);
+    const servers: Record<string, string> = { viaLink: link, viaLinkSub: path.join(link, "sub") };
+    if (FOLD_CASE) servers.otherCase = path.join(strongsuitHome(), "LIBRARY", "Skills", "s");
+    const yaml = `skills: [s]\nmcp:\n${Object.entries(servers).map(([n, cwd]) => `  ${n}:\n    command: jq\n    cwd: ${q(cwd)}\n`).join("")}`;
+    const { launch } = inputFor(await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e"));
+    expect(launch["mcp:viaLink"].cwd).toBe(`${ARTIFACT_VAR}/skills/s`);
+    expect(launch["mcp:viaLinkSub"].cwd).toBe(`${ARTIFACT_VAR}/skills/s/sub`);
+    if (FOLD_CASE) expect(launch["mcp:otherCase"].cwd).toBe(`${ARTIFACT_VAR}/skills/s`);
+  });
+
+  it("a relative cwd, '..' in a cwd, or one under the strongsuit home in any spelling refuses", async () => {
+    const cases: [string, string][] = [
+      ["../.strongsuit/library/skills/s", "cwd '../.strongsuit/library/skills/s' must be absolute"],
+      ["relative/dir", "cwd 'relative/dir' must be absolute"],
+      [path.join(libraryDir(), "skills", "s") + "/../s", "can't contain '..'"],
+      ["~/.strongsuit/library/skills/s", "is inside the strongsuit home"],
+    ];
+    if (FOLD_CASE) {
+      const home = strongsuitHome();
+      cases.push([path.join(path.dirname(home), path.basename(home).toUpperCase(), "suits"), "is inside the strongsuit home"]);
+    }
+    let n = 0;
+    for (const [cwd, message] of cases) {
+      const name = `c${n++}`;
+      const attempt = async () => inputFor(await builtFrom({ [name]: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(cwd)}\n`, skills: {} } }, name));
+      await expect(attempt(), cwd).rejects.toThrow(message);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("a cwd reached through a link still has to use the tree it was reviewed with", async () => {
+    const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    const link = path.join(outside(), "lnk");
+    fs.symlinkSync(tree, link);
+    await expect(
+      builtFrom(
+        {
+          base: { yaml: `skills: [s]\nmcp:\n  a:\n    command: jq\n    cwd: ${q(link)}\n`, skills: { s: "base" } },
+          review: { yaml: "skills: [s]\n", skills: { s: "review" } },
+        },
+        "base+review",
+      ),
+    ).rejects.toThrow("mcp:a has its cwd in skills:s, reviewed with base's tree, but the suit uses review's");
+  });
+
+  it("a hook whose first word is quoted still runs its approved path", async () => {
+    const built = await builtFrom({ e: { yaml: `hooks:\n  - event: stop\n    command: ${q('"jq" .')}\n`, skills: {} } }, "e");
+    const [key] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    expect(inputFor(built).launch[key]).toEqual({ command: "/usr/bin/jq .", args: [] });
+  });
+
+  it.skipIf(process.platform === "win32")("a program inside a suit tree runs from the artifact, in a server and in a hook", async () => {
+    const tree = writeLibraryFile("skills", "s", { "server.sh": "#!/bin/sh\n" });
+    fs.chmodSync(path.join(tree, "server.sh"), 0o755);
+    const server = path.join(tree, "server.sh");
+    const yaml = `skills: [s]\nmcp:\n  a:\n    command: ${q(server)}\n    args: ['--x']\nhooks:\n  - event: stop\n    command: ${q(`${server} --y`)}\n`;
+    const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
+    const [key] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    expect(built.deps.find((d) => d.owner === "mcp:a")).toMatchObject({ kind: "script", inTree: "skills:s/server.sh" });
+    const { launch } = inputFor(built);
+    expect(launch["mcp:a"]).toEqual({ command: `${ARTIFACT_VAR}/skills/s/server.sh`, args: ["--x"] });
+    expect(launch[key]).toEqual({ command: `'${ARTIFACT_VAR}/skills/s/server.sh' --y`, args: [] });
   });
 
   it("an MCP cwd elsewhere in the library or the strongsuit home refuses", async () => {
