@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Adapter } from "../../src/core/adapter.js";
-import { makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { compileInputHash, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { cacheKey, compile, SecretInOutputError, type CompileResult } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
 import { cacheDir, strongsuitHome } from "../../src/core/home.js";
@@ -235,10 +235,9 @@ describe("compile", () => {
 
   it("binds the artifact placeholder in launch to finalDir before calling the adapter", async () => {
     const input = await sampleInput({ mcp: "  gh: {command: jq, args: ['.']}\n" });
-    const withVar: CompileInput = {
-      ...input,
-      launch: { ...input.launch, "mcp:gh": { command: "${STRONGSUIT_ARTIFACT}/skills/s/run", args: ["${STRONGSUIT_ARTIFACT}/x"] } },
-    };
+    const { hash: _h, ...fields } = input;
+    const unhashed = { ...fields, launch: { ...input.launch, "mcp:gh": { command: "${STRONGSUIT_ARTIFACT}/skills/s/run", args: ["${STRONGSUIT_ARTIFACT}/x"] } } };
+    const withVar: CompileInput = { ...unhashed, hash: compileInputHash(unhashed) };
     let seen: CompileInput["launch"] | undefined;
     const base = makeFakeAdapter();
     const spy: Adapter = {
@@ -272,6 +271,43 @@ describe("compile", () => {
     expect(() => cacheKey({ ...input, hash: "../escape" })).toThrow(/not a sha256 digest/);
     expect(() => compile({ ...input, hash: "../escape" }, makeFakeAdapter())).toThrow(/not a sha256 digest/);
     expect(fs.existsSync(path.join(cacheDir(), "..", "escape"))).toBe(false);
+  });
+
+  it("refuses an input whose hash doesn't match its fields, and an adapter for another harness or version (L301)", async () => {
+    const input = await sampleInput();
+    fs.mkdirSync(cacheDir(), { recursive: true });
+    const stale = { ...input, launchArgs: ["--changed"] };
+    expect(() => compile(stale, makeFakeAdapter())).toThrow("the input hash doesn't match its fields");
+    expect(() => compile(input, makeFakeAdapter({ harness: "codex" }))).toThrow("adapter is for codex, but the input is for claude");
+    expect(() => compile(input, { ...makeFakeAdapter(), adapterVersion: "2.0.0" })).toThrow("adapter version 2.0.0 differs from the input's 1.0.0");
+    expect(tmpNames()).toEqual([]);
+    expect(keyNames()).toEqual([]);
+  });
+
+  it("scans the canonical result.json, env refs included (L301)", async () => {
+    const input = await sampleInput();
+    const refLeak = editedAdapter((o) => (o.env.REF = { template: "${A}", refs: [{ kind: "env", name: TOKEN }] }));
+    const err = caught(() => compile(input, refLeak));
+    expect(err).toBeInstanceOf(SecretInOutputError);
+    expect((err as SecretInOutputError).where).toBe("result.json");
+    expect(tmpNames()).toEqual([]);
+    expect(keyNames()).toEqual([]);
+  });
+
+  it("refuses to publish a tmp entry holding anything besides artifact and result.json (L301)", async () => {
+    const input = await sampleInput();
+    const base = makeFakeAdapter();
+    const stray: Adapter = {
+      ...base,
+      compile(i, io) {
+        const out = base.compile(i, io);
+        fs.writeFileSync(path.join(path.dirname(io.writeDir), "extra"), "x");
+        return out;
+      },
+    };
+    expect(() => compile(input, stray)).toThrow("the compiled entry must hold only artifact and result.json");
+    expect(tmpNames()).toEqual([]);
+    expect(keyNames()).toEqual([]);
   });
 
   it("records each key in index.json with its digest, and rewrites an unreadable index", async () => {

@@ -16,8 +16,14 @@
  *
  * The compiled output must carry no secret. The scan covers every arg, every
  * env value, every file in full (binary files as latin1), every link target
- * and entry name, and every note, for `TOKEN_PATTERN` and for absolute paths
- * under `<home>/sessions/`. Resolved literal-secret values from the stage are
+ * and entry name, every note, and the canonical `result.json` text (env
+ * `refs` included), for `TOKEN_PATTERN` and for absolute paths under
+ * `<home>/sessions/`.
+ *
+ * Fail closed before anything is cached: the input's hash is recomputed and
+ * must match (a stale hash would make callers thrash each other's entries),
+ * the adapter must be for the input's harness and adapter version, and the
+ * tmp entry must hold exactly `artifact/` and `result.json`. Resolved literal-secret values from the stage are
  * never held by compile, so there is nothing else to look for here.
  *
  * `<cacheDir>/index.json` (`key → { digest, lastUsed }`) is written under a
@@ -28,7 +34,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { Adapter, AdapterOutput, EnvValue, Note } from "./adapter.js";
-import { bindArtifact, type CompileInput } from "./build.js";
+import { bindArtifact, compileInputHash, type CompileInput } from "./build.js";
 import { withFileLock } from "./fslock.js";
 import { canonicalJson } from "./hash.js";
 import { cacheDir, defaultStrongsuitHome, strongsuitHome } from "./home.js";
@@ -247,6 +253,12 @@ function recordInIndex(key: string, digest: string): void {
  */
 export function compile(input: CompileInput, adapter: Adapter): CompileResult {
   const key = cacheKey(input);
+  const { hash: _hash, ...fields } = input;
+  if (compileInputHash(fields) !== key) throw new Error("compile: the input hash doesn't match its fields; build it with makeCompileInput");
+  if (adapter.harness !== input.harness) throw new Error(`compile: the adapter is for ${adapter.harness}, but the input is for ${input.harness}`);
+  if (adapter.adapterVersion !== input.adapterVersion) {
+    throw new Error(`compile: adapter version ${adapter.adapterVersion} differs from the input's ${input.adapterVersion}`);
+  }
   const cache = cacheDir();
   fs.mkdirSync(cache, { recursive: true });
   const entry = path.join(cache, key);
@@ -262,7 +274,13 @@ export function compile(input: CompileInput, adapter: Adapter): CompileResult {
     setReadOnlyModes(writeDir);
     const digest = treeHash(walkTree(writeDir));
     const result = canonicalJson({ args: out.args, env: out.env, notes: out.notes, digest });
+    // The exact text that is cached: env `refs` and anything else the parts above don't cover.
+    scanText(result, RESULT, sessionRoots());
     fs.writeFileSync(path.join(tmp, RESULT), result);
+    // Exactly the artifact dir and result.json: nothing the adapter put beside them is published.
+    if (fs.readdirSync(tmp).sort().join("\0") !== [ARTIFACT, RESULT].join("\0") || !fs.lstatSync(writeDir).isDirectory()) {
+      throw new Error("compile: the compiled entry must hold only artifact and result.json; refusing to publish it");
+    }
 
     // One writer per key compares and replaces, so a fresh entry another
     // process just published is never moved aside by a stale comparison.
