@@ -37,8 +37,16 @@ export interface DepRecord {
   closure?: { name: string; version: string; integrity: string; publishedAt: string }[];
   /** Reviewed with --allow-young-deps. */
   ageOverride?: boolean;
-  /** host and script: realpath. */
+  /** host and script: realpath. The approval key of a host program (Q2). */
   resolvedPath?: string;
+  /**
+   * host: the absolute path it was found at on PATH, or the absolute command
+   * as written, without resolving links. Launch runs this path: a venv's
+   * `python` link, a multicall binary or a shim depends on the path it was
+   * started by. Absent on the interpreter of a pypi environment, which is
+   * never launched directly.
+   */
+  launchPath?: string;
   /** script outside the suit tree (Q2). */
   contentSha256?: string;
   /** script inside a suit component: `"<kind>:<name>/<path>"`. */

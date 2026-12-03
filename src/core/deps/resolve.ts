@@ -18,7 +18,8 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "../hash.js";
-import { depsDir } from "../home.js";
+import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "../home.js";
+import { ownedForms, placeUnder, segmentsBelow, within } from "../owned-path.js";
 import type { DepRecord } from "./detect.js";
 import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
 
@@ -71,12 +72,6 @@ const spawnRunner: Runner = (bin, args, opts = {}) => {
 /** A registry that doesn't answer within 60 s fails closed (the record is unpinned). */
 const netFetch: Fetcher = (url) => fetch(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(60_000) });
 
-/** True when `p` is `dir` or below it (both absolute and resolved). */
-function within(dir: string, p: string): boolean {
-  const rel = path.relative(dir, p);
-  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
-
 function isExecutableFile(p: string): boolean {
   try {
     if (!fs.statSync(p).isFile()) return false;
@@ -87,8 +82,12 @@ function isExecutableFile(p: string): boolean {
   }
 }
 
-/** The realpath of a program: the command itself when it names a path, else the first PATH hit. */
-function findProgram(command: string, pathEnv: string): string | undefined {
+/**
+ * A program: the command itself when it names a path, else the first PATH
+ * hit. `launch` is that path as found (absolute, links not resolved);
+ * `real` is its realpath.
+ */
+function findProgram(command: string, pathEnv: string): { launch: string; real: string } | undefined {
   const candidates = /[\\/]/.test(command)
     ? [command]
     : pathEnv
@@ -98,7 +97,7 @@ function findProgram(command: string, pathEnv: string): string | undefined {
   for (const c of candidates) {
     if (isExecutableFile(c)) {
       try {
-        return fs.realpathSync(c);
+        return { launch: path.resolve(c), real: fs.realpathSync.native(c) };
       } catch {
         // Gone between the check and the realpath: keep looking.
       }
@@ -107,11 +106,56 @@ function findProgram(command: string, pathEnv: string): string | undefined {
   return undefined;
 }
 
-function resolveHost(dep: DepRecord, pathEnv: string): DepRecord {
+export const OWNED_PROGRAM = "a program inside strongsuit's home must come from a suit tree";
+
+/**
+ * `<key>/<path>` when `real` is inside one of the suit's component roots
+ * (both sides real paths, compared without case on darwin and win32; the
+ * deepest root wins), else undefined.
+ */
+function inTreeOf(real: string, suitRoots: Record<string, string>): string | undefined {
+  const roots = Object.entries(suitRoots)
+    .flatMap(([key, root]) => {
+      try {
+        return [[key, fs.realpathSync.native(root)] as const];
+      } catch {
+        return [];
+      }
+    })
+    .sort((a, b) => b[1].length - a[1].length);
+  for (const [key, root] of roots) {
+    if (!within(root, real)) continue;
+    const segs = segmentsBelow(root, real);
+    return `${key}/${segs.length === 0 ? path.basename(real) : segs.join("/")}`;
+  }
+  return undefined;
+}
+
+/**
+ * Q2: a host program is approved by realpath and launched by the path it was
+ * found at. One that lands inside a suit tree is an in-tree script instead
+ * (covered by the tree hash, run from the artifact); one inside the library,
+ * the dependency store or the strongsuit home but outside the suit's trees is
+ * refused. The interpreter of a pypi environment (`addedFor`) is only looked
+ * up again: it is never launched directly.
+ */
+function resolveHost(dep: DepRecord, pathEnv: string, suitRoots: Record<string, string>): DepRecord {
   const found = findProgram(dep.spec, pathEnv);
   if (found === undefined) return unpin(dep, "not found");
-  const { contentSha256: _h, inTree: _t, ...rest } = dep;
-  return { ...rest, resolvedPath: found };
+  const { contentSha256: _h, inTree: _t, launchPath: _l, ...rest } = dep;
+  if (dep.addedFor !== undefined) return { ...rest, resolvedPath: found.real };
+  const inTree = inTreeOf(found.real, suitRoots);
+  if (inTree !== undefined) {
+    return { ...rest, key: `dep:${dep.owner}:script:${dep.spec}`, kind: "script", resolvedPath: found.real, inTree };
+  }
+  let owned: string[];
+  try {
+    owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
+  } catch {
+    return unpin(dep, "can't check whether the program is inside strongsuit's home");
+  }
+  if (placeUnder(owned, { abs: found.launch, real: found.real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
+  return { ...rest, launchPath: found.launch, resolvedPath: found.real };
 }
 
 function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
@@ -123,22 +167,8 @@ function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRe
   }
   if (!fs.statSync(real).isFile()) return unpin(dep, "not a file");
   const { contentSha256: _h, inTree: _t, ...rest } = dep;
-  // Both sides realpath'd: on macOS a temp root under /var is /private/var.
-  const roots = Object.entries(suitRoots)
-    .flatMap(([key, root]) => {
-      try {
-        return [[key, fs.realpathSync(root)] as const];
-      } catch {
-        return [];
-      }
-    })
-    .sort((a, b) => b[1].length - a[1].length);
-  for (const [key, root] of roots) {
-    if (!within(root, real)) continue;
-    const rel = path.relative(root, real);
-    const inside = rel === "" ? path.basename(real) : rel.split(path.sep).join("/");
-    return { ...rest, resolvedPath: real, inTree: `${key}/${inside}` };
-  }
+  const inTree = inTreeOf(real, suitRoots);
+  if (inTree !== undefined) return { ...rest, resolvedPath: real, inTree };
   let bytes: Buffer;
   try {
     bytes = fs.readFileSync(real);
@@ -167,7 +197,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
         fetch: fetcher,
         now: o.now ?? new Date(),
         allowYoungDeps: o.allowYoungDeps === true,
-        findProgram: (name) => findProgram(name, pathEnv),
+        findProgram: (name) => findProgram(name, pathEnv)?.real,
       };
       const previous = new Map((o.previous ?? []).map((p) => [p.key, p]));
       const out: DepRecord[] = new Array(deps.length);
@@ -192,7 +222,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
         }
         switch (dep.kind) {
           case "host":
-            out[i] = resolveHost(dep, pathEnv);
+            out[i] = resolveHost(dep, pathEnv, o.suitRoots);
             break;
           case "script":
             out[i] = resolveScript(dep, o.suitRoots);
@@ -206,7 +236,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
               out[i] = fromPrevious(dep, previous);
               if (out[i] === previous.get(dep.key)) {
                 // A carried-over host record (the interpreter) is looked up again: it must still be there.
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, pathEnv) : p);
+                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, pathEnv, o.suitRoots) : p);
               }
             } else {
               out[i] = await prefetchNpm(dep, ctx);

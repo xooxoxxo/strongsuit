@@ -1,7 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import { detectDeps, type DepRecord } from "../../src/core/deps/detect.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/detect.js";
 import {
   defaultResolver,
   MIN_RELEASE_AGE_DAYS,
@@ -20,6 +21,17 @@ const home = useTempHome();
 const now = new Date("2026-12-03T00:00:00Z"), old = "2026-11-01T00:00:00Z", young = "2026-12-01T00:00:00Z";
 const CUTOFF = "2026-11-28T00:00:00.000Z";
 const posix = process.platform !== "win32";
+
+/** A per-test dir for host programs, outside the strongsuit home (a program inside it must come from a suit tree). */
+let hostDir: string | undefined;
+afterEach(() => {
+  if (hostDir !== undefined) {
+    makeWritableRecursive(hostDir);
+    fs.rmSync(hostDir, { recursive: true, force: true });
+  }
+  hostDir = undefined;
+});
+const outside = (): string => (hostDir ??= fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-host-"))));
 
 const integrityOf = (name: string) => `sha512-${Buffer.alloc(64, name).toString("base64")}`;
 
@@ -301,7 +313,7 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     ].join("\n");
 
     function fakePython(): string {
-      const bin = path.join(home(), "pybin");
+      const bin = path.join(outside(), "pybin");
       fs.mkdirSync(bin, { recursive: true });
       const py = path.join(bin, "python3");
       fs.writeFileSync(py, "#!/bin/sh\n");
@@ -512,7 +524,7 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
   });
 
   it("host programs are approved by path only (Q2)", async () => {
-    const bin = path.join(home(), "bin");
+    const bin = path.join(outside(), "bin");
     fs.mkdirSync(bin);
     const tool = path.join(bin, "tool");
     fs.writeFileSync(tool, "v1");
@@ -526,8 +538,78 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
   });
 
+  it.skipIf(!posix)("a host found through a symlink launches by that path; the realpath stays the approval key", async () => {
+    const realDir = path.join(outside(), "real");
+    const venvBin = path.join(outside(), "venv", "bin");
+    fs.mkdirSync(realDir);
+    fs.mkdirSync(venvBin, { recursive: true });
+    for (const v of ["3.11", "3.12"]) {
+      fs.writeFileSync(path.join(realDir, `python${v}`), "#!/bin/sh\n");
+      fs.chmodSync(path.join(realDir, `python${v}`), 0o755);
+    }
+    const link = path.join(venvBin, "python");
+    fs.symlinkSync(path.join(realDir, "python3.11"), link);
+    const r = defaultResolver({ pathEnv: venvBin });
+    const want = { kind: "host", status: "pinned", launchPath: link, resolvedPath: fs.realpathSync(path.join(realDir, "python3.11")) };
+    expect((await resolve(r, "python", ["-V"]))[0]).toMatchObject(want);
+    // A path as written is kept as written; check mode resolves both again.
+    expect((await resolve(r, link, ["-V"]))[0]).toMatchObject(want);
+    expect((await resolve(r, "python", ["-V"], { mode: "check" }))[0]).toMatchObject(want);
+    // Repointing the link changes the approval key (drift); the launch path stays.
+    fs.unlinkSync(link);
+    fs.symlinkSync(path.join(realDir, "python3.12"), link);
+    const [moved] = await resolve(r, "python", ["-V"], { mode: "check" });
+    expect(moved).toMatchObject({ launchPath: link, resolvedPath: fs.realpathSync(path.join(realDir, "python3.12")) });
+    // A program that isn't found loses both.
+    const [gone] = await resolve(defaultResolver({ pathEnv: realDir }), "python", ["-V"]);
+    expect(gone).toMatchObject({ status: "unpinned", reason: "not found" });
+    expect(gone.launchPath).toBeUndefined();
+    expect(gone.resolvedPath).toBeUndefined();
+  });
+
+  it.skipIf(!posix)("a program inside a suit tree is an in-tree script; elsewhere under strongsuit's home it is refused", async () => {
+    const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x", "server.sh": "#!/bin/sh\n" });
+    const other = writeLibraryFile("skills", "t", { "run.sh": "#!/bin/sh\n" });
+    const inHome = path.join(home(), "bin", "tool");
+    fs.mkdirSync(path.dirname(inHome));
+    fs.mkdirSync(depsDir(), { recursive: true });
+    const inDeps = path.join(depsDir(), "tool");
+    for (const f of [path.join(tree, "server.sh"), path.join(other, "run.sh"), inHome, inDeps]) {
+      fs.writeFileSync(f, "#!/bin/sh\n");
+      fs.chmodSync(f, 0o755);
+    }
+    const suitRoots = { "skills:s": tree };
+    const r = defaultResolver({ pathEnv: "" });
+    const server = path.join(tree, "server.sh");
+    const want = (owner: string, spec: string) => ({
+      key: `dep:${owner}:script:${spec}`,
+      owner,
+      kind: "script",
+      spec,
+      status: "pinned",
+      resolvedPath: fs.realpathSync(server),
+      inTree: "skills:s/server.sh",
+    });
+    // MCP form, as an absolute command and as a bare name found on PATH.
+    expect(await resolve(r, server, ["--x"], { suitRoots })).toEqual([want("mcp:s", server)]);
+    expect(await resolve(defaultResolver({ pathEnv: tree }), "server.sh", [], { suitRoots })).toEqual([want("mcp:s", "server.sh")]);
+    // Hook form.
+    const hookOut = await r.resolve(detectHookDeps("hook:h", `${server} --x`), { mode: "prefetch", now, suitRoots });
+    expect(hookOut).toEqual([want("hook:h", server)]);
+    expect(await r.resolve(detectHookDeps("hook:h", `${server} --x`), { mode: "check", now, suitRoots, previous: hookOut })).toEqual(hookOut);
+    // Inside the library outside the suit's trees, in the dependency store, elsewhere in the home.
+    const refused = "a program inside strongsuit's home must come from a suit tree";
+    for (const p of [path.join(other, "run.sh"), inDeps, inHome]) {
+      expect((await resolve(r, p, [], { suitRoots }))[0]).toMatchObject({ kind: "host", status: "unpinned", reason: refused });
+    }
+    // A link outside the home that lands inside it is placed by where it lands.
+    const link = path.join(outside(), "tool");
+    fs.symlinkSync(inHome, link);
+    expect((await resolve(r, link, [], { suitRoots }))[0]).toMatchObject({ status: "unpinned", reason: refused });
+  });
+
   it("host lookup: a path is used directly; a missing program is not found", async () => {
-    const bin = path.join(home(), "bin");
+    const bin = path.join(outside(), "bin");
     fs.mkdirSync(bin);
     const tool = path.join(bin, "tool");
     fs.writeFileSync(tool, "v1");
@@ -587,10 +669,10 @@ describe("fakeResolver (test helper)", () => {
       [...detectDeps("mcp:a", "node", []), ...detectDeps("mcp:b", "jq", []), ...detectDeps("hook:x", "a", [])],
       { mode: "prefetch", suitRoots: {} },
     );
-    expect(out.map((d) => [d.status, d.resolvedPath])).toEqual([
-      ["pinned", "/usr/bin/node"],
-      ["pinned", "/usr/bin/jq"],
-      ["pinned", "/usr/bin/a"],
+    expect(out.map((d) => [d.status, d.launchPath, d.resolvedPath])).toEqual([
+      ["pinned", "/usr/bin/node", "/usr/bin/node"],
+      ["pinned", "/usr/bin/jq", "/usr/bin/jq"],
+      ["pinned", "/usr/bin/a", "/usr/bin/a"],
     ]);
     const [missing] = await fakeResolver.resolve(detectDeps("mcp:c", "/nonexistent/tool", []), { mode: "prefetch", suitRoots: {} });
     expect(missing).toMatchObject({ status: "unpinned", reason: "not found" });

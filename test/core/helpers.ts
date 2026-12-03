@@ -12,8 +12,12 @@ import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 import { reviewSuit, type ReviewOutcome, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
+import { buildSuit, type BuiltSuit } from "../../src/core/build.js";
+import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
+import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 
 export { makeWritableRecursive };
+export { fakeCaps, makeFakeAdapter, type DeepPartial, type FakeAdapter, type FakeAdapterOptions } from "./fixtures/fake-adapter.js";
 
 /**
  * Points STRONGSUIT_HOME at a fresh temp dir. `restore()` puts back the
@@ -97,14 +101,10 @@ const FAKE_PUBLISHED = "2020-01-01T00:00:00.000Z";
 const FAKE_NPM_INTEGRITY = `sha512-${"A".repeat(86)}==`;
 const FAKE_PYPI_HASH = `sha256:${"0".repeat(64)}`;
 
+/** C9: a bare command resolves to /usr/bin/<name>, found there and approved there. */
 function fakeHost(dep: DepRecord): DepRecord {
-  if (/[\\/]/.test(dep.spec)) {
-    // C9: an explicit path is checked on disk, so "not found" stays testable.
-    if (!fs.existsSync(dep.spec)) return { ...dep, status: "unpinned", reason: "not found" };
-    return { ...dep, resolvedPath: fs.realpathSync(dep.spec) };
-  }
-  // C9: any other bare command resolves to /usr/bin/<name>.
-  return { ...dep, resolvedPath: FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}` };
+  const at = FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}`;
+  return { ...dep, launchPath: at, resolvedPath: at };
 }
 
 /** A real one-file copy (`bin.js`) in depsDir() with a correct tree hash. */
@@ -124,10 +124,10 @@ function fakeCopy(dep: DepRecord): DepRecord {
 }
 
 /**
- * An IntegrityResolver without network or host lookups: host programs from a
- * fixed map (any other bare command is `/usr/bin/<name>`), packages get a
- * one-file copy at prefetch, everything else (scripts, check mode, oci) is
- * the real resolver's.
+ * An IntegrityResolver without network or PATH lookups: bare host commands
+ * from a fixed map (any other is `/usr/bin/<name>`), packages get a one-file
+ * copy at prefetch, everything else (explicit program paths, scripts, check
+ * mode, oci) is the real resolver's.
  */
 export const fakeResolver: IntegrityResolver = {
   async resolve(deps, opts) {
@@ -143,7 +143,8 @@ export const fakeResolver: IntegrityResolver = {
     const out: DepRecord[] = [];
     for (const dep of deps) {
       if (dep.status !== "pinned") out.push(dep);
-      else if (dep.kind === "host") out.push(fakeHost(dep));
+      // C9: an explicit path goes to the real lookup (on disk: "not found", in a suit tree, inside the home).
+      else if (dep.kind === "host" && !/[\\/]/.test(dep.spec)) out.push(fakeHost(dep));
       else if ((dep.kind === "npm" || dep.kind === "pypi") && opts.mode === "prefetch") out.push(fakeCopy(dep));
       else out.push(...(await real.resolve([dep], opts)));
     }
@@ -175,4 +176,44 @@ export async function reviewedLocal(
     ...opts,
   });
   return { roots, outcome };
+}
+
+/** One layer for `reviewedLayers`/`builtFrom`: the suit body after `version`/`name`, and its skills. */
+export interface LayerFixture {
+  yaml: string;
+  skills: Record<string, string>;
+}
+
+/** Reviews each layer as a local suit (`reviewedLocal`, in order) and loads its snapshot. */
+export async function reviewedLayers(layers: Record<string, LayerFixture>): Promise<Record<string, Snapshot>> {
+  const out: Record<string, Snapshot> = {};
+  for (const [name, l] of Object.entries(layers)) {
+    const { outcome } = await reviewedLocal(name, l.yaml, l.skills);
+    out[name] = loadSnapshot(outcome.snapshot);
+  }
+  return out;
+}
+
+/** A LayerLoader over reviewed snapshots: each layer's approved manifest and hook ids. */
+export function snapshotLoader(snaps: Record<string, Snapshot>): LayerLoader {
+  return (name) => {
+    if (!Object.hasOwn(snaps, name)) throw new Error(`no reviewed snapshot for layer '${name}'`);
+    return { manifest: snaps[name].body.manifest, hookIds: snaps[name].body.hookIds };
+  };
+}
+
+/** `reviewedLocal` per layer, then `resolveLayers(spec)` and `buildSuit` (`strict` goes to both). */
+export async function builtFrom(layers: Record<string, LayerFixture>, spec: string, opts: { strict?: boolean } = {}): Promise<BuiltSuit> {
+  const snaps = await reviewedLayers(layers);
+  const resolved = resolveLayers(parseLayerSpec(spec), snapshotLoader(snaps), opts);
+  return buildSuit(resolved, snaps, opts);
+}
+
+/**
+ * A `builtFrom` suit (layer `p`) whose manifest has only this `permissions`
+ * block. A scalar axis value sets all four scopes, as in the manifest.
+ */
+export async function builtWithPermissions(permissions: Record<string, unknown>): Promise<BuiltSuit> {
+  // JSON is valid YAML flow syntax, so the block is written as given.
+  return builtFrom({ p: { yaml: `permissions: ${JSON.stringify(permissions)}\n`, skills: {} } }, "p");
 }

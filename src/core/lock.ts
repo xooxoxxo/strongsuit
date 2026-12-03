@@ -156,7 +156,7 @@ function validateDep(v: unknown, at: string): void {
   oneOf(d.kind, DEP_KINDS, `${at}.kind`);
   str(d.spec, `${at}.spec`);
   oneOf(d.status, DEP_STATUSES, `${at}.status`);
-  for (const k of ["name", "version", "digest", "bin", "reason", "resolvedPath", "inTree", "addedFor"]) optStr(d[k], `${at}.${k}`);
+  for (const k of ["name", "version", "digest", "bin", "reason", "resolvedPath", "launchPath", "inTree", "addedFor"]) optStr(d[k], `${at}.${k}`);
   if (d.contentSha256 !== undefined) hex64(d.contentSha256, `${at}.contentSha256`);
   if (d.artifact !== undefined) {
     const a = obj(d.artifact, `${at}.artifact`);
