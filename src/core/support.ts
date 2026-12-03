@@ -7,9 +7,13 @@
  *   moves to `degraded` only when the owner's consent names the exact digest
  *   of the current waivable losses; a non-waivable loss always blocks.
  * - A convenience gap is a warning; `strict` makes it a block, and consent
- *   never covers that.
+ *   never covers that. A skipped entry is a convenience only when it names
+ *   one: skipping a required hook or a restriction key (`permissions`,
+ *   `settings`, `x:<harness>`, `xhook:…`) always blocks.
  * - Non-hideable built-in items are part of the harness (spec correction 14):
- *   listed in `builtins` for the banner, never a warning, block or loss.
+ *   listed in `builtins` for the banner, never a warning, block or loss. An
+ *   entry in `builtin` that isn't `builtin && !hideable` blocks: milestone 2
+ *   adapters return their own Assessment, and a wrong one must fail closed.
  *
  * Messages carry item names and reasons as raw text; escaping them for a
  * terminal is the renderer's job.
@@ -84,12 +88,22 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
     else blocked.push(f);
   }
 
+  // A skipped restriction is a loss of it, never a convenience (principle 7).
+  const m = suit.resolved.manifest;
+  const requiredHooks = new Set(suit.resolved.hookOrigins.filter((_h, i) => m.hooks[i]?.optional === false).map((h) => `hook:${h.id}`.toLowerCase()));
+  const restriction = (key: string): boolean => {
+    const k = key.toLowerCase();
+    return requiredHooks.has(k) || k === "permissions" || k === "settings" || k.startsWith("x:") || k.startsWith("xhook:");
+  };
   const conveniences: Finding[] = [];
-  for (const s of a.skipped) conveniences.push({ code: "skipped", message: `${s.key}: ${s.reason}` });
+  for (const s of a.skipped) {
+    if (restriction(s.key)) blocked.push({ code: "skipped-restriction", message: `${s.key}: ${s.reason} (a restriction can't be skipped)` });
+    else conveniences.push({ code: "skipped", message: `${s.key}: ${s.reason}` });
+  }
   for (const [surface, items] of bySurface(a.additive)) {
     conveniences.push({ code: "surface-additive", message: `ambient ${LABEL[surface]} stay visible on ${harness} (additive): ${names(items)}` });
   }
-  const x = suit.resolved.manifest.x;
+  const x = m.x;
   for (const other of HARNESSES) {
     if (other === harness) continue;
     const block = x[other];
@@ -100,7 +114,12 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
   for (const c of suit.clashes) conveniences.push({ code: "layer-clash", message: c });
   (flags.strict === true ? blocked : warnings).push(...conveniences);
 
-  for (const [surface, items] of bySurface(a.builtin)) {
+  const real = a.builtin.filter((i) => i.builtin && !i.hideable);
+  for (const i of a.builtin) {
+    if (real.includes(i)) continue;
+    blocked.push({ code: "builtin-invalid", message: `${LABEL[i.surface]} '${i.name}' was listed as a non-hideable built-in item, but it isn't one` });
+  }
+  for (const [surface, items] of bySurface(real)) {
     builtins.push({ code: "builtin-items", message: `${harness} built-in ${LABEL[surface]} (part of the harness): ${names(items)}` });
   }
 

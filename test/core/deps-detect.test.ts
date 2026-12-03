@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { INTERPRETERS, detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/detect.js";
 
@@ -24,7 +25,7 @@ describe("dependency detection (plan Task 11)", () => {
   ])("%#", (got, want) => expect(got).toMatchObject(want));
 
   it("a relative script resolves against cwd", () =>
-    expect(detectDeps("mcp:s", "node", ["srv.js"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: "/opt/app/srv.js" }));
+    expect(detectDeps("mcp:s", "node", ["srv.js"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: path.resolve("/opt/app", "srv.js") }));
 
   it("hook commands: first word, compound commands unknown", () => {
     expect(detectHookDeps("hook:x", "node /opt/h.js")).toMatchObject([{ kind: "host", spec: "node" }, { kind: "script", spec: "/opt/h.js" }]);
@@ -211,7 +212,7 @@ describe("dependency detection (plan Task 11)", () => {
 
     it("a relative command path needs a cwd", () => {
       expect(d("./bin/srv")).toMatchObject([{ kind: "script", status: "unknown-form" }]);
-      expect(detectDeps("mcp:s", "./bin/srv", [], "/opt/app")).toMatchObject([{ kind: "script", spec: "/opt/app/bin/srv", status: "pinned" }]);
+      expect(detectDeps("mcp:s", "./bin/srv", [], "/opt/app")).toMatchObject([{ kind: "script", spec: path.resolve("/opt/app", "bin/srv"), status: "pinned" }]);
     });
   });
 
@@ -365,7 +366,7 @@ describe("dependency detection (plan Task 11)", () => {
 
     it("a relative command path with cwd is a script record; an interpreter there still parses its script", () => {
       expect(detectDeps("mcp:s", "./venv/bin/python3", ["/opt/s.py"], "/opt/app").map((r) => [r.kind, r.spec])).toEqual([
-        ["script", "/opt/app/venv/bin/python3"],
+        ["script", path.resolve("/opt/app", "venv/bin/python3")],
         ["script", "/opt/s.py"],
       ]);
     });
@@ -391,7 +392,7 @@ describe("dependency detection (plan Task 11)", () => {
     it("python grouped -m keeps the python -m reason; bun run of a file is still a script", () => {
       expect(d("python3", "-Im", "foo")[1]).toMatchObject({ spec: "-m foo", reason: expect.stringMatching(/python -m/) });
       expect(d("bun", "run", "/abs/a.ts")[1]).toMatchObject({ kind: "script", status: "pinned" });
-      expect(detectDeps("mcp:s", "bun", ["run", "src/a.ts"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: "/opt/app/src/a.ts", status: "pinned" });
+      expect(detectDeps("mcp:s", "bun", ["run", "src/a.ts"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: path.resolve("/opt/app", "src/a.ts"), status: "pinned" });
     });
   });
 
@@ -411,11 +412,18 @@ describe("dependency detection (plan Task 11)", () => {
       expect(d("perl", "-we", "print 1")).toHaveLength(1);
     });
 
+    it("perl -d (the debugger, -d:Mod, -dt:Mod) loads code the review can't see (L171)", () => {
+      for (const args of [["-d:Mod", "/opt/s.pl"], ["-dt:Mod", "/opt/s.pl"], ["-wd:Mod", "/opt/s.pl"], ["-d", "/opt/s.pl"]]) {
+        const got = d("perl", ...args);
+        expect(got.some((r) => r.status === "unknown-form" && (r.reason ?? "").includes("-d")), args.join(" ")).toBe(true);
+      }
+    });
+
     it("deno: only run, serve and eval subcommands, even after global flags", () => {
       expect(detectDeps("mcp:s", "deno", ["bundle", "x"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno bundle") });
       expect(detectDeps("mcp:s", "deno", ["-q", "task", "start"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno task") });
       expect(detectDeps("mcp:s", "deno", ["-q", "run", "/opt/m.ts"], "/opt/app").map((r) => [r.spec, r.status])).toEqual([["deno", "pinned"], ["/opt/m.ts", "pinned"]]);
-      expect(detectDeps("mcp:s", "deno", ["m.ts"], "/opt/app")[1]).toMatchObject({ spec: "/opt/app/m.ts", status: "pinned" });
+      expect(detectDeps("mcp:s", "deno", ["m.ts"], "/opt/app")[1]).toMatchObject({ spec: path.resolve("/opt/app", "m.ts"), status: "pinned" });
       expect(detectDeps("mcp:s", "bun", ["--bun", "run", "dev"], "/opt/app")[1]).toMatchObject({ status: "unknown-form" });
     });
 

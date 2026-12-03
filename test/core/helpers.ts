@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach, onTestFinished } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
@@ -56,6 +56,16 @@ export function useTempHome(): () => string {
   };
 }
 
+/** A fresh dir outside the strongsuit home (real path, native form), removed when the test ends. */
+export function outsideDir(): string {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-out-")));
+  onTestFinished(() => {
+    makeWritableRecursive(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
 /** Writes `suits/<name>/suit.yaml` under the current home; returns its path. */
 export function writeSuit(name: string, yaml: string): string {
   const file = path.join(suitsDir(), name, "suit.yaml");
@@ -101,9 +111,13 @@ const FAKE_PUBLISHED = "2020-01-01T00:00:00.000Z";
 const FAKE_NPM_INTEGRITY = `sha512-${"A".repeat(86)}==`;
 const FAKE_PYPI_HASH = `sha256:${"0".repeat(64)}`;
 
+/** Every path `fakeHost` has handed out: check mode looks these up again by path (Task 24's launch-path re-check). */
+const fakeHostPaths = new Set<string>();
+
 /** C9: a bare command resolves to /usr/bin/<name>, found there and approved there. */
 function fakeHost(dep: DepRecord): DepRecord {
   const at = FAKE_HOSTS[dep.spec] ?? `/usr/bin/${dep.spec}`;
+  fakeHostPaths.add(at);
   return { ...dep, launchPath: at, resolvedPath: at };
 }
 
@@ -126,8 +140,9 @@ function fakeCopy(dep: DepRecord): DepRecord {
 /**
  * An IntegrityResolver without network or PATH lookups: bare host commands
  * from a fixed map (any other is `/usr/bin/<name>`), packages get a one-file
- * copy at prefetch, everything else (explicit program paths, scripts, check
- * mode, oci) is the real resolver's.
+ * copy at prefetch, a path it handed out is found again in check mode, and
+ * everything else (other explicit program paths, scripts, check-mode
+ * packages, oci) is the real resolver's.
  */
 export const fakeResolver: IntegrityResolver = {
   async resolve(deps, opts) {
@@ -145,6 +160,8 @@ export const fakeResolver: IntegrityResolver = {
       if (dep.status !== "pinned") out.push(dep);
       // C9: an explicit path goes to the real lookup (on disk: "not found", in a suit tree, inside the home).
       else if (dep.kind === "host" && !/[\\/]/.test(dep.spec)) out.push(fakeHost(dep));
+      // A path the fake handed out, looked up again in check mode: still there, unchanged.
+      else if (dep.kind === "host" && opts.mode === "check" && fakeHostPaths.has(dep.spec)) out.push({ ...dep, launchPath: dep.spec, resolvedPath: dep.spec });
       else if ((dep.kind === "npm" || dep.kind === "pypi") && opts.mode === "prefetch") out.push(fakeCopy(dep));
       else out.push(...(await real.resolve([dep], opts)));
     }

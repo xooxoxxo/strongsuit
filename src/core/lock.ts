@@ -227,14 +227,30 @@ function validateLock(v: unknown): LockFileV2 {
 
 // ---------- reading ----------
 
-/** Reads and validates the whole lock. Never turns an unreadable lock into an empty one. */
+const NOT_REGULAR = "suit.lock must be a regular file (not a link or directory)";
+
+/**
+ * Reads and validates the whole lock. Never turns an unreadable lock into an
+ * empty one. A `suit.lock` that is a link (even a dangling one), a directory
+ * or anything else but a regular file is unreadable, so `updateLock` never
+ * replaces it (principle 5); it is read without following a link.
+ */
 export function readLockV2(): LockRead {
   const file = lockFilePath();
   let text: string;
   try {
-    text = fs.readFileSync(file, "utf8");
+    if (!fs.lstatSync(file).isFile()) return { state: "unreadable", error: NOT_REGULAR };
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      if (!fs.fstatSync(fd).isFile()) return { state: "unreadable", error: NOT_REGULAR };
+      text = fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { state: "missing" };
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { state: "missing" };
+    if (code === "ELOOP") return { state: "unreadable", error: NOT_REGULAR };
     return { state: "unreadable", error: (err as Error).message };
   }
   let parsed: unknown;
@@ -267,6 +283,15 @@ export function revisionOf(read: LockRead, suit: string): number | null {
 }
 
 // ---------- writing ----------
+
+function lstatOrNull(p: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
 
 /** Builds the entry with absent optionals omitted (C16). */
 function buildEntry(revision: number, next: Omit<SuitLock, "revision">): SuitLock {
@@ -304,6 +329,9 @@ function updateLock(change: (lock: LockFileV2) => void): void {
       throw err;
     }
     const text = `${JSON.stringify(checked, null, 2)}\n`;
+    // Re-checked right before the rename: never replace a link or a directory (principle 5).
+    const now = lstatOrNull(file);
+    if (now !== null && !now.isFile()) throw new LockUnreadableError(file, NOT_REGULAR);
     const tmp = path.join(path.dirname(file), `.suit.lock.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
     try {
       fs.writeFileSync(tmp, text, { encoding: "utf8", flag: "wx" });

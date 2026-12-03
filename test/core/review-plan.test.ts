@@ -5,7 +5,7 @@ import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
 import { buildPlan, renderItem, renderOverview, type ReviewItemV2 } from "../../src/core/review/plan.js";
 import { stageSuit } from "../../src/core/stage.js";
-import { fakeResolver, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, outsideDir, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 /** fakeResolver, with the host program `node` resolved to `nodePath`. */
 function nodeAt(nodePath: string): IntegrityResolver {
@@ -48,7 +48,8 @@ describe("buildPlan", () => {
     fs.symlinkSync("SKILL.md", path.join(root, "alias.md"));
     writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
     const [item] = buildPlan(await stage());
-    expect(item.risk).toBe("orange");
+    // The exec bit makes it orange; Windows has no exec bit, so there it stays yellow.
+    expect(item.risk).toBe(process.platform === "win32" ? "yellow" : "orange");
     expect(item.detail).toContain(`--- data.md (644, binary, 3 bytes, sha256 ${sha256Hex("a\0b")})`);
     expect(item.detail).toContain("--- alias.md (link)\n| -> SKILL.md");
     if (process.platform !== "win32") expect(item.detail).toContain(textBlock("SKILL.md", "755", "x"));
@@ -107,7 +108,7 @@ describe("buildPlan", () => {
   });
 
   it("a dependency resolution change changes the MCP hash", async () => {
-    const script = path.join(home(), "srv.js");
+    const script = path.join(outsideDir(), "srv.js");
     fs.writeFileSync(script, "console.log(1)");
     writeSuit("t", `version: 2\nname: t\nmcp:\n  b: {command: node, args: [${JSON.stringify(script)}]}\n`);
     const one = buildPlan(await stage(nodeAt("/opt/one/node"))).find((i) => i.key === "mcp:b")!;

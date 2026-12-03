@@ -85,6 +85,8 @@ export interface FakeAdapterOptions {
   /** Puts a literal token into a file (`leak.txt`), an arg, or the env (`LEAK`). */
   leak?: { into: "file" | "arg" | "env"; token: string };
   validation?: ValidationResult;
+  /** What `probe()` reports as the validator; defaults to `validation.kind`, else `native`. */
+  validator?: ValidationResult["kind"];
   profile?: LoadProfile;
 }
 
@@ -119,7 +121,8 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
     async probe() {
       const capabilities = {} as Record<EntryPoint, CapabilityTable>;
       for (const e of ENTRY_POINTS) capabilities[e] = deepMerge(fakeCaps({ entryPoint: e }), over.caps?.[e]);
-      return { binary: "fake", version: "9.9.9", tested: over.tested ?? true, capabilities };
+      const validator = over.validator ?? over.validation?.kind ?? "native";
+      return { binary: "fake", version: "9.9.9", tested: over.tested ?? true, validator, capabilities };
     },
     async inventory() {
       return over.ambient ?? { items: [], hash: digestOf([]) };
@@ -140,7 +143,8 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
       for (const name of Object.keys(mcp)) {
         const s = mcp[name];
         if (s.transport !== "stdio" || !Object.hasOwn(input.launch, `mcp:${name}`)) continue;
-        for (const [k, v] of Object.entries(s.env)) {
+        // Launch entries only (adapter.ts): env values in a suit tree are taken from the artifact there.
+        for (const [k, v] of Object.entries(input.launch[`mcp:${name}`].env ?? {})) {
           const refs = parseSecretRefs(v);
           env[k] = refs.length > 0 ? { template: v, refs } : { literal: v };
         }

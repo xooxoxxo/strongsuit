@@ -7,7 +7,7 @@ import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../s
 import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
 import { depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
-import { resolveLayers } from "../../src/core/layers.js";
+import { parseLayerSpec, resolveLayers } from "../../src/core/layers.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 import {
@@ -15,7 +15,9 @@ import {
   fakeCaps,
   fakeResolver,
   makeFakeAdapter,
+  outsideDir,
   reviewedLayers,
+  reviewedLocal,
   snapshotLoader,
   useTempHome,
   writeLibraryFile,
@@ -159,6 +161,20 @@ describe("buildSuit", () => {
     expect(built.inactive).toEqual([{ key: "skills:u", reason: "not in library" }]);
   });
 
+  it("an MCP server inactive in a later layer that lets an earlier layer's server through is a named clash; strict refuses (L280)", async () => {
+    const layers = {
+      base: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} },
+      over: { yaml: "mcp:\n  a: {command: jq, cwd: rel/dir}\n", skills: {} },
+    };
+    const clash = "mcp:a is inactive in over (cwd 'rel/dir' must be absolute); using base's";
+    const built = await builtFrom(layers, "base+over");
+    expect(Object.keys(built.resolved.manifest.mcp)).toEqual(["a"]);
+    expect(built.clashes).toEqual([clash]);
+    const snaps = await reviewedLayers({ base2: layers.base, over2: layers.over });
+    const resolved = resolveLayers(parseLayerSpec("base2+over2"), snapshotLoader(snaps));
+    expect(() => buildSuit(resolved, snaps, { strict: true })).toThrow("mcp:a is inactive in over2");
+  });
+
   it("refuses a script whose tree comes from a different layer than the server that runs it", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const script = path.join(libraryDir(), "skills", "s", "run.js");
@@ -214,6 +230,16 @@ describe("assessFromCaps", () => {
     ]);
     expect(a.losses[1].message).toContain("user-tool");
     expect(a.losses.map((l) => l.message).join("\n")).not.toContain("harness-own");
+  });
+
+  it("native hooks in the launching harness's x-block are a non-waivable loss until milestone 2 emits them (I3)", async () => {
+    const yaml = "x-claude:\n  hooks:\n    Stop:\n      - matcher: ''\n        hooks: [{type: command, command: 'jq .'}]\nx-codex:\n  hooks: {}\n";
+    const built = await builtFrom({ e: { yaml, skills: {} } }, "e");
+    const a = assessFromCaps(built, fakeCaps(), inventory([]), "claude");
+    expect(a.losses).toEqual([{ code: "hook-unsupported", message: "x-claude hooks can't run yet: claude's adapter doesn't emit native hooks (milestone 2)", waivable: false }]);
+    // Another harness's block is not this launch's loss, and an empty block has nothing to run.
+    expect(assessFromCaps(built, fakeCaps(), inventory([]), "agy").losses).toEqual([]);
+    expect(assessFromCaps(built, fakeCaps(), inventory([]), "codex").losses).toEqual([]);
   });
 
   it("required hooks on an unsupported event are losses; optional ones are skipped", async () => {
@@ -322,7 +348,7 @@ describe("launch (decision Q1)", () => {
       "    url: https://example.com/mcp",
       "hooks:",
       "  - event: stop",
-      `    command: ${q(`node ${script} --z`)}`,
+      `    command: ${q(`node ${shq(script)} --z`)}`,
       "  - event: stop",
       "    command: jq .",
       "  - event: stop",
@@ -364,11 +390,11 @@ describe("launch (decision Q1)", () => {
   it("an MCP cwd inside a suit tree is taken from the artifact, and so is a script found through it", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const cwd = path.join(libraryDir(), "skills", "s");
-    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: /tmp\n`;
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: ${q(path.resolve("/tmp"))}\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     const { launch } = inputFor(built);
     expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: [`${ARTIFACT_VAR}/skills/s/run.js`], cwd: `${ARTIFACT_VAR}/skills/s` });
-    expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: "/tmp" });
+    expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: path.resolve("/tmp") });
     expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["/art/skills/s/run.js"], cwd: "/art/skills/s" });
   });
 
@@ -413,11 +439,15 @@ describe("launch (decision Q1)", () => {
       const home = strongsuitHome();
       cases.push([path.join(path.dirname(home), path.basename(home).toUpperCase(), "suits"), "is inside the strongsuit home"]);
     }
+    // Held inactive at review (ruling #2); build still refuses it as a backstop.
+    const built = await builtFrom({ base: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} } }, "base");
     let n = 0;
     for (const [cwd, message] of cases) {
       const name = `c${n++}`;
-      const attempt = async () => inputFor(await builtFrom({ [name]: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(cwd)}\n`, skills: {} } }, name));
-      await expect(attempt(), cwd).rejects.toThrow(message);
+      const { outcome } = await reviewedLocal(name, `mcp:\n  a:\n    command: jq\n    cwd: ${q(cwd)}\n`, {});
+      expect(outcome.inactive.find((i) => i.key === "mcp:a")?.reason, cwd).toContain(message);
+      const v = variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd } } });
+      expect(() => inputFor(v), cwd).toThrow(message);
     }
   });
 
@@ -455,23 +485,78 @@ describe("launch (decision Q1)", () => {
     expect(launch[key]).toEqual({ command: `'${ARTIFACT_VAR}/skills/s/server.sh' --y`, args: [] });
   });
 
-  it("an MCP cwd elsewhere in the library or the strongsuit home refuses", async () => {
+  it("an MCP cwd elsewhere in the library or the strongsuit home: inactive at review, refused by build", async () => {
     const kindDir = path.join(libraryDir(), "skills");
     fs.mkdirSync(kindDir, { recursive: true });
-    const built = await builtFrom({ e: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(kindDir)}\n`, skills: {} } }, "e");
-    expect(() => inputFor(built)).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
-    const inHome = variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd: suitsDir() } } });
-    expect(() => inputFor(inHome)).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
     const other = path.join(libraryDir(), "skills", "other");
-    await expect(builtFrom({ f: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(other)}\n`, skills: {} } }, "f")).rejects.toThrow(
-      "mcp:a has its cwd in skills:other, which the suit doesn't have",
-    );
+    const { outcome } = await reviewedLocal("e", `mcp:\n  a:\n    command: jq\n    cwd: ${q(kindDir)}\n  b:\n    command: jq\n    cwd: ${q(other)}\n  c: {command: jq}\n`, {});
+    const reasons = Object.fromEntries(outcome.inactive.map((i) => [i.key, i.reason]));
+    expect(reasons["mcp:a"]).toBe(`cwd '${kindDir}' is in the library but outside the suit's trees`);
+    expect(reasons["mcp:b"]).toBe(`cwd '${other}' is in skills:other, which the suit doesn't have`);
+    const built = await builtFrom({ f: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} } }, "f");
+    const at = (cwd: string) => variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd } } });
+    expect(() => inputFor(at(kindDir))).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
+    expect(() => inputFor(at(suitsDir()))).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputFor(at(other))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
+  });
+
+  it("argv words, --opt=<path> values and env values inside a suit tree run from the artifact; outside the home they are unchanged (I5b)", async () => {
+    const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x", "data.json": "{}" });
+    const data = path.join(tree, "data.json");
+    const away = path.join(outsideDir(), "away.json");
+    const yaml = [
+      "skills: [s]",
+      "mcp:",
+      "  tool:",
+      "    command: jq",
+      `    args: [${q(data)}, ${q(`--data=${data}`)}, ${q(away)}, '~/not-strongsuit/x', 'plain']`,
+      `    env: {DATA: ${q(data)}, AWAY: ${q(away)}, MODE: fast}`,
+      "hooks:",
+      "  - event: stop",
+      `    command: ${q(`jq . ${shq(data)} ${shq(away)}`)}`,
+      "",
+    ].join("\n");
+    const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
+    const [hookKey] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const { launch } = inputFor(built);
+    const inArt = `${ARTIFACT_VAR}/skills/s/data.json`;
+    expect(launch["mcp:tool"]).toEqual({
+      command: "/usr/bin/jq",
+      args: [inArt, `--data=${inArt}`, away, "~/not-strongsuit/x", "plain"],
+      env: { DATA: inArt, AWAY: away, MODE: "fast" },
+    });
+    expect(launch[hookKey]).toEqual({ command: `/usr/bin/jq . '${inArt}' ${shq(away)}`, args: [] });
+    const bound = bindArtifact(launch, "/art", "linux");
+    expect(bound["mcp:tool"].env).toEqual({ DATA: "/art/skills/s/data.json", AWAY: away, MODE: "fast" });
+  });
+
+  it("build refuses a word or env value elsewhere under the strongsuit home, and one in a tree reviewed with another layer (I5b backstop)", async () => {
+    writeLibraryFile("skills", "other", { "SKILL.md": "x", "data.json": "{}" });
+    const other = path.join(libraryDir(), "skills", "other", "data.json");
+    const built = await builtFrom({ e: { yaml: "mcp:\n  a: {command: jq}\nhooks:\n  - {event: stop, command: 'jq .'}\n", skills: {} } }, "e");
+    const server = (args: string[], env: Record<string, string> = {}) => variant(built, { mcp: { a: { transport: "stdio", command: "jq", args, env } } });
+    expect(() => inputFor(server([other]))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
+    expect(() => inputFor(server([`--x=${suitsDir()}`]))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputFor(server([], { D: suitsDir() }))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputFor(variant(built, { hookCommands: [`jq . ${shq(suitsDir())}`] }))).toThrow("is inside the strongsuit home");
+
+    writeLibraryFile("skills", "s", { "data.json": "{}" });
+    const data = path.join(libraryDir(), "skills", "s", "data.json");
+    await expect(
+      builtFrom(
+        {
+          base: { yaml: `skills: [s]\nmcp:\n  tool:\n    command: jq\n    args: [${q(data)}]\n`, skills: { s: "base" } },
+          review: { yaml: "skills: [s]\n", skills: { s: "review" } },
+        },
+        "base+review",
+      ),
+    ).rejects.toThrow("mcp:tool uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's");
   });
 
   it("rewrites a script given as --opt=<path>", async () => {
     writeLibraryFile("skills", "s", { "pre.js": "// pre\n", "run.js": "// run\n" });
     const dir = path.join(libraryDir(), "skills", "s");
-    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${dir}/pre.js`)}, ${q(`${dir}/run.js`)}]\n`;
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${path.join(dir, "pre.js")}`)}, ${q(path.join(dir, "run.js"))}]\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     expect(inputFor(built).launch["mcp:tool"].args).toEqual([`--require=${ARTIFACT_VAR}/skills/s/pre.js`, `${ARTIFACT_VAR}/skills/s/run.js`]);
   });
@@ -543,16 +628,39 @@ describe("launch (decision Q1)", () => {
     const bound = bindArtifact(launch, "/art");
     expect(bound["mcp:tool"].args[0]).toBe("/art/skills/s/run.js");
     expect(JSON.stringify(bound)).not.toContain("STRONGSUIT_ARTIFACT");
-    for (const bad of ["/a'b", '/a"b', "/a\\b", "/a\nb", "/a\0b"]) expect(() => bindArtifact(launch, bad)).toThrow("artifact dir");
+    for (const bad of ["/a'b", '/a"b', "/a\\b", "/a\nb", "/a\rb", "/a\0b"]) expect(() => bindArtifact(launch, bad, "linux")).toThrow("artifact dir");
   });
 
-  it("refuses a manifest that writes a reserved ${STRONGSUIT_…} name", async () => {
-    await expect(builtFrom({ e: { yaml: "mcp:\n  a:\n    command: jq\n    args: ['${STRONGSUIT_ARTIFACT}/x']\n", skills: {} } }, "e")).rejects.toThrow(
-      "mcp:a args[0] uses the reserved name",
-    );
-    await expect(builtFrom({ f: { yaml: "hooks:\n  - event: stop\n    command: echo ${STRONGSUIT_SESSION_ID}\n", skills: {} } }, "f")).rejects.toThrow(
-      "hooks[0] command uses the reserved name",
-    );
+  it("bindArtifact on win32 binds a backslash dir with '/' separators and still refuses quotes and line ends (C1)", async () => {
+    const built = await launchSuit();
+    const { launch } = inputFor(built);
+    const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const dir = "C:\\Users\\someone\\.strongsuit\\cache\\k\\artifact";
+    const bound = bindArtifact(launch, dir, "win32");
+    expect(bound["mcp:tool"].args[0]).toBe("C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js");
+    expect(bound[scriptHook].command).toBe("/usr/bin/node 'C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js' --z");
+    // Only artifact-bound values are converted: a deps copy path (mcp:gh) keeps its native form.
+    const values = (e: { command: string; args: string[]; cwd?: string; env?: Record<string, string> }): string[] => [e.command, ...e.args, ...(e.cwd === undefined ? [] : [e.cwd]), ...Object.values(e.env ?? {})];
+    for (const key of Object.keys(launch)) {
+      const before = values(launch[key]);
+      values(bound[key]).forEach((v, i) => {
+        if (before[i].includes(ARTIFACT_VAR)) expect(v, `${key} value ${i}`).not.toContain("\\");
+      });
+    }
+    for (const bad of ["C:\\a'b", 'C:\\a"b', "C:\\a\nb", "C:\\a\rb", "C:\\a\0b"]) expect(() => bindArtifact(launch, bad, "win32")).toThrow("artifact dir");
+  });
+
+  it("refuses a manifest that writes a reserved ${STRONGSUIT_…} name: inactive or refused at review, refused by build", async () => {
+    const { outcome } = await reviewedLocal("e", "mcp:\n  a:\n    command: jq\n    args: ['${STRONGSUIT_ARTIFACT}/x']\n", {});
+    expect(outcome.inactive.find((i) => i.key === "mcp:a")?.reason).toContain("args[0] uses the reserved name");
+    await expect(reviewedLocal("f", "hooks:\n  - event: stop\n    command: echo ${STRONGSUIT_SESSION_ID}\n", {})).rejects.toThrow("command uses the reserved name");
+
+    const snaps = await reviewedLayers({ g: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} } });
+    const resolved = resolveLayers(parseLayerSpec("g"), snapshotLoader(snaps));
+    const withMcp = { ...resolved, manifest: { ...resolved.manifest, mcp: { a: { transport: "stdio" as const, command: "jq", args: ["${STRONGSUIT_ARTIFACT}/x"], env: {} } } } };
+    expect(() => buildSuit(withMcp, snaps)).toThrow("mcp:a args[0] uses the reserved name");
+    const withHook = { ...resolved, manifest: { ...resolved.manifest, hooks: [{ event: "stop" as const, command: "echo ${STRONGSUIT_SESSION_ID}", optional: false }] } };
+    expect(() => buildSuit(withHook, snaps)).toThrow("hooks[0] command uses the reserved name");
   });
 });
 

@@ -227,7 +227,33 @@ describe("lock v2", () => {
     expect(read.lock.suits.a).toEqual({ revision: 2, ...entry() });
     expect("snapshot" in read.lock.suits.a).toBe(false);
     expect(read.lock.suits.b.revision).toBe(1);
-    expect(fs.readdirSync(home()).filter((n) => n.startsWith("suit.lock"))).toEqual(["suit.lock"]);
+    // The temp file is `.suit.lock.<pid>.<random>.tmp`: any name mentioning the lock but the lock itself is left over.
+    expect(fs.readdirSync(home()).filter((n) => n.includes("suit.lock") && n !== "suit.lock")).toEqual([]);
+    expect(fs.readdirSync(home()).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("a symlinked or non-regular suit.lock is unreadable and never replaced (I6)", () => {
+    commitSuitLock("a", null, entry());
+    const real = path.join(home(), "elsewhere.json");
+    fs.renameSync(lockFilePath(), real);
+    const before = fs.readFileSync(real, "utf8");
+    fs.symlinkSync(real, lockFilePath());
+    const read = readLockV2();
+    expect(read.state).toBe("unreadable");
+    expect((read as { error: string }).error).toContain("regular file");
+    expect(() => commitSuitLock("a", 1, entry())).toThrow(LockUnreadableError);
+    expect(fs.lstatSync(lockFilePath()).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(real, "utf8")).toBe(before);
+    // A dangling link is not "missing": still unreadable, still not replaced.
+    fs.rmSync(real);
+    expect(readLockV2().state).toBe("unreadable");
+    expect(() => recordLocalOrigin("b", "suit new")).toThrow(LockUnreadableError);
+    expect(fs.lstatSync(lockFilePath()).isSymbolicLink()).toBe(true);
+    // A directory in its place too.
+    fs.rmSync(lockFilePath());
+    fs.mkdirSync(lockFilePath());
+    expect(readLockV2().state).toBe("unreadable");
+    expect(() => commitSuitLock("a", null, entry())).toThrow(LockUnreadableError);
   });
 
   it("a host record's launchPath round-trips through a commit", () => {

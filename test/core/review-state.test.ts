@@ -10,7 +10,7 @@ import type { ReviewItemV2 } from "../../src/core/review/plan.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { pendingFrom, reviewState } from "../../src/core/review/state.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
-import { fakeResolver, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, outsideDir, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 function staged(): string[] {
   return fs.existsSync(stagingDir()) ? fs.readdirSync(stagingDir()) : [];
@@ -140,7 +140,7 @@ describe("reviewState", () => {
   });
 
   it("a changed outside script shows its owner as changed", async () => {
-    const script = path.join(home(), "outside", "srv.js");
+    const script = path.join(outsideDir(), "outside", "srv.js");
     fs.mkdirSync(path.dirname(script), { recursive: true });
     fs.writeFileSync(script, "one");
     await reviewedLocal("sc", `mcp:\n  b: {command: node, args: [${JSON.stringify(script)}]}\n`, {});

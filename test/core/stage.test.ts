@@ -4,11 +4,12 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
-import { stagingDir } from "../../src/core/home.js";
+import { lockFilePath, stagingDir } from "../../src/core/home.js";
+import { loadSnapshot } from "../../src/core/snapshot.js";
 import { ManifestError } from "../../src/core/manifest/types.js";
 import { discardStage, LiteralSecretError, stageSuit } from "../../src/core/stage.js";
 import { TreeError, treeHash, walkTree } from "../../src/core/tree.js";
-import { fakeResolver, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, outsideDir, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 /** C12: ENOENT-safe "nothing staged". */
 function staged(): string[] {
@@ -178,7 +179,7 @@ describe("stageSuit", () => {
 
   it("passes the live component roots as suitRoots", async () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
-    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: 'bash ${path.join(root, "run.sh")}'}\n`);
+    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: ${JSON.stringify(`bash '${path.join(root, "run.sh")}'`)}}\n`);
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.deps.find((d) => d.kind === "script")).toMatchObject({ inTree: "skills:s/run.sh" });
   });
@@ -350,5 +351,148 @@ describe("stageSuit", () => {
       fs.rmSync(q, { recursive: true, force: true });
     }
     expect(staged()).toEqual([]);
+  });
+
+  describe("final-review fixes", () => {
+    const TOKEN = `ghp_${"x".repeat(36)}`;
+    const q = (v: string): string => JSON.stringify(v);
+
+    it("a component file carrying a token: local → that component inactive, naming the file, never written; remote/unknown → refused (I1)", async () => {
+      writeLibraryFile("skills", "leaky", { "SKILL.md": "x", "notes/key.txt": `token ${TOKEN}\n` });
+      writeLibraryFile("skills", "clean", { "SKILL.md": "fine" });
+      writeSuit("t", "version: 2\nname: t\nskills: [leaky, clean]\n");
+      const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+      expect(Object.keys(st.trees)).toEqual(["skills:clean"]);
+      const held = st.inactive.find((i) => i.key === "skills:leaky");
+      expect(held?.reason).toContain("skills:leaky/notes/key.txt");
+      expect(st.warnings.join("\n")).toContain("a token in the file skills:leaky/notes/key.txt");
+      expect(JSON.stringify(st)).not.toContain(TOKEN);
+      expect(fs.existsSync(path.join(st.dir, "skills", "leaky"))).toBe(false);
+      discardStage(st);
+      for (const origin of ["remote", "unknown"] as const) {
+        const err = await stageSuit("t", { kind: "library" }, origin, fakeResolver).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(err).toBeInstanceOf(LiteralSecretError);
+        expect((err as LiteralSecretError).paths).toEqual(["skills:leaky/notes/key.txt"]);
+        expect((err as Error).message).not.toContain(TOKEN);
+      }
+      expect(staged()).toEqual([]);
+
+      // Reviewed: the component is left out, and neither the lock nor the snapshot holds the token.
+      fs.rmSync(path.join(home(), "suit.lock"), { force: true });
+      const { outcome } = await reviewedLocal("t2", "skills: [leaky, clean]\n", {});
+      expect(outcome.inactive.find((i) => i.key === "skills:leaky")?.reason).toContain("skills:leaky/notes/key.txt");
+      expect(fs.readFileSync(lockFilePath(), "utf8")).not.toContain(TOKEN);
+      expect(JSON.stringify(loadSnapshot(outcome.snapshot).body)).not.toContain(TOKEN);
+    });
+
+    it("a token in a file name counts too, and is redacted from every message and the lock (I1)", async () => {
+      const root = writeLibraryFile("skills", "named", { "SKILL.md": "x" });
+      fs.writeFileSync(path.join(root, `${TOKEN}.md`), "x");
+      writeLibraryFile("skills", "dirnamed", { "SKILL.md": "x", [`${TOKEN}/notes.md`]: "x" });
+      writeSuit("t", "version: 2\nname: t\nskills: [named, dirnamed]\n");
+      const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+      expect(st.trees["skills:named"]).toBeUndefined();
+      expect(st.inactive.map((i) => i.key)).toEqual(["skills:named", "skills:dirnamed"]);
+      expect(st.inactive.map((i) => i.reason)).toEqual([
+        "a token in the file skills:named/<token>.md; remove it",
+        "a token in the file skills:dirnamed/<token>; remove it",
+      ]);
+      expect(st.inactive.map((i) => i.reason).join("\n")).not.toContain(TOKEN);
+      expect(st.warnings.join("\n")).toContain("skills:named/<token>.md");
+      expect(st.warnings.join("\n")).not.toContain(TOKEN);
+      discardStage(st);
+
+      // Remote: neither the error's message nor its paths carry the token.
+      const err = await stageSuit("t", { kind: "library" }, "remote", fakeResolver).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(LiteralSecretError);
+      expect((err as Error).message).not.toContain(TOKEN);
+      expect((err as LiteralSecretError).paths.join("\n")).not.toContain(TOKEN);
+      expect((err as LiteralSecretError).paths).toEqual(["skills:named/<token>.md", "skills:dirnamed/<token>"]);
+
+      // Local, reviewed: the written suit.lock bytes don't carry it either.
+      fs.rmSync(lockFilePath(), { force: true });
+      const { outcome } = await reviewedLocal("t3", "skills: [named, dirnamed]\n", {});
+      expect(outcome.inactive.map((i) => i.key)).toEqual(["skills:named", "skills:dirnamed"]);
+      expect(fs.readFileSync(lockFilePath()).toString("latin1")).not.toContain(TOKEN);
+      expect(JSON.stringify(outcome)).not.toContain(TOKEN);
+    });
+
+    it("an MCP server or optional hook that breaks a launch rule is inactive; a required hook refuses the stage (I2)", async () => {
+      writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+      const yaml = [
+        "version: 2",
+        "name: t",
+        "skills: [s]",
+        "mcp:",
+        "  rel: {command: jq, cwd: rel/dir}",
+        "  dots: {command: jq, cwd: /opt/../etc}",
+        `  lib: {command: jq, cwd: ${q(path.join(home(), "library", "skills"))}}`,
+        `  home: {command: jq, cwd: ${q(path.join(home(), "suits"))}}`,
+        "  reserved: {command: jq, args: ['${STRONGSUIT_ARTIFACT}/x']}",
+        "  twonpm: {command: npx, args: ['-y', 'a@1.0.0', '-p', 'b@1.0.0']}",
+        "  dash: {command: bunx, args: ['a@1.0.0', '--', '--x']}",
+        "  ok: {command: jq, cwd: /tmp}",
+        "hooks:",
+        "  - {event: stop, command: 'echo ${STRONGSUIT_SESSION_ID}', optional: true}",
+        "",
+      ].join("\n");
+      writeSuit("t", yaml);
+      const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+      const reasons = Object.fromEntries(st.inactive.map((i) => [i.key, i.reason]));
+      expect(reasons["mcp:rel"]).toBe("cwd 'rel/dir' must be absolute");
+      expect(reasons["mcp:dots"]).toContain("can't contain '..'");
+      expect(reasons["mcp:lib"]).toContain("is in the library but outside the suit's trees");
+      expect(reasons["mcp:home"]).toContain("is inside the strongsuit home");
+      expect(reasons["mcp:reserved"]).toContain("args[0] uses the reserved name");
+      expect(reasons["mcp:dash"]).toContain("can't tell whether bunx passes the '--'");
+      expect(reasons["mcp:ok"]).toBeUndefined();
+      const hookKey = `hook:${st.hookIds[0]}`;
+      expect(reasons[hookKey]).toContain("command uses the reserved name");
+      expect(st.inactive.find((i) => i.key === hookKey)?.required).toBe(false);
+      discardStage(st);
+
+      writeSuit("r", "version: 2\nname: r\nhooks:\n  - {event: stop, command: 'echo ${STRONGSUIT_SESSION_ID}'}\n");
+      await expect(stageSuit("r", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(/required hook hook:\S+: command uses the reserved name/);
+      expect(staged()).toEqual([]);
+    });
+
+    it("argv words and env values in the library outside the suit's trees or elsewhere in the home are inactive; in a tree or outside the home they pass (I5b)", async () => {
+      const mine = writeLibraryFile("skills", "mine", { "SKILL.md": "x", "data.json": "{}" });
+      writeLibraryFile("skills", "other", { "SKILL.md": "x", "data.json": "{}" });
+      const other = path.join(home(), "library", "skills", "other", "data.json");
+      const elsewhere = path.join(outsideDir(), "data.json");
+      const yaml = [
+        "version: 2",
+        "name: t",
+        "skills: [mine]",
+        "mcp:",
+        `  argOther: {command: jq, args: [${q(other)}]}`,
+        `  optOther: {command: jq, args: [${q(`--data=${other}`)}]}`,
+        `  envHome: {command: jq, env: {DATA: ${q(path.join(home(), "suits", "x"))}}}`,
+        `  fine: {command: jq, args: [${q(path.join(mine, "data.json"))}, ${q(elsewhere)}, '~/not-strongsuit/x'], env: {DATA: ${q(path.join(mine, "data.json"))}}}`,
+        "hooks:",
+        `  - {event: stop, command: ${q(`jq . '${other}'`)}, optional: true}`,
+        "",
+      ].join("\n");
+      writeSuit("t", yaml);
+      const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+      const reasons = Object.fromEntries(st.inactive.map((i) => [i.key, i.reason]));
+      expect(reasons["mcp:argOther"]).toBe(`args[0] '${other}' is in skills:other, which the suit doesn't have`);
+      expect(reasons["mcp:optOther"]).toBe(`args[0] '${other}' is in skills:other, which the suit doesn't have`);
+      expect(reasons["mcp:envHome"]).toContain("env DATA");
+      expect(reasons["mcp:envHome"]).toContain("is inside the strongsuit home");
+      expect(reasons["mcp:fine"]).toBeUndefined();
+      expect(reasons[`hook:${st.hookIds[0]}`]).toContain("is in skills:other, which the suit doesn't have");
+      discardStage(st);
+
+      writeSuit("r", `version: 2\nname: r\nhooks:\n  - {event: stop, command: ${q(`jq . '${other}'`)}}\n`);
+      await expect(stageSuit("r", { kind: "library" }, "local", fakeResolver)).rejects.toThrow("a required hook can't be left out");
+    });
   });
 });

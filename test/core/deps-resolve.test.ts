@@ -6,6 +6,7 @@ import { detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/
 import {
   defaultResolver,
   MIN_RELEASE_AGE_DAYS,
+  OWNED_PROGRAM,
   toolEnv,
   verifyDepArtifact,
   type DepResolveOptions,
@@ -14,7 +15,7 @@ import {
   type Runner,
 } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
-import { depsDir } from "../../src/core/home.js";
+import { depsDir, libraryDir } from "../../src/core/home.js";
 import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
 
 const home = useTempHome();
@@ -391,12 +392,12 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       expect(main.artifact!.entry).toBe("venv/bin/cowsay");
       expect(extra).toMatchObject({ kind: "pypi", spec: "extra==2.0", status: "pinned", closure, artifact: main.artifact });
       expect(interp).toEqual({
-        key: `dep:mcp:s:host:${fs.realpathSync(py)}`,
+        key: `dep:mcp:s:host:${fs.realpathSync.native(py)}`,
         owner: "mcp:s",
         kind: "host",
-        spec: fs.realpathSync(py),
+        spec: fs.realpathSync.native(py),
         status: "pinned",
-        resolvedPath: fs.realpathSync(py),
+        resolvedPath: fs.realpathSync.native(py),
         addedFor: main.key,
       });
       // One environment: one compile, one venv, one install.
@@ -413,11 +414,11 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       expect(calls[2]).toContain("--link-mode=copy");
       expect(calls[1]).toContain("--no-config");
       expect(calls[1]).toContain("--relocatable");
-      expect(calls[1][calls[1].indexOf("--python") + 1]).toBe(fs.realpathSync(py));
+      expect(calls[1][calls[1].indexOf("--python") + 1]).toBe(fs.realpathSync.native(py));
       expect(calls[2]).toEqual(expect.arrayContaining(["--require-hashes", "--no-deps"]));
       expect(urls.sort()).toEqual(["https://pypi.org/pypi/cowsay/6.1/json", "https://pypi.org/pypi/extra/2.0/json"]);
       const dir = path.join(depsDir(), main.artifact!.id);
-      expect(fs.readlinkSync(path.join(dir, "venv", "bin", "python"))).toBe(fs.realpathSync(py));
+      expect(fs.readlinkSync(path.join(dir, "venv", "bin", "python"))).toBe(fs.realpathSync.native(py));
       expect(fs.readFileSync(path.join(dir, "requirements.in"), "utf8")).toBe("cowsay==6.1\nextra==2.0\n");
       expect(verifyDepArtifact(main)).toEqual({ ok: true });
 
@@ -487,7 +488,8 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       expect(interp).toMatchObject({ kind: "host", status: "unpinned", reason: "not found" });
     });
 
-    it("check mode re-resolves a carried-over interpreter that is still there", async () => {
+    // POSIX-only: it drops the exec bit, which Windows doesn't have.
+    it.skipIf(process.platform === "win32")("check mode re-resolves a carried-over interpreter that is still there", async () => {
       const py = fakePython();
       const r = defaultResolver({ run: uvRun([]), fetch: pypiTimes({ cowsay: old, extra: old }), pathEnv: path.dirname(py) });
       const out = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"]);
@@ -533,9 +535,25 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     const before = await resolve(r, "tool", []);
     fs.writeFileSync(tool, "v2");
     expect(await resolve(r, "tool", [])).toEqual(before);
-    expect(before[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync(tool) });
+    expect(before[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync.native(tool) });
     expect(before[0].contentSha256).toBeUndefined();
     expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
+  });
+
+  it("on win32 a bare command is also looked up with each PATHEXT suffix (node finds node.exe)", async () => {
+    const bin = path.join(outside(), "bin");
+    fs.mkdirSync(bin);
+    const exe = path.join(bin, "tool.EXE");
+    fs.writeFileSync(exe, "v1");
+    fs.chmodSync(exe, 0o755);
+    const win = defaultResolver({ pathEnv: bin, platform: "win32", pathExt: ".COM;.EXE" });
+    expect((await resolve(win, "tool", []))[0]).toMatchObject({ status: "pinned", launchPath: exe, resolvedPath: fs.realpathSync.native(exe) });
+    // An explicit path without its suffix too; elsewhere PATHEXT plays no part.
+    expect((await resolve(win, path.join(bin, "tool"), []))[0]).toMatchObject({ status: "pinned", launchPath: exe });
+    expect((await resolve(defaultResolver({ pathEnv: bin, platform: "linux", pathExt: ".EXE" }), "tool", []))[0]).toMatchObject({
+      status: "unpinned",
+      reason: "not found",
+    });
   });
 
   it.skipIf(!posix)("a host found through a symlink launches by that path; the realpath stays the approval key", async () => {
@@ -615,7 +633,7 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     fs.writeFileSync(tool, "v1");
     fs.chmodSync(tool, 0o755);
     const r = defaultResolver({ pathEnv: path.join(home(), "nowhere") });
-    expect((await resolve(r, tool, []))[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync(tool) });
+    expect((await resolve(r, tool, []))[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync.native(tool) });
     expect((await resolve(r, "tool", []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
     expect((await resolve(r, path.join(bin, "gone"), []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
     if (posix) {
@@ -628,22 +646,37 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
   });
 
   it("a script outside the suit tree is content-hashed; one inside is covered by the tree (Q2)", async () => {
-    const outside = path.join(home(), "srv.js");
-    fs.writeFileSync(outside, "a");
+    const outsideScript = path.join(outside(), "srv.js");
+    fs.writeFileSync(outsideScript, "a");
     const inside = writeLibraryFile("skills", "s", { "SKILL.md": "x", "srv.js": "b" });
     const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
-    const [host, out] = await resolve(r, "node", [outside]);
-    expect(host).toMatchObject({ kind: "host", status: "pinned", resolvedPath: fs.realpathSync(process.execPath) });
-    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync(outside) });
+    const [host, out] = await resolve(r, "node", [outsideScript]);
+    expect(host).toMatchObject({ kind: "host", status: "pinned", resolvedPath: fs.realpathSync.native(process.execPath) });
+    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync.native(outsideScript) });
     expect(out.contentSha256).toBe(sha256Hex("a"));
     expect(out.inTree).toBeUndefined();
-    fs.writeFileSync(outside, "changed");
-    expect((await resolve(r, "node", [outside]))[1].contentSha256).toBe(sha256Hex("changed"));
+    fs.writeFileSync(outsideScript, "changed");
+    expect((await resolve(r, "node", [outsideScript]))[1].contentSha256).toBe(sha256Hex("changed"));
     const [, inn] = await resolve(r, "node", [path.join(inside, "srv.js")], { suitRoots: { "skills:s": inside } });
     expect(inn).toMatchObject({ inTree: "skills:s/srv.js" });
     expect(inn.contentSha256).toBeUndefined();
     // The same in check mode: reading local files is not a download.
-    expect((await resolve(r, "node", [outside], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
+    expect((await resolve(r, "node", [outsideScript], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
+  });
+
+  it("a script inside strongsuit's home but outside the suit's trees is refused, like a host program (I5a)", async () => {
+    writeLibraryFile("skills", "other", { "SKILL.md": "x", "run.js": "// other\n" });
+    const mine = writeLibraryFile("skills", "mine", { "SKILL.md": "x", "run.js": "// mine\n" });
+    fs.mkdirSync(path.join(home(), "suits"), { recursive: true });
+    fs.writeFileSync(path.join(home(), "suits", "x.js"), "// in the home\n");
+    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
+    const roots = { suitRoots: { "skills:mine": mine } };
+    for (const script of [path.join(libraryDir(), "skills", "other", "run.js"), path.join(home(), "suits", "x.js")]) {
+      for (const mode of ["prefetch", "check"] as const) {
+        expect((await resolve(r, "node", [script], { ...roots, mode }))[1], script).toMatchObject({ status: "unpinned", reason: OWNED_PROGRAM });
+      }
+    }
+    expect((await resolve(r, "node", [path.join(mine, "run.js")], roots))[1]).toMatchObject({ status: "pinned", inTree: "skills:mine/run.js" });
   });
 
   it("a missing script is not found; a directory is not a script", async () => {
@@ -690,9 +723,9 @@ describe("fakeResolver (test helper)", () => {
     expect(verifyDepArtifact(py)).toEqual({ ok: true });
     const again = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "check", suitRoots: {}, previous: [npm] });
     expect(again).toEqual([npm]);
-    const outside = path.join(home(), "s.js");
-    fs.writeFileSync(outside, "z");
-    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [outside]), { mode: "check", suitRoots: {} });
+    const script0 = path.join(outside(), "s.js");
+    fs.writeFileSync(script0, "z");
+    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [script0]), { mode: "check", suitRoots: {} });
     expect(script.contentSha256).toBe(sha256Hex("z"));
   });
 });

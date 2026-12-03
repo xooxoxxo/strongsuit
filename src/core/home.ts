@@ -2,11 +2,13 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * The strongsuit home: `STRONGSUIT_HOME` if set, else `~/.strongsuit`.
- * Read at call time (unlike legacy `src/paths.ts`), so a process can move it.
+ * The strongsuit home: `STRONGSUIT_HOME` if set, else `~/.strongsuit`, made
+ * absolute (a relative `STRONGSUIT_HOME` would give relative launch commands
+ * and artifact dirs). Read at call time (unlike legacy `src/paths.ts`), so a
+ * process can move it.
  */
 export function strongsuitHome(): string {
-  return process.env.STRONGSUIT_HOME || defaultStrongsuitHome();
+  return path.resolve(process.env.STRONGSUIT_HOME || defaultStrongsuitHome());
 }
 
 /** The user's home directory (expands `~/` in manifest strings). */

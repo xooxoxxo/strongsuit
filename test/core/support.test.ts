@@ -119,6 +119,32 @@ describe("classifySupport", () => {
     expect(strict.warnings).toEqual([]);
   });
 
+  it("a skipped required hook or restriction key blocks; optional ones stay conveniences (I4)", async () => {
+    const hooked = await builtFrom({ h: { yaml: "hooks:\n  - {event: stop, command: 'jq .'}\n  - {event: stop, command: 'jq -c .', optional: true}\n", skills: {} } }, "h");
+    const [req, opt] = hooked.resolved.hookOrigins.map((x) => `hook:${x.id}`);
+    const skipped = [req.toUpperCase(), opt, "permissions", "settings", "x:claude", "xhook:claude:0", "skills:s"].map((key) => ({ key, reason: "unsupported" }));
+    const r = classifySupport({ ...none(), skipped }, hooked, "claude", {});
+    expect(r.blocked).toEqual(
+      [req.toUpperCase(), "permissions", "settings", "x:claude", "xhook:claude:0"].map((key) => ({
+        code: "skipped-restriction",
+        message: `${key}: unsupported (a restriction can't be skipped)`,
+      })),
+    );
+    expect(r.warnings.map((f) => f.message)).toEqual([`${opt}: unsupported`, "skills:s: unsupported"]);
+  });
+
+  it("a builtin entry must be built in and not hideable; anything else blocks (I4)", () => {
+    const good = amb("skills", "harness-own", { builtin: true });
+    const notBuiltin = amb("skills", "user-skill");
+    const hideable = amb("mcp", "fake-builtin", { builtin: true, hideable: true });
+    const r = classifySupport({ ...none(), builtin: [good, notBuiltin, hideable] }, built, "claude", {});
+    expect(r.blocked).toEqual([
+      { code: "builtin-invalid", message: "skills 'user-skill' was listed as a non-hideable built-in item, but it isn't one" },
+      { code: "builtin-invalid", message: "MCP servers 'fake-builtin' was listed as a non-hideable built-in item, but it isn't one" },
+    ]);
+    expect(r.builtins).toEqual([{ code: "builtin-items", message: "claude built-in skills (part of the harness): 'harness-own'" }]);
+  });
+
   it("a suit with nothing to report is clean", () => {
     expect(classifySupport(none(), built, "claude", { strict: true })).toEqual({ blocked: [], degraded: [], warnings: [], builtins: [], lossDigest: null });
   });
