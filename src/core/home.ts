@@ -6,7 +6,17 @@ import path from "node:path";
  * Read at call time (unlike legacy `src/paths.ts`), so a process can move it.
  */
 export function strongsuitHome(): string {
-  return process.env.STRONGSUIT_HOME || path.join(os.homedir(), ".strongsuit");
+  return process.env.STRONGSUIT_HOME || defaultStrongsuitHome();
+}
+
+/** The user's home directory (expands `~/` in manifest strings). */
+export function userHome(): string {
+  return os.homedir();
+}
+
+/** `~/.strongsuit`, whatever `STRONGSUIT_HOME` says. */
+export function defaultStrongsuitHome(): string {
+  return path.join(os.homedir(), ".strongsuit");
 }
 
 export function suitsDir(): string {

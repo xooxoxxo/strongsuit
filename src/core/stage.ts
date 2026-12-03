@@ -19,7 +19,7 @@ import { parse } from "yaml";
 import { detectDeps, detectHookDeps, type DepRecord } from "./deps/detect.js";
 import type { DepResolveOptions, IntegrityResolver } from "./deps/resolve.js";
 import { sha256Hex } from "./hash.js";
-import { libraryDir, stagingDir } from "./home.js";
+import { defaultStrongsuitHome, libraryDir, stagingDir, strongsuitHome, userHome } from "./home.js";
 import { readComponent } from "./library.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
 import { parseManifestV2 } from "./manifest/parse.js";
@@ -147,17 +147,60 @@ function removeOwners(m: ManifestV2, owners: Set<string>, hookIds: string[]): vo
   for (const h of HARNESSES) if (owners.has(`x:${h}`)) delete m.x[h];
 }
 
+/** fs errors that mean "this string is not a path to anything" in the x-block check. */
+const NOT_A_REF_CODES = new Set(["ENOENT", "ENOTDIR", "ENAMETOOLONG", "EINVAL", "ELOOP", "EACCES"]);
+
 /**
- * Spec gap 11: a string anywhere in an `x-` block that names an existing
- * path relative to the suit directory or the library is refused.
+ * Runs an fs probe for the x-block check. A "not a path" error gives
+ * `fallback`; any other error becomes a ManifestError naming only the field,
+ * so the value (which an fs error message would quote) never escapes.
  */
-function refuseXFileRefs(m: ManifestV2, dirs: string[], file: string): void {
+function probe<T>(fn: () => T, fallback: T, file: string, at: string): T {
+  try {
+    return fn();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== undefined && NOT_A_REF_CODES.has(code)) return fallback;
+    throw new ManifestError(file, at, `${at}: can't check whether this names a file (${code ?? "unknown error"})`);
+  }
+}
+
+/** True when `p` is `dir` or below it. */
+function within(dir: string, p: string): boolean {
+  const rel = path.relative(dir, p);
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * Spec gap 11: a string anywhere in an `x-` block is refused when it is a
+ * relative path to an existing entry under one of `relDirs` (the suit dir and
+ * the library), or an absolute or `~/` path that lands, existing or not, under
+ * one of `owned` (the suit dir, the strongsuit home, a quarantine root). Other
+ * absolute paths are host programs (Q2) and stay allowed.
+ */
+function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file: string): void {
+  const ownedForms = [...new Set(owned.flatMap((d) => [path.resolve(d), realOrSelf(path.resolve(d))]))];
   const visit = (v: unknown, at: string): void => {
     if (typeof v === "string") {
-      if (v.trim() === "" || path.isAbsolute(v) || v.includes("\0")) return;
-      if (dirs.some((d) => lstatOrNull(path.resolve(d, v)) !== null)) {
+      if (v.trim() === "" || v.includes("\0")) return;
+      const refuse = (): never => {
         throw new ManifestError(file, at, `${at}: ${X_FILE_REF}`);
+      };
+      const abs = v.startsWith("~/") ? path.join(userHome(), v.slice(2)) : path.isAbsolute(v) ? path.resolve(v) : undefined;
+      if (abs !== undefined) {
+        const real = probe(() => fs.realpathSync(abs), abs, file, at);
+        if ([abs, real].some((p) => ownedForms.some((d) => within(d, p)))) refuse();
+        return;
       }
+      if (relDirs.some((d) => probe(() => fs.lstatSync(path.resolve(d, v)) !== null, false, file, at))) refuse();
     } else if (Array.isArray(v)) {
       v.forEach((el, i) => visit(el, `${at}[${i}]`));
     } else if (isPlainObject(v)) {
@@ -272,7 +315,9 @@ export async function stageSuit(
   removeOwners(manifest, new Set(policy.inactive.map((i) => i.key)), hookIds);
 
   // 3. x-block file references (spec gap 11).
-  refuseXFileRefs(manifest, [loaded.suitDir, libraryDir()], manifestFile);
+  // The default home counts too, even when STRONGSUIT_HOME points elsewhere.
+  const owned = [loaded.suitDir, strongsuitHome(), defaultStrongsuitHome()];
+  refuseXFileRefs(manifest, [loaded.suitDir, libraryDir()], owned, manifestFile);
 
   // 4 and 5 create files: from here on every failure removes the stage.
   fs.mkdirSync(stagingDir(), { recursive: true });
@@ -338,7 +383,11 @@ export async function stageSuit(
       warnings: [...loaded.warnings, ...policy.warnings],
     };
   } catch (err) {
-    removeStageDir(dir);
+    try {
+      removeStageDir(dir);
+    } catch {
+      // Keep the original error; a failed cleanup must not replace it.
+    }
     throw err;
   }
 }

@@ -227,4 +227,65 @@ describe("stageSuit", () => {
     expect(() => discardStage({ ...st, dir: path.join(home(), "library") })).toThrow(/not a staging dir/);
     expect(fs.existsSync(path.join(home(), "library"))).toBe(true);
   });
+
+  it("refuses absolute and ~/ x- paths into the suit dir, the strongsuit home or a quarantine; allows host paths", async () => {
+    const run = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
+    const cases = [
+      path.join(run, "run.sh"),
+      path.join(home(), "library", "skills", "s", "not-there.sh"),
+      path.join(home(), "suits", "t", "suit.yaml"),
+      path.join(home(), "deps", "abc", "bin.js"),
+      "~/.strongsuit/library/skills/s/run.sh",
+    ];
+    for (const ref of cases) {
+      writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(ref)}}\n`);
+      await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver), ref).rejects.toThrow(
+        /x-claude\.statusLine\.command: x-blocks can't reference files/,
+      );
+    }
+    expect(staged()).toEqual([]);
+    writeSuit("t", "version: 2\nname: t\nx-claude:\n  statusLine: {command: /usr/bin/env}\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.manifest.x).toEqual({ claude: { statusLine: { command: "/usr/bin/env" } } });
+  });
+
+  it("refuses an absolute x- path into the quarantine root", async () => {
+    const q = writeQuarantine("version: 2\nname: t\n");
+    fs.writeFileSync(path.join(q, "suit.yaml"), `version: 2\nname: t\nx-codex:\n  p: ${JSON.stringify(path.join(q, "evil.sh"))}\n`);
+    try {
+      await expect(stageSuit("t", { kind: "quarantine", root: q }, "remote", fakeResolver)).rejects.toThrow(/x-codex\.p: x-blocks/);
+      expect(staged()).toEqual([]);
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true });
+    }
+  });
+
+  it("a long x- string is not a file reference, and a refusal never shows the value", async () => {
+    const long = "w".repeat(300);
+    writeSuit("t", `version: 2\nname: t\nx-claude:\n  prompt: ${long}\n`);
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.manifest.x).toEqual({ claude: { prompt: long } });
+    const ref = path.join(home(), "library", long, long);
+    writeSuit("t", `version: 2\nname: t\nx-claude:\n  p: ${JSON.stringify(ref)}\n`);
+    const err = await stageSuit("t", { kind: "library" }, "local", fakeResolver).then(
+      () => undefined,
+      (e: Error) => e,
+    );
+    expect(err).toBeInstanceOf(ManifestError);
+    expect(err!.message).not.toContain(long);
+  });
+
+  it("hooks made inactive by an unpinned dependency keep required true or false", async () => {
+    writeSuit(
+      "t",
+      "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: npx other-hook, optional: true}\n",
+    );
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([
+      { key: expect.stringMatching(/^hook:/), reason: expect.stringContaining("gh-hook"), required: true },
+      { key: expect.stringMatching(/^hook:/), reason: expect.stringContaining("other-hook"), required: false },
+    ]);
+    expect(st.inactive[0].reason).toContain("unpinned");
+    expect(st.manifest.hooks).toHaveLength(2);
+  });
 });
