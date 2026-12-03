@@ -1,0 +1,65 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach } from "vitest";
+import { libraryDir, suitsDir } from "../../src/core/home.js";
+import { makeWritableRecursive } from "../../src/core/publish.js";
+
+export { makeWritableRecursive };
+
+/**
+ * Points STRONGSUIT_HOME at a fresh temp dir. `restore()` puts back the
+ * previous value (test/setup.ts always sets one, so it is never deleted
+ * unless it was unset before) and removes the dir.
+ */
+export function enterTempHome(): { dir: string; restore(): void } {
+  const had = Object.prototype.hasOwnProperty.call(process.env, "STRONGSUIT_HOME");
+  const prev = process.env.STRONGSUIT_HOME;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-core-"));
+  process.env.STRONGSUIT_HOME = dir;
+  return {
+    dir,
+    restore() {
+      if (had) process.env.STRONGSUIT_HOME = prev;
+      else delete process.env.STRONGSUIT_HOME;
+      makeWritableRecursive(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** A fresh STRONGSUIT_HOME per test; returns an accessor for its path. */
+export function useTempHome(): () => string {
+  let current: { dir: string; restore(): void } | undefined;
+  beforeEach(() => {
+    current = enterTempHome();
+  });
+  afterEach(() => {
+    current?.restore();
+    current = undefined;
+  });
+  return () => {
+    if (!current) throw new Error("useTempHome: no temp home outside a test");
+    return current.dir;
+  };
+}
+
+/** Writes `suits/<name>/suit.yaml` under the current home; returns its path. */
+export function writeSuit(name: string, yaml: string): string {
+  const file = path.join(suitsDir(), name, "suit.yaml");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, yaml);
+  return file;
+}
+
+/** Writes `library/<kind>/<name>/<rel>` for each file; returns the component root. */
+export function writeLibraryFile(kind: string, name: string, files: Record<string, string>): string {
+  const root = path.join(libraryDir(), kind, name);
+  fs.mkdirSync(root, { recursive: true });
+  for (const [rel, body] of Object.entries(files)) {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  }
+  return root;
+}
