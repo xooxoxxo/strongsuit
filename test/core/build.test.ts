@@ -1,10 +1,11 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
-import { ARTIFACT_VAR, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
-import { depsDir, libraryDir } from "../../src/core/home.js";
+import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
 import { resolveLayers } from "../../src/core/layers.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
@@ -20,6 +21,26 @@ import {
 } from "./helpers.js";
 
 const q = (s: string): string => JSON.stringify(s);
+/** The shell's own reading of a word: bare when plain, else single-quoted. */
+const shq = (s: string): string => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
+
+/** The words /bin/sh reads from `line` (printf one per line). */
+function shWords(line: string): string[] {
+  return execFileSync("/bin/sh", ["-c", `printf '%s\\n' ${line}`], { encoding: "utf8" }).split("\n").slice(0, -1);
+}
+
+type Mcp = BuiltSuit["resolved"]["manifest"]["mcp"];
+
+/** A copy of `built` with its manifest's MCP servers, hook commands or deps replaced. */
+function variant(built: BuiltSuit, over: { mcp?: Mcp; hookCommands?: string[]; deps?: BuiltSuit["deps"] }): BuiltSuit {
+  const m = built.resolved.manifest;
+  const hooks = over.hookCommands === undefined ? m.hooks : m.hooks.map((h, i) => ({ ...h, command: over.hookCommands![i] ?? h.command }));
+  return {
+    ...built,
+    resolved: { ...built.resolved, manifest: { ...m, mcp: over.mcp ?? m.mcp, hooks } },
+    deps: over.deps ?? built.deps,
+  };
+}
 
 function inputFor(suit: BuiltSuit, over: Partial<Omit<CompileInput, "hash" | "launch">> = {}): CompileInput {
   return makeCompileInput({
@@ -101,10 +122,16 @@ describe("buildSuit", () => {
     const changedDep = build({ ...snaps, e: { ...e, body: { ...e.body, deps } } });
     expect(changedDep.hash).not.toBe(built.hash);
 
-    // The hook's layer changes; nothing else does.
+    // The hook's layer changes. Its records count only from its own layer,
+    // so f must carry them for nothing else to change.
     const resolved = resolveLayers(["e", "f"], snapshotLoader(snaps));
     const moved = { ...resolved, hookOrigins: resolved.hookOrigins.map((h) => ({ ...h, layer: "f" })) };
-    const changedOrigin = build(snaps, moved);
+    const hookOwner = `hook:${resolved.hookOrigins[0].id}`;
+    expect(build(snaps, moved).deps.some((d) => d.owner === hookOwner)).toBe(false);
+    const hookDeps = e.body.deps.filter((d) => d.owner === hookOwner);
+    expect(hookDeps.length).toBeGreaterThan(0);
+    const f = { ...snaps.f, body: { ...snaps.f.body, deps: hookDeps } };
+    const changedOrigin = build({ ...snaps, f }, moved);
     expect(changedOrigin.deps).toEqual(built.deps);
     expect(changedOrigin.hash).not.toBe(built.hash);
   });
@@ -210,6 +237,15 @@ describe("assessFromCaps", () => {
     expect(a.losses).toEqual([]);
   });
 
+  it("'*' makes every value of an axis enforceable; a listed set enforces only its values", async () => {
+    const built = await builtFrom({ e: { yaml: "permissions:\n  tool_deny: [Bash, Write]\n", skills: {} } }, "e");
+    expect(assessFromCaps(built, fakeCaps(), inventory([]), "agy").losses).toEqual([]);
+    const caps = fakeCaps({ permissions: { tool_deny: { agent: ["Bash"] } } });
+    expect(assessFromCaps(built, caps, inventory([]), "agy").losses).toEqual([
+      { code: "permission-unenforced", message: "tool_deny=Write can't be enforced for agent on agy", waivable: true },
+    ]);
+  });
+
   it("inherit: ambient reports no additive items and no ambient loss; built-ins are still listed", async () => {
     const built = await builtFrom({ e: { yaml: "inherit: ambient\n", skills: {} } }, "e");
     const ambient = inventory([item("user-tool", { executable: true }), item("harness-own", { builtin: true })]);
@@ -286,7 +322,7 @@ describe("launch (decision Q1)", () => {
     return builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
   }
 
-  it("runs prefetched packages from their copy, rewrites in-tree scripts, keeps the rest", async () => {
+  it("runs prefetched packages from their copy, rewrites in-tree scripts, runs host programs by their approved path", async () => {
     const built = await launchSuit();
     const [scriptHook, jqHook, npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const copy = (owner: string): string => {
@@ -297,10 +333,11 @@ describe("launch (decision Q1)", () => {
     const { launch } = inputFor(built);
     expect(Object.keys(launch).sort()).toEqual(["mcp:gh", "mcp:tool", jqHook, npxHook, scriptHook].sort());
     expect(launch["mcp:gh"]).toEqual({ command: copy("mcp:gh"), args: ["--x"] });
-    expect(launch["mcp:tool"]).toEqual({ command: "node", args: [`${ARTIFACT_VAR}/skills/s/run.js`, "--y"] });
-    expect(launch[scriptHook]).toEqual({ command: `node '${ARTIFACT_VAR}/skills/s/run.js' --z`, args: [] });
-    expect(launch[jqHook]).toEqual({ command: "jq .", args: [] });
-    expect(launch[npxHook]).toEqual({ command: `'${copy(npxHook)}' --q`, args: [] });
+    // fakeResolver approves node and jq at /usr/bin (Q2: launched by that path).
+    expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: [`${ARTIFACT_VAR}/skills/s/run.js`, "--y"] });
+    expect(launch[scriptHook]).toEqual({ command: `/usr/bin/node '${ARTIFACT_VAR}/skills/s/run.js' --z`, args: [] });
+    expect(launch[jqHook]).toEqual({ command: "/usr/bin/jq .", args: [] });
+    expect(launch[npxHook]).toEqual({ command: `${shq(copy(npxHook))} --q`, args: [] });
   });
 
   it("leaves out owners that are skipped or inactive (C21)", async () => {
@@ -312,6 +349,117 @@ describe("launch (decision Q1)", () => {
     expect(Object.keys(launch)).not.toContain("mcp:tool");
     expect(Object.keys(launch)).not.toContain(scriptHook);
     expect(Object.keys(launch)).toHaveLength(2);
+  });
+
+  it("an MCP cwd inside a suit tree is taken from the artifact, and so is a script found through it", async () => {
+    writeLibraryFile("skills", "s", { "run.js": "// run\n" });
+    const cwd = path.join(libraryDir(), "skills", "s");
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: /tmp\n`;
+    const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
+    const { launch } = inputFor(built);
+    expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: [`${ARTIFACT_VAR}/skills/s/run.js`], cwd: `${ARTIFACT_VAR}/skills/s` });
+    expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: "/tmp" });
+    expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["/art/skills/s/run.js"], cwd: "/art/skills/s" });
+  });
+
+  it("an MCP cwd elsewhere in the library or the strongsuit home refuses", async () => {
+    const kindDir = path.join(libraryDir(), "skills");
+    fs.mkdirSync(kindDir, { recursive: true });
+    const built = await builtFrom({ e: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(kindDir)}\n`, skills: {} } }, "e");
+    expect(() => inputFor(built)).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
+    const inHome = variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd: suitsDir() } } });
+    expect(() => inputFor(inHome)).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
+    const other = path.join(libraryDir(), "skills", "other");
+    await expect(builtFrom({ f: { yaml: `mcp:\n  a:\n    command: jq\n    cwd: ${q(other)}\n`, skills: {} } }, "f")).rejects.toThrow(
+      "mcp:a has its cwd in skills:other, which the suit doesn't have",
+    );
+  });
+
+  it("rewrites a script given as --opt=<path>", async () => {
+    writeLibraryFile("skills", "s", { "pre.js": "// pre\n", "run.js": "// run\n" });
+    const dir = path.join(libraryDir(), "skills", "s");
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${dir}/pre.js`)}, ${q(`${dir}/run.js`)}]\n`;
+    const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
+    expect(inputFor(built).launch["mcp:tool"].args).toEqual([`--require=${ARTIFACT_VAR}/skills/s/pre.js`, `${ARTIFACT_VAR}/skills/s/run.js`]);
+  });
+
+  it("drops the -- after the package only where the runner drops it (npm exec/x), in servers and hooks", async () => {
+    const built = await launchSuit();
+    const m = built.resolved.manifest;
+    const [, , npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const server = (command: string, args: string[]) =>
+      inputFor(variant(built, { mcp: { ...m.mcp, gh: { transport: "stdio", command, args, env: {} } } })).launch["mcp:gh"].args;
+    expect(server("npm", ["exec", "-y", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--flag"]);
+    expect(server("npm", ["x", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--flag"]);
+    // A -- before the package already ended npm's options: the second one reaches the program.
+    expect(server("npm", ["exec", "--", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--", "--flag"]);
+    expect(server("npx", ["-y", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--", "--flag"]);
+    expect(server("pnpm", ["dlx", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--", "--flag"]);
+    expect(server("npx", ["-y", "gh-mcp@1.2.3", "--flag"])).toEqual(["--flag"]);
+    expect(() => server("bunx", ["gh-mcp@1.2.3", "--", "--flag"])).toThrow("can't tell whether bunx passes the '--' after 'gh-mcp@1.2.3'");
+
+    const copy = built.deps.find((d) => d.owner === npxHook && d.kind === "npm")!.artifact!;
+    const bin = shq(path.join(depsDir(), copy.id, copy.entry));
+    const hookLine = (line: string) => inputFor(variant(built, { hookCommands: [m.hooks[0].command, m.hooks[1].command, line] })).launch[npxHook].command;
+    expect(hookLine("npm exec hk@1.0.0 -- --q")).toBe(`${bin} --q`);
+    expect(hookLine("npx -y hk@1.0.0 -- --q")).toBe(`${bin} -- --q`);
+  });
+
+  it("fails closed: no prefetched copy, token or script not found, two npm packages, an unparseable hook", async () => {
+    const built = await launchSuit();
+    const m = built.resolved.manifest;
+    const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const ghDep = built.deps.find((d) => d.owner === "mcp:gh" && d.kind === "npm")!;
+    const { artifact: _a, ...uncopied } = ghDep;
+    expect(() => inputFor(variant(built, { deps: built.deps.map((d) => (d === ghDep ? uncopied : d)) }))).toThrow(
+      "mcp:gh: package 'gh-mcp@1.2.3' has no prefetched copy",
+    );
+    const other = { ...m.mcp, gh: { transport: "stdio" as const, command: "npx", args: ["-y", "other@1.0.0"], env: {} } };
+    expect(() => inputFor(variant(built, { mcp: other }))).toThrow("mcp:gh: can't find 'gh-mcp@1.2.3' in its command");
+    const two = [...built.deps, { ...ghDep, key: `${ghDep.key}-b`, spec: "b@2.0.0" }];
+    expect(() => inputFor(variant(built, { deps: two }))).toThrow("mcp:gh: runs more than one npm package");
+    expect(() => inputFor(variant(built, { hookCommands: ["node /elsewhere/run.js --z"] }))).toThrow(
+      `${scriptHook}: can't find the script`,
+    );
+    expect(() => inputFor(variant(built, { hookCommands: ['node "unterminated'] }))).toThrow(
+      `${scriptHook}: can't rewrite the hook command (unterminated quote)`,
+    );
+  });
+
+  it.skipIf(process.platform === "win32")("quotes copy and in-tree paths with spaces and shell characters; the shell reads them back", async () => {
+    const built = await launchSuit();
+    const [scriptHook, , npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const odd = "we ird'$`x";
+    const deps = built.deps.map((d) => {
+      if (d.owner === npxHook && d.kind === "npm") return { ...d, artifact: { ...d.artifact!, id: odd } };
+      if (d.owner === scriptHook && d.kind === "script") return { ...d, spec: `/abs/${odd}.js`, inTree: `skills:s/${odd}.js` };
+      return d;
+    });
+    const v = variant(built, { deps, hookCommands: [`node ${shq(`/abs/${odd}.js`)} --z`] });
+    const { launch } = inputFor(v);
+    expect(shWords(launch[scriptHook].command)).toEqual(["/usr/bin/node", `${ARTIFACT_VAR}/skills/s/${odd}.js`, "--z"]);
+    expect(shWords(launch[npxHook].command)).toEqual([path.join(depsDir(), odd, "bin.js"), "--q"]);
+    const dir = "/tmp/art dir $HOME `x`";
+    const bound = bindArtifact(launch, dir);
+    expect(shWords(bound[scriptHook].command)).toEqual(["/usr/bin/node", `${dir}/skills/s/${odd}.js`, "--z"]);
+  });
+
+  it("bindArtifact binds every entry and refuses a dir that could leave the quotes", async () => {
+    const built = await launchSuit();
+    const { launch } = inputFor(built);
+    const bound = bindArtifact(launch, "/art");
+    expect(bound["mcp:tool"].args[0]).toBe("/art/skills/s/run.js");
+    expect(JSON.stringify(bound)).not.toContain("STRONGSUIT_ARTIFACT");
+    for (const bad of ["/a'b", '/a"b', "/a\\b", "/a\nb", "/a\0b"]) expect(() => bindArtifact(launch, bad)).toThrow("artifact dir");
+  });
+
+  it("refuses a manifest that writes a reserved ${STRONGSUIT_…} name", async () => {
+    await expect(builtFrom({ e: { yaml: "mcp:\n  a:\n    command: jq\n    args: ['${STRONGSUIT_ARTIFACT}/x']\n", skills: {} } }, "e")).rejects.toThrow(
+      "mcp:a args[0] uses the reserved name",
+    );
+    await expect(builtFrom({ f: { yaml: "hooks:\n  - event: stop\n    command: echo ${STRONGSUIT_SESSION_ID}\n", skills: {} } }, "f")).rejects.toThrow(
+      "hooks[0] command uses the reserved name",
+    );
   });
 });
 

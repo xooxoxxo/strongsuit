@@ -44,8 +44,9 @@ export interface CapabilityTable {
   surfaces: Record<SurfaceKind, { supported: boolean; visibility: Visibility; swap: SwapClass }>;
   rulesMode: "append" | "replace" | "unsupported";
   /**
-   * Per scope, the values the adapter can enforce. `"*"` means every value:
-   * `tool_deny` values are tool names, which no list can enumerate.
+   * Per scope, the values the adapter can enforce. `"*"` means every value of
+   * this axis is enforceable by the harness (needed for `tool_deny`, whose
+   * values are tool names no list can enumerate).
    */
   permissions: { [A in PermissionAxis]: Scoped<readonly string[]> };
   hookEvents: PortableHookEvent[];
@@ -114,7 +115,11 @@ export interface Adapter {
   /** Reads config; never starts servers. */
   inventory(entry: EntryPoint, cwd: string): Promise<AmbientInventory>;
   assess(input: { suit: BuiltSuit; caps: CapabilityTable; ambient: AmbientInventory; passthrough: string[]; cwd: string }): Assessment;
-  /** Launches from `input.launch` only, never from the manifest's `command`. */
+  /**
+   * Launches from `input.launch` only, never from the manifest's `command` or
+   * `cwd`. Executable entries of an `x-<harness>` block (native hooks and the
+   * like) must not be emitted until milestone 2 gives them launch entries.
+   */
   compile(input: CompileInput, io: { writeDir: string; finalDir: string }): AdapterOutput;
   validate(artifactDir: string, out: AdapterOutput, input: CompileInput): Promise<ValidationResult>;
   loadProfile(entry: EntryPoint): LoadProfile;

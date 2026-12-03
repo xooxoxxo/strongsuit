@@ -9,21 +9,32 @@
  * and hashes it all as the compile cache key.
  *
  * Launch (decision Q1): a prefetched package runs from its copy in the
- * dependency store, a script inside a suit tree runs from the artifact, and
- * everything else is unchanged. Adapters launch from `launch` only.
+ * dependency store, a script or working directory inside a suit tree is
+ * taken from the artifact, an installed program runs from the path it was
+ * approved by (Q2), and everything else is unchanged. Adapters launch from
+ * `launch` only, never from the manifest's `command` or `cwd`.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import type { AmbientInventory, EntryPoint } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
-import { depsDir } from "./home.js";
+import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "./home.js";
 import type { ResolvedSuit } from "./layers.js";
-import type { FileKind, Harness } from "./manifest/types.js";
+import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
 import type { Snapshot } from "./snapshot-types.js";
 
-/** Stands for the compiled artifact dir in `launch`; Task 22 replaces it. */
+/**
+ * Stands for the compiled artifact dir in `launch`; `bindArtifact` (Task 22)
+ * replaces it. Every `${STRONGSUIT_…}` name is reserved: `buildSuit` refuses a
+ * manifest that writes one in a command, argument, cwd, env value, URL or
+ * header, so the only occurrences in `launch` are the ones this module put
+ * there. In a hook line it only ever appears inside single quotes, which is
+ * why `bindArtifact` refuses a dir that could leave them.
+ */
 export const ARTIFACT_VAR = "${STRONGSUIT_ARTIFACT}";
+const RESERVED = "${STRONGSUIT_";
 
 export interface BuiltSuit {
   resolved: ResolvedSuit;
@@ -34,6 +45,17 @@ export interface BuiltSuit {
   /** `digestOf({ manifest, trees: key → hash, deps, hookOrigins })`. */
   hash: string;
   clashes: string[];
+}
+
+/**
+ * What one consumer runs. An MCP server is a program, its arguments and, if
+ * set, its working directory. A hook is a shell command line in `command`,
+ * with `args` empty and no `cwd`. Adapters never read the manifest's `cwd`.
+ */
+export interface LaunchEntry {
+  command: string;
+  args: string[];
+  cwd?: string;
 }
 
 export interface CompileInput {
@@ -47,12 +69,8 @@ export interface CompileInput {
   ambient: AmbientInventory;
   /** Passed through to the harness, in order. */
   launchArgs: string[];
-  /**
-   * Owner → what to run; may contain `${STRONGSUIT_ARTIFACT}`. An MCP server
-   * is a program and its arguments; a hook is a shell command line in
-   * `command`, with `args` empty.
-   */
-  launch: Record<string, { command: string; args: string[] }>;
+  /** Owner → what to run; may contain `${STRONGSUIT_ARTIFACT}`. */
+  launch: Record<string, LaunchEntry>;
   /** Every field except the suit's tree roots, `launchArgs` in order. */
   hash: string;
 }
@@ -63,13 +81,71 @@ function has(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-/** The snapshot's tree for `<kind>:<name>`; a name that differs only by case counts (layers fold case). */
-function treeIn(snap: Snapshot, kind: FileKind, name: string): Snapshot["trees"][string] | undefined {
-  const key = `${kind}:${name}`;
-  if (has(snap.trees, key)) return snap.trees[key];
+/** The key in `keys` equal to `key` ignoring case (layers fold name case). */
+function foldedKey(keys: string[], key: string): string | undefined {
+  if (keys.includes(key)) return key;
   const folded = key.toLowerCase();
-  const k = Object.keys(snap.trees).find((t) => t.toLowerCase() === folded);
+  return keys.find((k) => k.toLowerCase() === folded);
+}
+
+function treeIn(snap: Snapshot, key: string): Snapshot["trees"][string] | undefined {
+  const k = foldedKey(Object.keys(snap.trees), key);
   return k === undefined ? undefined : snap.trees[k];
+}
+
+function within(dir: string, p: string): boolean {
+  const rel = path.relative(dir, p);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/** A dir and its realpath when that differs (macOS: /var → /private/var). */
+function spellings(dir: string): string[] {
+  const out = [path.resolve(dir)];
+  try {
+    const real = fs.realpathSync(dir);
+    if (real !== out[0]) out.push(real);
+  } catch {
+    // Not there: only the written form can match.
+  }
+  return out;
+}
+
+/**
+ * Where an absolute `cwd` points: `{ key, sub }` for `<library>/<kind>/<name>/<sub>`,
+ * `"library"` or `"home"` for elsewhere inside those, `undefined` outside both.
+ */
+function cwdPlace(cwd: string): { key: string; sub: string[] } | "library" | "home" | undefined {
+  if (!path.isAbsolute(cwd)) return undefined;
+  const p = path.resolve(cwd);
+  for (const lib of spellings(libraryDir())) {
+    if (!within(lib, p)) continue;
+    const segs = path.relative(lib, p).split(path.sep).filter((s) => s !== "");
+    if (segs.length >= 2 && (FILE_KINDS as readonly string[]).includes(segs[0])) return { key: `${segs[0]}:${segs[1]}`, sub: segs.slice(2) };
+    return "library";
+  }
+  for (const home of [...spellings(strongsuitHome()), ...spellings(defaultStrongsuitHome())]) if (within(home, p)) return "home";
+  return undefined;
+}
+
+/** Throws when a manifest string uses a reserved `${STRONGSUIT_…}` name. */
+function refuseReserved(m: ManifestV2): void {
+  const check = (where: string, value: string): void => {
+    if (value.includes(RESERVED)) throw new Error(`${where} uses the reserved name ${RESERVED}…}; rename it`);
+  };
+  for (const name of Object.keys(m.mcp)) {
+    const s = m.mcp[name];
+    const at = `mcp:${name}`;
+    if (s.transport === "stdio") {
+      check(`${at} command`, s.command);
+      s.args.forEach((a, i) => check(`${at} args[${i}]`, a));
+      if (s.cwd !== undefined) check(`${at} cwd`, s.cwd);
+      for (const k of Object.keys(s.env)) check(`${at} env ${k}`, s.env[k]);
+    } else {
+      check(`${at} url`, s.url);
+      for (const k of Object.keys(s.headers)) check(`${at} header ${k}`, s.headers[k]);
+    }
+  }
+  m.hooks.forEach((h, i) => check(`hooks[${i}] command`, h.command));
 }
 
 /**
@@ -79,8 +155,9 @@ function treeIn(snap: Snapshot, kind: FileKind, name: string): Snapshot["trees"]
  * `deps` keeps the records of the merged suit's owners, each from its own
  * layer; `inactive` is the layers' inactive owners that the merged suit
  * doesn't have active. Throws when a snapshot is missing, a listed component
- * has no tree, or a consumer runs a script from a tree other than the one it
- * was reviewed with.
+ * has no tree, the manifest uses a reserved `${STRONGSUIT_…}` name, or a
+ * consumer runs a script or uses a cwd from a tree other than the one it was
+ * reviewed with.
  */
 export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snapshot>, opts: { strict?: boolean } = {}): BuiltSuit {
   const snap = (layer: string): Snapshot => {
@@ -88,6 +165,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     return snapshots[layer];
   };
   const m = resolved.manifest;
+  refuseReserved(m);
 
   // Trees, from each key's origin layer.
   const trees: BuiltSuit["trees"] = Object.create(null);
@@ -97,11 +175,11 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
       const key = `${kind}:${name}`;
       const layer = resolved.origins[key];
       if (layer === undefined) throw new Error(`${key}: no origin layer`);
-      const t = treeIn(snap(layer), kind, name);
+      const t = treeIn(snap(layer), key);
       if (t === undefined) throw new Error(`${key}: the snapshot of ${layer} has no tree for it`);
       trees[key] = { kind, name, root: t.root, hash: t.hash, layer };
       for (const earlier of resolved.alsoIn[key] ?? []) {
-        const other = treeIn(snap(earlier), kind, name);
+        const other = treeIn(snap(earlier), key);
         if (other === undefined || other.hash === t.hash) continue;
         const clash = `${key} differs between ${earlier} and ${layer}; using ${layer}`;
         if (opts.strict === true) throw new Error(clash);
@@ -111,7 +189,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
   }
 
   // The owners the merged suit has, and the layer each comes from. Server
-  // names fold case across layers; hook ids are per occurrence and layer.
+  // names fold case across layers.
   const mcpShown: Record<string, string> = Object.create(null);
   for (const n of Object.keys(m.mcp)) mcpShown[n.toLowerCase()] = n;
   const ownerLayer = (owner: string): string | undefined => {
@@ -123,38 +201,43 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     return at === -1 ? undefined : resolved.hookOrigins[at].layer;
   };
 
+  // Each owner's records come from its own layer only.
   const deps: DepRecord[] = [];
   const seen = new Set<string>();
   for (const layer of resolved.layers) {
     for (const d of snap(layer).body.deps) {
-      const from = ownerLayer(d.owner);
-      if (from === undefined || seen.has(d.key)) continue;
-      // An MCP server name can be in several layers; only its origin's records count.
-      if (d.owner.startsWith("mcp:") && from !== layer) continue;
+      if (ownerLayer(d.owner) !== layer || seen.has(d.key)) continue;
       seen.add(d.key);
       deps.push(d);
     }
   }
 
-  // A script inside a suit tree is covered by that tree's hash: the tree the
-  // suit uses must be the one reviewed with the consumer.
-  for (const d of deps) {
-    if (d.kind !== "script" || d.inTree === undefined) continue;
-    const treeKey = d.inTree.slice(0, d.inTree.indexOf("/"));
-    const from = ownerLayer(d.owner)!;
-    const used = Object.keys(trees).find((k) => k.toLowerCase() === treeKey.toLowerCase());
-    const reviewed = snap(from).trees[treeKey];
-    if (used === undefined || reviewed === undefined || trees[used].hash !== reviewed.hash) {
-      const usedLayer = used === undefined ? "no" : `${trees[used].layer}'s`;
-      throw new Error(`${d.owner} runs ${d.inTree}, reviewed with ${from}'s tree, but the suit uses ${usedLayer}`);
+  // A script or cwd inside a suit tree is covered by that tree's hash: the
+  // tree the suit uses must be the one reviewed with the consumer.
+  const sameTree = (owner: string, treeKey: string, what: string): void => {
+    const from = ownerLayer(owner)!;
+    const used = foldedKey(Object.keys(trees), treeKey);
+    if (used === undefined) throw new Error(`${owner} ${what}, which the suit doesn't have`);
+    const reviewed = treeIn(snap(from), treeKey);
+    if (reviewed === undefined || trees[used].hash !== reviewed.hash) {
+      throw new Error(`${owner} ${what}, reviewed with ${from}'s tree, but the suit uses ${trees[used].layer}'s`);
     }
+  };
+  for (const d of deps) {
+    if (d.kind === "script" && d.inTree !== undefined) sameTree(d.owner, d.inTree.slice(0, d.inTree.indexOf("/")), `runs ${d.inTree}`);
+  }
+  for (const name of Object.keys(m.mcp)) {
+    const s = m.mcp[name];
+    if (s.transport !== "stdio" || s.cwd === undefined) continue;
+    const place = cwdPlace(s.cwd);
+    if (typeof place === "object") sameTree(`mcp:${name}`, place.key, `has its cwd in ${place.key}`);
   }
 
-  const active = new Set([
-    ...Object.keys(trees),
-    ...Object.keys(m.mcp).map((n) => `mcp:${n}`),
-    ...resolved.hookOrigins.map((h) => `hook:${h.id}`),
-  ].map((k) => k.toLowerCase()));
+  const active = new Set(
+    [...Object.keys(trees), ...Object.keys(m.mcp).map((n) => `mcp:${n}`), ...resolved.hookOrigins.map((h) => `hook:${h.id}`)].map((k) =>
+      k.toLowerCase(),
+    ),
+  );
   const inactiveByKey = new Map<string, { key: string; reason: string }>();
   for (const layer of resolved.layers) {
     for (const i of snap(layer).body.inactive) {
@@ -175,10 +258,49 @@ function isAbsolutePath(p: string): boolean {
   return path.posix.isAbsolute(p) || path.win32.isAbsolute(p);
 }
 
-/** The prefetched package an owner runs, if any; a package without a copy fails closed. */
+/** The program name: basename without a Windows suffix. */
+function programName(command: string): string {
+  const base = command.split(/[\\/]/).pop() ?? command;
+  return base.replace(/\.(exe|cmd|bat)$/i, "");
+}
+
+/**
+ * What a package runner does with a `--` right after the program it names
+ * (checked against npm 10.9, pnpm 11.25 and uv 0.13): `npm exec`/`npm x`
+ * drop it, unless a `--` came before the package; npx, pnpm dlx, uvx and
+ * `uv tool run` pass it to the program. bunx, `bun x` and `pipx run` weren't
+ * checked, so a `--` there is refused rather than guessed.
+ */
+function dashDash(words: string[]): "drop" | "keep" | "unknown" {
+  const name = programName(words[0] ?? "");
+  if (name === "npm" && (words[1] === "exec" || words[1] === "x")) return "drop";
+  if (name === "npx" || name === "uvx" || (name === "pnpm" && words[1] === "dlx") || (name === "uv" && words[1] === "tool")) return "keep";
+  return "unknown";
+}
+
+/**
+ * How many leading words (the runner and its own arguments, up to and
+ * including the program token) a prefetched package replaces, plus a `--`
+ * right after the token where the runner drops it.
+ */
+function runnerWords(owner: string, words: string[], pkg: DepRecord): number {
+  const token = pkg.bin ?? pkg.spec;
+  const at = words.indexOf(token, 1);
+  if (at < 0) throw new Error(`${owner}: can't find '${token}' in its command to run the prefetched copy`);
+  if (words[at + 1] !== "--") return at + 1;
+  const rule = dashDash(words);
+  if (rule === "unknown") throw new Error(`${owner}: can't tell whether ${programName(words[0])} passes the '--' after '${token}' to the program; remove it`);
+  const dashBefore = words.slice(1, at).includes("--");
+  return rule === "drop" && !dashBefore ? at + 2 : at + 1;
+}
+
+/** The prefetched package an owner runs, if any. A package without a copy, or two npm packages, fail closed. */
 function packageOf(owner: string, deps: DepRecord[]): DepRecord | undefined {
   const pkgs = deps.filter((d) => (d.kind === "npm" || d.kind === "pypi") && d.addedFor === undefined);
   for (const d of pkgs) if (d.artifact === undefined) throw new Error(`${owner}: package '${d.spec}' has no prefetched copy`);
+  if (pkgs.filter((d) => d.kind === "npm").length > 1) {
+    throw new Error(`${owner}: runs more than one npm package (${pkgs.map((d) => d.spec).join(", ")}); can't tell which copy to run`);
+  }
   return pkgs[0];
 }
 
@@ -187,28 +309,42 @@ function copyPath(d: DepRecord): string {
   return path.join(depsDir(), a.id, ...a.entry.split("/"));
 }
 
-/** `skills:s/run.js` → `${STRONGSUIT_ARTIFACT}/skills/s/run.js`. */
-function artifactPath(inTree: string): string {
-  const colon = inTree.indexOf(":");
-  return `${ARTIFACT_VAR}/${inTree.slice(0, colon)}/${inTree.slice(colon + 1)}`;
+/** Q2: an installed program runs from the path it was approved by. */
+function hostPath(word: string, deps: DepRecord[]): string | undefined {
+  return deps.find((d) => d.kind === "host" && d.addedFor === undefined && d.spec === word && d.resolvedPath !== undefined)?.resolvedPath;
+}
+
+type Trees = BuiltSuit["trees"];
+
+/** `${STRONGSUIT_ARTIFACT}/<kind>/<name>/<sub>`, with the merged tree's spelling of the name. */
+function inArtifact(owner: string, trees: Trees, treeKey: string, sub: string[]): string {
+  const k = foldedKey(Object.keys(trees), treeKey);
+  if (k === undefined) throw new Error(`${owner}: uses ${treeKey}, which the suit doesn't have`);
+  return [ARTIFACT_VAR, trees[k].kind, trees[k].name, ...sub].join("/");
+}
+
+function scriptTarget(owner: string, trees: Trees, s: DepRecord): string {
+  const inTree = s.inTree!;
+  const slash = inTree.indexOf("/");
+  return inArtifact(owner, trees, inTree.slice(0, slash), inTree.slice(slash + 1).split("/"));
 }
 
 /**
  * The replacement for `word` if it names one of `scripts` (exactly, through
  * `cwd`, or as the value of `--opt=<path>`), marking that script as found.
  */
-function scriptWord(word: string, cwd: string | undefined, scripts: DepRecord[], found: Set<DepRecord>): string | undefined {
+function scriptWord(owner: string, trees: Trees, word: string, cwd: string | undefined, scripts: DepRecord[], found: Set<DepRecord>): string | undefined {
   const names = (w: string, s: DepRecord): boolean =>
     w === s.spec || (cwd !== undefined && !isAbsolutePath(w) && path.resolve(cwd, w) === s.spec);
   for (const s of scripts) {
     if (names(word, s)) {
       found.add(s);
-      return artifactPath(s.inTree!);
+      return scriptTarget(owner, trees, s);
     }
     const eq = word.indexOf("=");
     if (word.startsWith("-") && eq > 0 && names(word.slice(eq + 1), s)) {
       found.add(s);
-      return `${word.slice(0, eq + 1)}${artifactPath(s.inTree!)}`;
+      return `${word.slice(0, eq + 1)}${scriptTarget(owner, trees, s)}`;
     }
   }
   return undefined;
@@ -219,25 +355,38 @@ function checkAllFound(owner: string, scripts: DepRecord[], found: Set<DepRecord
   if (missing !== undefined) throw new Error(`${owner}: can't find the script '${missing.spec}' in its command to run it from the artifact`);
 }
 
-/** An MCP stdio server: program and arguments. */
-function launchArgv(owner: string, command: string, args: string[], cwd: string | undefined, deps: DepRecord[]): { command: string; args: string[] } {
-  let cmd = command;
-  let rest = args;
+const inTreeScripts = (deps: DepRecord[]): DepRecord[] => deps.filter((d) => d.kind === "script" && d.inTree !== undefined);
+
+/** The launch cwd: a suit tree's is taken from the artifact; the rest of the library and the strongsuit home refuse. */
+function launchCwd(owner: string, trees: Trees, cwd: string): string {
+  const place = cwdPlace(cwd);
+  if (place === "library") throw new Error(`${owner}: cwd '${cwd}' is in the library but outside the suit's trees`);
+  if (place === "home") throw new Error(`${owner}: cwd '${cwd}' is inside the strongsuit home`);
+  return place === undefined ? cwd : inArtifact(owner, trees, place.key, place.sub);
+}
+
+/** An MCP stdio server: program, arguments and cwd. */
+function launchArgv(owner: string, trees: Trees, server: { command: string; args: string[]; cwd?: string }, deps: DepRecord[]): LaunchEntry {
+  let words = [server.command, ...server.args];
   const pkg = packageOf(owner, deps);
+  let fixed = 0;
   if (pkg !== undefined) {
-    // The package-runner words, up to the program they name, are removed.
-    const token = pkg.bin ?? pkg.spec;
-    const at = args.indexOf(token);
-    if (at < 0) throw new Error(`${owner}: can't find '${token}' in its command to run the prefetched copy`);
-    cmd = copyPath(pkg);
-    rest = args.slice(at + 1);
+    words = [copyPath(pkg), ...words.slice(runnerWords(owner, words, pkg))];
+    fixed = 1;
+  } else {
+    const host = hostPath(server.command, deps);
+    if (host !== undefined) {
+      words[0] = host;
+      fixed = 1;
+    }
   }
-  const scripts = deps.filter((d) => d.kind === "script" && d.inTree !== undefined);
+  const scripts = inTreeScripts(deps);
   const found = new Set<DepRecord>();
-  const swap = (w: string): string => scriptWord(w, cwd, scripts, found) ?? w;
-  const out = { command: swap(cmd), args: rest.map(swap) };
+  const out = words.map((w, i) => (i < fixed ? w : (scriptWord(owner, trees, w, server.cwd, scripts, found) ?? w)));
   checkAllFound(owner, scripts, found);
-  return out;
+  const entry: LaunchEntry = { command: out[0], args: out.slice(1) };
+  if (server.cwd !== undefined) entry.cwd = launchCwd(owner, trees, server.cwd);
+  return entry;
 }
 
 interface Span {
@@ -291,34 +440,40 @@ function shellSpans(s: string): Span[] {
   return out;
 }
 
-function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
+/** A word the shell reads back unchanged: bare when it is plain, otherwise single-quoted. */
+function shellWord(s: string): string {
+  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
 /** A hook: its shell command line, with the rewritten words replaced and quoted; other words keep their source text. */
-function launchShell(owner: string, line: string, deps: DepRecord[]): string {
+function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[]): string {
   const pkg = packageOf(owner, deps);
-  const scripts = deps.filter((d) => d.kind === "script" && d.inTree !== undefined);
-  if (pkg === undefined && scripts.length === 0) return line;
+  const scripts = inTreeScripts(deps);
+  const firstWord = line.trim().split(/\s+/)[0] ?? "";
+  if (pkg === undefined && scripts.length === 0 && hostPath(firstWord, deps) === undefined) return line;
   let words: Span[];
   try {
     words = shellSpans(line);
   } catch (err) {
     throw new Error(`${owner}: can't rewrite the hook command (${(err as Error).message})`);
   }
+  if (words.length === 0) throw new Error(`${owner}: can't rewrite an empty hook command`);
   const edits: { start: number; end: number; text: string }[] = [];
   let from = 0;
   if (pkg !== undefined) {
-    const token = pkg.bin ?? pkg.spec;
-    const at = words.findIndex((w, i) => i > 0 && w.text === token);
-    if (at < 0) throw new Error(`${owner}: can't find '${token}' in its command to run the prefetched copy`);
-    edits.push({ start: words[0].start, end: words[at].end, text: shellQuote(copyPath(pkg)) });
-    from = at + 1;
+    from = runnerWords(owner, words.map((w) => w.text), pkg);
+    edits.push({ start: words[0].start, end: words[from - 1].end, text: shellWord(copyPath(pkg)) });
+  } else {
+    const host = hostPath(words[0].text, deps);
+    if (host !== undefined) {
+      edits.push({ start: words[0].start, end: words[0].end, text: shellWord(host) });
+      from = 1;
+    }
   }
   const found = new Set<DepRecord>();
   for (const w of words.slice(from)) {
-    const swapped = scriptWord(w.text, undefined, scripts, found);
-    if (swapped !== undefined) edits.push({ start: w.start, end: w.end, text: shellQuote(swapped) });
+    const swapped = scriptWord(owner, trees, w.text, undefined, scripts, found);
+    if (swapped !== undefined) edits.push({ start: w.start, end: w.end, text: shellWord(swapped) });
   }
   checkAllFound(owner, scripts, found);
   let out = line;
@@ -338,12 +493,12 @@ function launchOf(suit: BuiltSuit, off: Set<string>): CompileInput["launch"] {
     const key = `mcp:${name}`;
     const s = m.mcp[name];
     if (s.transport !== "stdio" || off.has(key)) continue;
-    launch[key] = launchArgv(key, s.command, s.args, s.cwd, depsOf(key));
+    launch[key] = launchArgv(key, suit.trees, s, depsOf(key));
   }
   m.hooks.forEach((h, i) => {
     const key = `hook:${suit.resolved.hookOrigins[i].id}`;
     if (off.has(key)) return;
-    launch[key] = { command: launchShell(key, h.command, depsOf(key)), args: [] };
+    launch[key] = { command: launchShell(key, suit.trees, h.command, depsOf(key)), args: [] };
   });
   return launch;
 }
@@ -366,4 +521,25 @@ export function makeCompileInput(fields: Omit<CompileInput, "hash" | "launch">):
     rootless[key] = t;
   }
   return { ...input, hash: digestOf({ ...input, suit: { ...suitRest, trees: rootless } }) };
+}
+
+/** Characters that could leave a single-quoted shell word, or end a line or string. */
+const UNSAFE_DIR = /['"\\\n\r\0]/;
+
+/**
+ * Binds `${STRONGSUIT_ARTIFACT}` in every launch entry to `dir`. Refuses a
+ * dir containing `'`, `"`, `\`, a newline or NUL: in a hook line the variable
+ * sits inside single quotes, which such a dir could close.
+ */
+export function bindArtifact(launch: CompileInput["launch"], dir: string): CompileInput["launch"] {
+  if (UNSAFE_DIR.test(dir)) throw new Error("artifact dir contains a quote, a backslash, a newline or NUL; refusing to bind it into launch commands");
+  const bind = (s: string): string => s.split(ARTIFACT_VAR).join(dir);
+  const out: CompileInput["launch"] = Object.create(null);
+  for (const key of Object.keys(launch)) {
+    const e = launch[key];
+    const bound: LaunchEntry = { command: bind(e.command), args: e.args.map(bind) };
+    if (e.cwd !== undefined) bound.cwd = bind(e.cwd);
+    out[key] = bound;
+  }
+  return out;
 }
