@@ -122,8 +122,8 @@ export interface Adapter {
   inventory(entry: EntryPoint, cwd: string): Promise<AmbientInventory>;
   assess(input: { suit: BuiltSuit; caps: CapabilityTable; ambient: AmbientInventory; passthrough: string[]; cwd: string }): Assessment;
   /**
-   * Launches from `input.launch` only, never from the manifest's `command` or
-   * `cwd`. Executable entries of an `x-<harness>` block (native hooks and the
+   * Takes each owner's command, args, cwd and env from `input.launch` only,
+   * never from the manifest. Executable entries of an `x-<harness>` block (native hooks and the
    * like) must not be emitted until milestone 2 gives them launch entries.
    */
   compile(input: CompileInput, io: { writeDir: string; finalDir: string }): AdapterOutput;

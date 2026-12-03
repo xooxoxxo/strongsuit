@@ -179,7 +179,7 @@ describe("stageSuit", () => {
 
   it("passes the live component roots as suitRoots", async () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
-    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: "bash '${path.join(root, "run.sh")}'"}\n`);
+    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: ${JSON.stringify(`bash '${path.join(root, "run.sh")}'`)}}\n`);
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.deps.find((d) => d.kind === "script")).toMatchObject({ inTree: "skills:s/run.sh" });
   });
@@ -388,14 +388,39 @@ describe("stageSuit", () => {
       expect(JSON.stringify(loadSnapshot(outcome.snapshot).body)).not.toContain(TOKEN);
     });
 
-    it("a token in a file name counts too (I1)", async () => {
+    it("a token in a file name counts too, and is redacted from every message and the lock (I1)", async () => {
       const root = writeLibraryFile("skills", "named", { "SKILL.md": "x" });
       fs.writeFileSync(path.join(root, `${TOKEN}.md`), "x");
-      writeSuit("t", "version: 2\nname: t\nskills: [named]\n");
+      writeLibraryFile("skills", "dirnamed", { "SKILL.md": "x", [`${TOKEN}/notes.md`]: "x" });
+      writeSuit("t", "version: 2\nname: t\nskills: [named, dirnamed]\n");
       const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
       expect(st.trees["skills:named"]).toBeUndefined();
-      expect(st.inactive.map((i) => i.key)).toEqual(["skills:named"]);
+      expect(st.inactive.map((i) => i.key)).toEqual(["skills:named", "skills:dirnamed"]);
+      expect(st.inactive.map((i) => i.reason)).toEqual([
+        "a token in the file skills:named/<token>.md; remove it",
+        "a token in the file skills:dirnamed/<token>; remove it",
+      ]);
+      expect(st.inactive.map((i) => i.reason).join("\n")).not.toContain(TOKEN);
+      expect(st.warnings.join("\n")).toContain("skills:named/<token>.md");
+      expect(st.warnings.join("\n")).not.toContain(TOKEN);
       discardStage(st);
+
+      // Remote: neither the error's message nor its paths carry the token.
+      const err = await stageSuit("t", { kind: "library" }, "remote", fakeResolver).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(LiteralSecretError);
+      expect((err as Error).message).not.toContain(TOKEN);
+      expect((err as LiteralSecretError).paths.join("\n")).not.toContain(TOKEN);
+      expect((err as LiteralSecretError).paths).toEqual(["skills:named/<token>.md", "skills:dirnamed/<token>"]);
+
+      // Local, reviewed: the written suit.lock bytes don't carry it either.
+      fs.rmSync(lockFilePath(), { force: true });
+      const { outcome } = await reviewedLocal("t3", "skills: [named, dirnamed]\n", {});
+      expect(outcome.inactive.map((i) => i.key)).toEqual(["skills:named", "skills:dirnamed"]);
+      expect(fs.readFileSync(lockFilePath()).toString("latin1")).not.toContain(TOKEN);
+      expect(JSON.stringify(outcome)).not.toContain(TOKEN);
     });
 
     it("an MCP server or optional hook that breaks a launch rule is inactive; a required hook refuses the stage (I2)", async () => {

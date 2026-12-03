@@ -233,9 +233,20 @@ function componentExists(root: string, kind: FileKind, name: string): boolean {
 
 /** A staged component file (or its name or link target) carries a token; `rel` names it, never the value. */
 class TokenInComponent extends Error {
-  constructor(public rel: string) {
-    super(`a token in ${rel}`);
+  public rel: string;
+  constructor(rel: string) {
+    const safe = redactTokens(rel);
+    super(`a token in ${safe}`);
+    this.rel = safe;
   }
+}
+
+/** A global copy of TOKEN_PATTERN, so the shared (non-global) regex is never mutated. */
+const TOKEN_GLOBAL = new RegExp(TOKEN_PATTERN.source, `${TOKEN_PATTERN.flags.replace("g", "")}g`);
+
+/** `text` with every token replaced by `<token>`: a path that names a token never reaches a message or the lock. */
+function redactTokens(text: string): string {
+  return text.replace(TOKEN_GLOBAL, "<token>");
 }
 
 /** Throws TokenInComponent when `text` (a file's bytes as latin1, a name or a link target) matches TOKEN_PATTERN. */
@@ -379,7 +390,7 @@ export async function stageSuit(
           if (!(err instanceof TokenInComponent)) throw err;
           // The file was never written; drop what this tree had so far.
           if (lstatOrNull(dest) !== null) removeStageDir(dest);
-          tokenFiles.set(key, `${key}/${err.rel}`);
+          tokenFiles.set(key, redactTokens(`${key}/${err.rel}`));
           continue;
         }
         trees[key] = { kind, name: comp, root: dest, entries, hash: treeHash(entries) };
