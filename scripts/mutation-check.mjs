@@ -3,11 +3,15 @@
  * Safety mutation check (plan Task 25).
  *
  * For each mutation below: add a detached git worktree of HEAD under
- * `~/Workspace/worktrees/strongsuit/mut-<n>-<random>`, link the main
- * checkout's node_modules into it, apply one exact string replacement, and
- * run the named vitest file with the JSON reporter. A mutation is "killed"
- * only when the named test itself fails. Every worktree this script created
- * is removed at the end, whatever happens.
+ * `<base>/mut-<n>-<random>`, where `<base>` is `$STRONGSUIT_MUT_DIR` or
+ * `<os tmpdir>/strongsuit-mut`, link the main checkout's node_modules into
+ * it, apply one exact string replacement, and run the named vitest file with
+ * the JSON reporter. A mutation is "killed" only when the named test itself
+ * fails. Every worktree this script created is removed at the end with
+ * `git worktree remove --force` (only those; nothing is pruned).
+ *
+ * vitest may write its cache under the linked node_modules; that is the
+ * main checkout's own cache dir, never a source file.
  *
  * Results:
  * - killed: the named test failed.
@@ -115,8 +119,8 @@ const MUTATIONS = [
   {
     file: "src/core/build.ts",
     what: "sort `launchArgs` in the cache key",
-    find: "hash: digestOf({ ...input, suit: { ...suitRest, trees: rootless } })",
-    replace: "hash: digestOf({ ...input, launchArgs: [...input.launchArgs].sort(), suit: { ...suitRest, trees: rootless } })",
+    find: "return digestOf({ ...input, suit: { ...suitRest, trees: rootless } });",
+    replace: "return digestOf({ ...input, launchArgs: [...input.launchArgs].sort(), suit: { ...suitRest, trees: rootless } });",
     testFile: "test/core/compile.test.ts",
     test: "reversed repeated overrides…",
   },
@@ -180,7 +184,7 @@ const MUTATIONS = [
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
-const worktreeBase = path.join(os.homedir(), "Workspace", "worktrees", "strongsuit");
+const worktreeBase = process.env.STRONGSUIT_MUT_DIR || path.join(os.tmpdir(), "strongsuit-mut");
 const nodeModules = path.join(repo, "node_modules");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mutation-check-"));
 const created = [];
@@ -255,11 +259,6 @@ function namedStatus(file, name) {
 
 function cleanup() {
   for (const dir of [...created]) removeWorktree(dir);
-  try {
-    git(["worktree", "prune"]);
-  } catch {
-    // Nothing to prune.
-  }
   fs.rmSync(scratch, { recursive: true, force: true });
 }
 
@@ -268,6 +267,12 @@ function cell(s) {
 }
 
 function main() {
+  // A name whose first piece is empty would match every test title.
+  const unnamed = MUTATIONS.map((m, i) => ({ n: i + 1, m })).filter(({ m }) => m.test.split("…")[0].trim() === "");
+  if (unnamed.length > 0) {
+    process.stderr.write(`named test must start with text before any '…': ${unnamed.map((u) => `#${u.n}`).join(", ")}\n`);
+    return 2;
+  }
   const onlyArg = process.argv.indexOf("--only");
   const only = onlyArg === -1 ? null : new Set(process.argv[onlyArg + 1].split(",").map(Number));
   const rows = MUTATIONS.map((m, i) => ({ n: i + 1, ...m })).filter((m) => only === null || only.has(m.n));
@@ -327,13 +332,6 @@ function main() {
   const killed = results.filter((r) => r.result === "killed").length;
   process.stdout.write(`${lines.join("\n")}\n\n${killed}/${results.length} killed\n`);
   return killed === results.length && results.length === MUTATIONS.length ? 0 : 1;
-}
-
-for (const sig of ["SIGINT", "SIGTERM"]) {
-  process.on(sig, () => {
-    cleanup();
-    process.exit(130);
-  });
 }
 
 let code = 1;
