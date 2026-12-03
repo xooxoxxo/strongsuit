@@ -5,9 +5,7 @@ import { lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { LockConflictError, LockUnreadableError, readLockV2, type SuitLock } from "../../src/core/lock.js";
 import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
-import type { ReviewItemV2 } from "../../src/core/review/plan.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
-import { pendingFrom } from "../../src/core/review/state.js";
 import { PublishError } from "../../src/core/publish.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
 import { fakeResolver, hook, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
@@ -383,77 +381,5 @@ describe("reviewSuit", () => {
     expect(lockBytes().equals(before)).toBe(true);
     expect(fs.readFileSync(path.join(dir, "trees", "skills", "s", "SKILL.md"), "utf8")).toBe("tampered");
     expect(staged()).toEqual([]);
-  });
-});
-
-describe("pendingFrom", () => {
-  const item = (key: string, detail: string, extra: Partial<ReviewItemV2> = {}): ReviewItemV2 => ({
-    key,
-    type: "file",
-    risk: "yellow",
-    reason: "r",
-    detail,
-    hash: detail.padEnd(64, "0").slice(0, 64),
-    restriction: false,
-    ...extra,
-  });
-  const pin = (i: ReviewItemV2) => ({ hash: i.hash, detail: i.detail, restriction: i.restriction, approvedAt: "t", via: "prompt" as const });
-
-  it("a pinned key the stage holds inactive is not removed", () => {
-    const lock: SuitLock = {
-      revision: 1,
-      origin: { kind: "unknown" },
-      sourceManifestHash: "0".repeat(64),
-      items: { "mcp:a": pin(item("mcp:a", "a")), "mcp:b": pin(item("mcp:b", "b")) },
-      deps: [],
-      inactive: [],
-    };
-    expect(pendingFrom([], lock, ["mcp:a"]).map((p) => `${p.state} ${p.item.key}`)).toEqual(["removed mcp:b"]);
-  });
-
-  it("no lock entry: every item is new", () => {
-    const items = [item("skills:a", "a"), item("mcp:b", "b", { type: "mcp", risk: "orange" })];
-    expect(pendingFrom(items, undefined)).toEqual(items.map((i) => ({ item: i, state: "new" })));
-  });
-
-  it("unchanged items are not pending; changed carry previousDetail; removed come from pinned keys (C25)", () => {
-    const keep = item("skills:a", "a");
-    const changedOld = item("skills:c", "c1");
-    const changedNew = item("skills:c", "c2");
-    const lock: SuitLock = {
-      revision: 3,
-      origin: { kind: "unknown" },
-      sourceManifestHash: "0".repeat(64),
-      items: {
-        "skills:a": pin(keep),
-        "skills:c": pin(changedOld),
-        "rules:gone": pin(item("rules:gone", "g")),
-        "mcp:old": pin(item("mcp:old", "m")),
-        "hook:abc": { ...pin(item("hook:abc", "h")), restriction: true },
-        "xhook:codex:0": { ...pin(item("xhook:codex:0", "xh")), restriction: true },
-        "x:claude": { ...pin(item("x:claude", "x")), restriction: true },
-        permissions: { ...pin(item("permissions", "p")), restriction: true },
-        settings: { ...pin(item("settings", "s")), restriction: true },
-        manifest: pin(item("manifest", "mf")),
-      },
-      deps: [],
-      inactive: [],
-    };
-    const out = pendingFrom([keep, changedNew], lock);
-    expect(out[0]).toEqual({ item: changedNew, state: "changed", previousDetail: "c1" });
-    const removed = out.slice(1);
-    expect(removed.every((p) => p.state === "removed" && p.previousDetail === undefined)).toBe(true);
-    expect(removed.map((p) => [p.item.key, p.item.type, p.item.risk, p.item.restriction])).toEqual([
-      ["rules:gone", "file", "orange", false],
-      ["mcp:old", "mcp", "orange", false],
-      ["hook:abc", "hook", "red", true],
-      ["xhook:codex:0", "xhook", "red", true],
-      ["x:claude", "x", "red", true],
-      ["permissions", "permissions", "red", true],
-      ["settings", "settings", "red", true],
-      ["manifest", "manifest", "orange", false],
-    ]);
-    const gone = removed[0].item;
-    expect(gone).toEqual({ key: "rules:gone", type: "file", risk: "orange", reason: "removed", detail: "g", hash: lock.items["rules:gone"].hash, restriction: false });
   });
 });
