@@ -10,7 +10,7 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
 -->`;
 
 const SITE = "https://xooxoxxo.github.io/strongsuit/";
-// Sponsor page (Ko-fi or GitHub Sponsors). Empty hides the footer link. See RELEASE-PLAN.md gate G1.
+// Sponsor page (Ko-fi or GitHub Sponsors). Empty hides the footer link.
 const SUPPORT_URL = "";
 
 export default defineConfig({

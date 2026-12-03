@@ -149,4 +149,4 @@ If strongsuit saves you time, star the repo and tell one colleague. Bug reports 
 
 Version 1.0.0. Built with TypeScript, compiles to a standalone CLI. Licensed under MIT.
 
-For details on the design, test coverage, and roadmap, see [PROJECT.md](PROJECT.md). For how per-session isolation was measured (not assumed), see [docs/session-isolation.md](docs/session-isolation.md).
+For how per-session isolation was measured (not assumed), see [docs/session-isolation.md](docs/session-isolation.md).
