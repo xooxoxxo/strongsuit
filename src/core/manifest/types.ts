@@ -1,19 +1,17 @@
 /** Normalized manifest v2 shape, its errors, and the shared name rules. */
 
+import type { HookV2 } from "./hooks.js";
 import type { McpServerV2 } from "./mcp.js";
+import type { ModelSpec } from "./model.js";
 
-export type { McpServerV2 };
+export type { HookV2, McpServerV2, ModelSpec };
 
 export const HARNESSES = ["claude", "codex", "agy", "gemini", "cursor", "opencode", "pi"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export type FileKind = "skills" | "commands" | "agents" | "rules";
 
-// Stubs. Each is replaced by an `import type` once its task lands:
-// HookV2 from ./hooks.js (Task 7), ModelSpec from ./model.js (Task 7),
-// Permissions from ./permissions.js (Task 6).
-export type HookV2 = Record<string, unknown>;
-export type ModelSpec = Record<string, unknown>;
+// Stub, replaced by an `import type` from ./permissions.js once Task 6 lands.
 export type Permissions = Record<string, unknown>;
 
 export interface ManifestV2 {

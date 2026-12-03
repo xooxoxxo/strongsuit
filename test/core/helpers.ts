@@ -5,7 +5,7 @@ import { afterEach, beforeEach } from "vitest";
 import { libraryDir, suitsDir } from "../../src/core/home.js";
 import { makeWritableRecursive } from "../../src/core/publish.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
-import type { ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
+import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 
 export { makeWritableRecursive };
 
@@ -74,4 +74,9 @@ export function v2(name: string, fields: Partial<ManifestV2> = {}): ManifestV2 {
 /** A normalized stdio MCP server entry. */
 export function stdio(command: string, args: string[] = [], env: Record<string, string> = {}): McpServerV2 {
   return { transport: "stdio", command, args, env };
+}
+
+/** A normalized portable hook: event `stop`, required, with `extra` laid over it. */
+export function hook(command: string, extra: Partial<HookV2> = {}): HookV2 {
+  return { event: "stop", command, optional: false, ...extra };
 }

@@ -3,13 +3,13 @@ import {
   checkNameList,
   HARNESSES,
   type Harness,
-  type HookV2,
   ManifestError,
   type ManifestV2,
-  type ModelSpec,
   type Permissions,
 } from "./types.js";
+import { parseHooks } from "./hooks.js";
 import { parseMcpMap } from "./mcp.js";
+import { parseModel } from "./model.js";
 
 const TOP_KEYS = new Set([
   "version",
@@ -86,7 +86,7 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     agents: [],
     rules: [],
     mcp: parseMcpMap(doc.mcp, file),
-    hooks: stubHooks(doc.hooks, file),
+    hooks: parseHooks(doc.hooks, file),
     permissions: stubPermissions(doc.permissions, file),
     x,
   };
@@ -121,7 +121,7 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     if (has(doc, kind)) out[kind] = checkNameList(doc[kind], kind, file);
   }
   if (has(doc, "model")) {
-    out.model = stubModel(doc.model, file);
+    out.model = parseModel(doc.model, file);
   }
   return out;
 }
@@ -144,17 +144,8 @@ function parseExtends(v: unknown, file: string): string[] {
   return checkNameList(typeof v === "string" ? [v] : v, "extends", file);
 }
 
-// Stubs until Tasks 6 (permissions) and 7 (hooks, model) land.
-// They accept only empty values and refuse anything they can't check yet:
-// silently dropping a restriction would fail open.
-
-function stubHooks(v: unknown, file: string): HookV2[] {
-  if (v !== undefined && v !== null) {
-    if (!Array.isArray(v)) throw new ManifestError(file, "hooks", "hooks must be a list");
-    if (v.length > 0) throw new ManifestError(file, "hooks", "hooks are not supported yet");
-  }
-  return [];
-}
+// Stub until Task 6 (permissions) lands. It accepts only empty values and
+// refuses anything it can't check yet: silently dropping a restriction would fail open.
 
 function stubPermissions(v: unknown, file: string): Permissions {
   if (v !== undefined && v !== null) {
@@ -162,8 +153,4 @@ function stubPermissions(v: unknown, file: string): Permissions {
     if (Object.keys(v).length > 0) throw new ManifestError(file, "permissions", "permissions are not supported yet");
   }
   return {};
-}
-
-function stubModel(_v: unknown, file: string): ModelSpec {
-  throw new ManifestError(file, "model", "model is not supported yet");
 }
