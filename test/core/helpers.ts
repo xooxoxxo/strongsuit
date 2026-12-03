@@ -5,11 +5,13 @@ import { afterEach, beforeEach } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
+import { recordLocalOrigin } from "../../src/core/lock.js";
 import { makeWritableRecursive, publishDir } from "../../src/core/publish.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
+import { reviewSuit, type ReviewOutcome, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
 
 export { makeWritableRecursive };
 
@@ -148,3 +150,29 @@ export const fakeResolver: IntegrityResolver = {
     return out;
   },
 };
+
+/**
+ * A reviewed local suit: writes each skill (`SKILL.md` = its text) and
+ * `suits/<name>/suit.yaml` (`version: 2`, `name`, then `yamlBody`), records
+ * local origin, and runs `reviewSuit`. The default approves everything (C8);
+ * tests that need refusals call `reviewSuit` themselves.
+ */
+export async function reviewedLocal(
+  name: string,
+  yamlBody: string,
+  skills: Record<string, string>,
+  opts: ReviewSuitOptions = {},
+): Promise<{ roots: Record<string, string>; outcome: ReviewOutcome }> {
+  const roots: Record<string, string> = {};
+  for (const [skill, text] of Object.entries(skills)) roots[skill] = writeLibraryFile("skills", skill, { "SKILL.md": text });
+  writeSuit(name, `version: 2\nname: ${name}\n${yamlBody}`);
+  recordLocalOrigin(name, "suit new");
+  const outcome = await reviewSuit(name, {
+    interactive: true,
+    confirm: async () => true,
+    print: () => {},
+    resolver: fakeResolver,
+    ...opts,
+  });
+  return { roots, outcome };
+}

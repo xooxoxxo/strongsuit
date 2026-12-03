@@ -1,0 +1,191 @@
+/**
+ * Review state (plan Task 18): what is pending against the lock, and whether
+ * a suit's live content still matches what was reviewed.
+ *
+ * `pendingFrom` is used by the review flow (Task 19). `reviewState` is the
+ * drift report `prepare()` warns from (spec gap 10): it changes nothing
+ * persistent. Its temporary stage is removed on every path, and dependencies
+ * are checked against the lock's records, never downloaded.
+ */
+
+import type { DepRecord } from "../deps/detect.js";
+import type { IntegrityResolver } from "../deps/resolve.js";
+import { lockFilePath } from "../home.js";
+import { LockUnreadableError, type LockRead, type SuitLock } from "../lock.js";
+import { ManifestError } from "../manifest/types.js";
+import type { SnapshotRef } from "../snapshot-types.js";
+import { discardStage, LiteralSecretError, stageSuit, type Stage } from "../stage.js";
+import type { Pending } from "./decide.js";
+import { buildPlan, escapeText, type ItemType, type ReviewItemV2, type RiskClass } from "./plan.js";
+
+const FILE_KINDS = new Set(["skills", "commands", "agents", "rules"]);
+const WHOLE_KEYS = new Set<ItemType>(["permissions", "settings", "manifest"]);
+const RISK: Record<ItemType, RiskClass> = {
+  file: "orange",
+  mcp: "orange",
+  manifest: "orange",
+  hook: "red",
+  xhook: "red",
+  x: "red",
+  permissions: "red",
+  settings: "red",
+};
+
+/**
+ * The item type a pinned key names, from its prefix. An unrecognised key is
+ * treated as red (`x`), so its removal is never shown as harmless.
+ */
+function typeOfKey(key: string): ItemType {
+  if (WHOLE_KEYS.has(key as ItemType)) return key as ItemType;
+  const prefix = key.slice(0, key.indexOf(":"));
+  if (FILE_KINDS.has(prefix)) return "file";
+  if (prefix === "mcp" || prefix === "hook" || prefix === "xhook" || prefix === "x") return prefix;
+  return "x";
+}
+
+/**
+ * The items to decide: `new` (not pinned), `changed` (pinned with another
+ * hash; carries the approved detail), then `removed` (pinned keys the plan no
+ * longer has, in lock order). A removed item keeps the pinned detail, hash and
+ * `restriction`, which is all `decide` looks at for it (C25).
+ *
+ * `held` names the owners the stage holds inactive: they are still listed,
+ * so a pin for one is not `removed` (its pin is carried forward).
+ */
+export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined, held: Iterable<string> = []): Pending[] {
+  const pinned = lock?.items ?? {};
+  const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
+  const out: Pending[] = [];
+  for (const item of items) {
+    if (!has(item.key)) out.push({ item, state: "new" });
+    else if (pinned[item.key].hash !== item.hash) out.push({ item, state: "changed", previousDetail: pinned[item.key].detail });
+  }
+  const live = new Set([...items.map((i) => i.key), ...held]);
+  for (const key of Object.keys(pinned)) {
+    if (live.has(key)) continue;
+    const p = pinned[key];
+    const type = typeOfKey(key);
+    out.push({
+      item: { key, type, risk: RISK[type], reason: "removed", detail: p.detail, hash: p.hash, restriction: p.restriction },
+      state: "removed",
+    });
+  }
+  return out;
+}
+
+export interface ReviewState {
+  state: "current" | "drifted" | "unreviewed" | "unavailable";
+  /**
+   * Pinned keys whose live hash differs, or that are live again but the lock
+   * lists inactive (so the snapshot lacks them). Sorted. Raw keys: escape
+   * them (`escapeText`) before printing.
+   */
+  changed: string[];
+  /** Live keys without a pin (sorted; raw, escape before printing). */
+  added: string[];
+  /** Pinned keys gone from the live suit, and components missing from the library (sorted; raw, escape before printing). */
+  removed: string[];
+  /** Escaped, ready to print: `"manifest: <error>"`, `"skills:s: not in library"`, `"mcp:a: dependency copy missing"`. */
+  unreadable: string[];
+  snapshot?: SnapshotRef;
+  revision: number | null;
+}
+
+const NOT_IN_LIBRARY = "not in library";
+
+/** The first unusable dependency record of `owner`: why the stage holds it inactive. */
+function depReason(deps: DepRecord[], owner: string): string | undefined {
+  const bad = deps.find((d) => d.owner === owner && d.status !== "pinned");
+  return bad === undefined ? undefined : (bad.reason ?? `dependency ${bad.kind} '${bad.spec}' is ${bad.status}`);
+}
+
+/** A live problem staging hit, as one `unreadable` line. */
+function stageProblem(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const where = err instanceof ManifestError || err instanceof LiteralSecretError ? "manifest" : "stage";
+  return `${where}: ${escapeText(msg)}`;
+}
+
+/**
+ * Whether suit `name`'s live content still matches its reviewed snapshot.
+ * Stages the live suit (dependencies in `check` mode, the lock's records for
+ * each owner as `previous`), plans it, compares with the lock and discards
+ * the stage. Live problems never throw: a manifest that won't stage is
+ * `unavailable`, a missing component is `removed` (reason in `unreadable`),
+ * an unusable dependency copy is in `unreadable`. A key the lock lists
+ * inactive that the stage still holds inactive is not drift (its pin, if
+ * any, was carried forward unchanged); one that is live again is drift.
+ * Throws only `LockUnreadableError`.
+ *
+ * This compares live content with the lock only. It does not load or verify
+ * the snapshot: `current` does not mean the snapshot is safe to launch
+ * (`loadSnapshot` checks that, and fails closed).
+ */
+export async function reviewState(name: string, read: LockRead, resolver: IntegrityResolver): Promise<ReviewState> {
+  if (read.state === "unreadable") throw new LockUnreadableError(lockFilePath(), read.error);
+  const entry: SuitLock | undefined =
+    read.state === "ok" && Object.prototype.hasOwnProperty.call(read.lock.suits, name) ? read.lock.suits[name] : undefined;
+  const revision = entry?.revision ?? null;
+  const empty = { changed: [], added: [], removed: [], unreadable: [] };
+  if (entry?.snapshot === undefined) return { state: "unreviewed", ...empty, revision };
+  const snapshot = entry.snapshot;
+
+  // C5: check mode; each owner's previous records from the lock, matched by key.
+  const lockDeps = entry.deps;
+  const checking: IntegrityResolver = {
+    resolve: (deps, opts) => {
+      const owners = new Set(deps.map((d) => d.owner));
+      return resolver.resolve(deps, { ...opts, mode: "check", previous: lockDeps.filter((d) => owners.has(d.owner)) });
+    },
+  };
+
+  let stage: Stage;
+  try {
+    stage = await stageSuit(name, { kind: "library" }, entry.origin.kind, checking);
+  } catch (err) {
+    // stageSuit leaves nothing behind when it throws.
+    return { state: "unavailable", ...empty, unreadable: [stageProblem(err)], snapshot, revision };
+  }
+
+  try {
+    const items = buildPlan(stage);
+    const pinned = entry.items;
+    const isPinned = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
+    const lockInactive = new Set(entry.inactive.map((i) => i.key));
+    const changed: string[] = [];
+    const added: string[] = [];
+    const removed: string[] = [];
+    const unreadable: string[] = [];
+
+    for (const item of items) {
+      if (!isPinned(item.key)) added.push(item.key);
+      // Live now but left out of the snapshot (held or refused at review):
+      // drift even when the live bytes match the carried-forward pin.
+      else if (pinned[item.key].hash !== item.hash || lockInactive.has(item.key)) changed.push(item.key);
+    }
+    const held = new Set<string>();
+    for (const i of stage.inactive) {
+      held.add(i.key);
+      if (lockInactive.has(i.key)) continue; // held at review too: its pin was carried forward
+      if (i.reason === NOT_IN_LIBRARY) {
+        removed.push(i.key);
+        unreadable.push(`${escapeText(i.key)}: ${escapeText(i.reason)}`);
+        continue;
+      }
+      const dep = depReason(stage.deps, i.key);
+      if (dep !== undefined) unreadable.push(`${escapeText(i.key)}: ${escapeText(dep)}`);
+      else if (isPinned(i.key)) changed.push(i.key); // newly held for its content (a literal secret)
+      else added.push(i.key);
+    }
+    const live = new Set([...items.map((i) => i.key), ...held]);
+    for (const key of Object.keys(pinned)) if (!live.has(key)) removed.push(key);
+
+    changed.sort();
+    added.sort();
+    removed.sort();
+    const drifted = changed.length + added.length + removed.length + unreadable.length > 0;
+    return { state: drifted ? "drifted" : "current", changed, added, removed, unreadable, snapshot, revision };
+  } finally {
+    discardStage(stage);
+  }
+}

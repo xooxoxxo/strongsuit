@@ -27,7 +27,7 @@ import { findLiteralSecrets, redact, secretPolicy } from "./manifest/secrets.js"
 import { checkName, HARNESSES, ManifestError, type FileKind, type ManifestV2 } from "./manifest/types.js";
 import { convertV1ToV2 } from "./manifest/v1.js";
 import { makeWritableRecursive } from "./publish.js";
-import { loadSuitDoc, suitFile } from "./suits.js";
+import { loadSuitDoc, suitFile, yamlErrorText } from "./suits.js";
 import { TreeError, treeHash, type TreeEntry } from "./tree.js";
 
 /** quarantine: `<root>/suit.yaml` plus `<root>/<kind>/<name>`. */
@@ -121,7 +121,7 @@ function loadQuarantine(name: string, root: string): Loaded {
   try {
     doc = parse(bytes.toString("utf8"));
   } catch (err) {
-    throw new ManifestError(file, "", `invalid YAML: ${(err as Error).message}`);
+    throw new ManifestError(file, "", yamlErrorText(err));
   }
   if (!isPlainObject(doc)) throw new ManifestError(file, "", "manifest must be a mapping");
   let manifest: ManifestV2;
