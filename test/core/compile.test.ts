@@ -250,7 +250,8 @@ describe("compile", () => {
       },
     };
     const r = compile(withVar, spy);
-    expect(seen!["mcp:gh"]).toEqual({ command: `${r.artifactDir}/skills/s/run`, args: [`${r.artifactDir}/x`] });
+    const bound = r.artifactDir.split(path.sep).join("/");
+    expect(seen!["mcp:gh"]).toEqual({ command: `${bound}/skills/s/run`, args: [`${bound}/x`] });
     // The caller's input is left as it was.
     expect(withVar.launch["mcp:gh"].command).toBe("${STRONGSUIT_ARTIFACT}/skills/s/run");
   });

@@ -108,6 +108,8 @@ function sessionRoots(): string[] {
     roots.add(path.join(path.resolve(home), "sessions"));
     try {
       roots.add(path.join(fs.realpathSync(home), "sessions"));
+      // On Windows the native form also expands 8.3 short names.
+      roots.add(path.join(fs.realpathSync.native(home), "sessions"));
     } catch {
       // A home that doesn't exist yet has no other spelling.
     }

@@ -322,7 +322,7 @@ describe("launch (decision Q1)", () => {
       "    url: https://example.com/mcp",
       "hooks:",
       "  - event: stop",
-      `    command: ${q(`node ${script} --z`)}`,
+      `    command: ${q(`node ${shq(script)} --z`)}`,
       "  - event: stop",
       "    command: jq .",
       "  - event: stop",
@@ -364,11 +364,11 @@ describe("launch (decision Q1)", () => {
   it("an MCP cwd inside a suit tree is taken from the artifact, and so is a script found through it", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const cwd = path.join(libraryDir(), "skills", "s");
-    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: /tmp\n`;
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: ${q(path.resolve("/tmp"))}\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     const { launch } = inputFor(built);
     expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: [`${ARTIFACT_VAR}/skills/s/run.js`], cwd: `${ARTIFACT_VAR}/skills/s` });
-    expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: "/tmp" });
+    expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: path.resolve("/tmp") });
     expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["/art/skills/s/run.js"], cwd: "/art/skills/s" });
   });
 
@@ -471,7 +471,7 @@ describe("launch (decision Q1)", () => {
   it("rewrites a script given as --opt=<path>", async () => {
     writeLibraryFile("skills", "s", { "pre.js": "// pre\n", "run.js": "// run\n" });
     const dir = path.join(libraryDir(), "skills", "s");
-    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${dir}/pre.js`)}, ${q(`${dir}/run.js`)}]\n`;
+    const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${path.join(dir, "pre.js")}`)}, ${q(path.join(dir, "run.js"))}]\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     expect(inputFor(built).launch["mcp:tool"].args).toEqual([`--require=${ARTIFACT_VAR}/skills/s/pre.js`, `${ARTIFACT_VAR}/skills/s/run.js`]);
   });
@@ -543,7 +543,19 @@ describe("launch (decision Q1)", () => {
     const bound = bindArtifact(launch, "/art");
     expect(bound["mcp:tool"].args[0]).toBe("/art/skills/s/run.js");
     expect(JSON.stringify(bound)).not.toContain("STRONGSUIT_ARTIFACT");
-    for (const bad of ["/a'b", '/a"b', "/a\\b", "/a\nb", "/a\0b"]) expect(() => bindArtifact(launch, bad)).toThrow("artifact dir");
+    for (const bad of ["/a'b", '/a"b', "/a\\b", "/a\nb", "/a\rb", "/a\0b"]) expect(() => bindArtifact(launch, bad, "linux")).toThrow("artifact dir");
+  });
+
+  it("bindArtifact on win32 binds a backslash dir with '/' separators and still refuses quotes and line ends (C1)", async () => {
+    const built = await launchSuit();
+    const { launch } = inputFor(built);
+    const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const dir = "C:\\Users\\someone\\.strongsuit\\cache\\k\\artifact";
+    const bound = bindArtifact(launch, dir, "win32");
+    expect(bound["mcp:tool"].args[0]).toBe("C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js");
+    expect(bound[scriptHook].command).toBe("/usr/bin/node 'C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js' --z");
+    expect(JSON.stringify(bound)).not.toContain("\\\\");
+    for (const bad of ["C:\\a'b", 'C:\\a"b', "C:\\a\nb", "C:\\a\rb", "C:\\a\0b"]) expect(() => bindArtifact(launch, bad, "win32")).toThrow("artifact dir");
   });
 
   it("refuses a manifest that writes a reserved ${STRONGSUIT_…} name", async () => {

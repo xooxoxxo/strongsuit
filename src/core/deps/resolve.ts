@@ -161,7 +161,9 @@ function resolveHost(dep: DepRecord, pathEnv: string, suitRoots: Record<string, 
 function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
   let real: string;
   try {
-    real = fs.realpathSync(dep.spec);
+    // native, like the suit roots in inTreeOf: on Windows the JS realpath keeps
+    // 8.3 short names (RUNNER~1), so the two forms would never compare equal.
+    real = fs.realpathSync.native(dep.spec);
   } catch {
     return unpin(dep, "not found");
   }

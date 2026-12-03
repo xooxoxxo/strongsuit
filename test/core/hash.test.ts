@@ -27,7 +27,13 @@ describe("home", () => {
   it("follows STRONGSUIT_HOME changes within one process", () => {
     expect(lockFilePath()).toBe(path.join(home(), "suit.lock"));
     process.env.STRONGSUIT_HOME = "/x/y";
-    expect(suitsDir()).toBe(path.join("/x/y", "suits"));
+    expect(suitsDir()).toBe(path.join(path.resolve("/x/y"), "suits"));
+  });
+  it("makes a relative STRONGSUIT_HOME absolute (I7)", () => {
+    process.env.STRONGSUIT_HOME = path.join("rel", "home");
+    expect(strongsuitHome()).toBe(path.resolve("rel", "home"));
+    expect(path.isAbsolute(cacheDir())).toBe(true);
+    expect(cacheDir()).toBe(path.join(path.resolve("rel", "home"), "cache"));
   });
   it("defaults to ~/.strongsuit", () => {
     delete process.env.STRONGSUIT_HOME;

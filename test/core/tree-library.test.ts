@@ -158,8 +158,8 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
     fs.symlinkSync(esc, path.join(root, "esc"));
     fs.symlinkSync(outside, path.join(root, "abs"));
     const entries = walkTree(root, { recordExternalLinks: true });
-    expect(entries.find((e) => e.path === "esc")).toEqual({ path: "esc", type: "symlink", target: esc });
-    expect(entries.find((e) => e.path === "abs")).toEqual({ path: "abs", type: "symlink", target: outside });
+    expect(entries.find((e) => e.path === "esc")).toEqual({ path: "esc", type: "symlink", target: esc.split(path.sep).join("/") });
+    expect(entries.find((e) => e.path === "abs")).toEqual({ path: "abs", type: "symlink", target: outside.split(path.sep).join("/") });
     expect(entries.some((e) => e.sha256 === sha256Hex("secret"))).toBe(false);
     expect(() => walkTree(root)).toThrow(TreeError);
     for (const [name, target] of [["loop", "."], ["gone", "missing.md"]] as const) {

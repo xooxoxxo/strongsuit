@@ -178,7 +178,7 @@ describe("stageSuit", () => {
 
   it("passes the live component roots as suitRoots", async () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
-    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: 'bash ${path.join(root, "run.sh")}'}\n`);
+    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: "bash '${path.join(root, "run.sh")}'"}\n`);
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.deps.find((d) => d.kind === "script")).toMatchObject({ inTree: "skills:s/run.sh" });
   });

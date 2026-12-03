@@ -48,7 +48,8 @@ describe("buildPlan", () => {
     fs.symlinkSync("SKILL.md", path.join(root, "alias.md"));
     writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
     const [item] = buildPlan(await stage());
-    expect(item.risk).toBe("orange");
+    // The exec bit makes it orange; Windows has no exec bit, so there it stays yellow.
+    expect(item.risk).toBe(process.platform === "win32" ? "yellow" : "orange");
     expect(item.detail).toContain(`--- data.md (644, binary, 3 bytes, sha256 ${sha256Hex("a\0b")})`);
     expect(item.detail).toContain("--- alias.md (link)\n| -> SKILL.md");
     if (process.platform !== "win32") expect(item.detail).toContain(textBlock("SKILL.md", "755", "x"));

@@ -515,16 +515,22 @@ export function makeCompileInput(fields: Omit<CompileInput, "hash" | "launch">):
   return { ...input, hash: digestOf({ ...input, suit: { ...suitRest, trees: rootless } }) };
 }
 
-/** Characters that could leave a single-quoted shell word, or end a line or string. */
-const UNSAFE_DIR = /['"\\\n\r\0]/;
+/** Characters that could leave a single-quoted shell word, or end a line or string, on every platform. */
+const UNSAFE_DIR = /['"\n\r\0]/;
 
 /**
  * Binds `${STRONGSUIT_ARTIFACT}` in every launch entry to `dir`. Refuses a
- * dir containing `'`, `"`, `\`, a newline or NUL: in a hook line the variable
- * sits inside single quotes, which such a dir could close.
+ * dir containing `'`, `"`, a newline, a carriage return or NUL on every
+ * platform: in a hook line the variable sits inside single quotes, which
+ * such a dir could close. On POSIX a backslash is refused too; on win32 the
+ * dir's separators are written as `/` (which Windows accepts), so no
+ * backslash ever reaches a launch entry. `platform` is injectable for tests.
  */
-export function bindArtifact(launch: CompileInput["launch"], dir: string): CompileInput["launch"] {
-  if (UNSAFE_DIR.test(dir)) throw new Error("artifact dir contains a quote, a backslash, a newline or NUL; refusing to bind it into launch commands");
+export function bindArtifact(launch: CompileInput["launch"], artifactDir: string, platform: NodeJS.Platform = process.platform): CompileInput["launch"] {
+  if (UNSAFE_DIR.test(artifactDir) || (platform !== "win32" && artifactDir.includes("\\"))) {
+    throw new Error("artifact dir contains a quote, a backslash, a newline or NUL; refusing to bind it into launch commands");
+  }
+  const dir = platform === "win32" ? artifactDir.replace(/\\/g, "/") : artifactDir;
   const bind = (s: string): string => s.split(ARTIFACT_VAR).join(dir);
   const out: CompileInput["launch"] = Object.create(null);
   for (const key of Object.keys(launch)) {
