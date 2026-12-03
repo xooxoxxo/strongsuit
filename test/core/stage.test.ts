@@ -334,4 +334,21 @@ describe("stageSuit", () => {
       });
     });
   });
+
+  it("a YAML error names the line and column, never the source text (library and quarantine)", async () => {
+    const yaml = "version: 2\nname: t\nenv: sk-live-SECRETVALUE123: x\n";
+    writeSuit("t", yaml);
+    const q = writeQuarantine(yaml);
+    try {
+      for (const src of [{ kind: "library" as const }, { kind: "quarantine" as const, root: q }]) {
+        const err = await stageSuit("t", src, "local", fakeResolver).catch((e: unknown) => e);
+        expect(err).toBeInstanceOf(ManifestError);
+        expect((err as Error).message).toMatch(/invalid YAML at line 3, column \d+/);
+        expect((err as Error).message).not.toContain("SECRETVALUE");
+      }
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true });
+    }
+    expect(staged()).toEqual([]);
+  });
 });

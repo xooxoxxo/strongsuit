@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { depsDir, lockFilePath, stagingDir } from "../../src/core/home.js";
-import { LockUnreadableError, readLockV2, type LockRead, type SuitLock } from "../../src/core/lock.js";
+import { LockUnreadableError, readLockV2, recordLocalOrigin, type LockRead, type SuitLock } from "../../src/core/lock.js";
 import { publishDir } from "../../src/core/publish.js";
 import type { ReviewItemV2 } from "../../src/core/review/plan.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
@@ -147,6 +147,57 @@ describe("reviewState", () => {
     expect((await reviewState("sc", readLockV2(), fakeResolver)).state).toBe("current");
     fs.writeFileSync(script, "two");
     expect(await reviewState("sc", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["mcp:b"], added: [], removed: [], unreadable: [] });
+  });
+
+  it("a component the lock lists inactive that comes back with its pinned bytes is drift", async () => {
+    const { roots } = await reviewedLocal("r", "skills: [s, t]\n", { s: "s", t: "t" });
+    fs.rmSync(roots.t, { recursive: true });
+    await reviewSuit("r", { interactive: false, print: () => {}, resolver: fakeResolver });
+    expect(entry("r").inactive).toEqual([{ key: "skills:t", reason: "not in library" }]);
+    writeLibraryFile("skills", "t", { "SKILL.md": "t" });
+    expect(await reviewState("r", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["skills:t"], added: [], removed: [], unreadable: [] });
+  });
+
+  it("a refused change reverted to its pinned bytes is still drift (the snapshot lacks it)", async () => {
+    const { roots } = await reviewedLocal("rf", "skills: [s, t]\n", { s: "s", t: "one" });
+    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "two");
+    await reviewSuit("rf", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
+    expect(entry("rf").inactive).toEqual([{ key: "skills:t", reason: "not approved" }]);
+    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "one");
+    expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["skills:t"], added: [], removed: [] });
+  });
+
+  it("a refused new item is added", async () => {
+    await reviewedLocal("ra", "skills: [s]\n", { s: "s" });
+    writeSuit("ra", "version: 2\nname: ra\nskills: [s]\nmcp:\n  n: {command: jq}\n");
+    await reviewSuit("ra", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
+    expect(entry("ra").inactive).toEqual([{ key: "mcp:n", reason: "not approved" }]);
+    expect(await reviewState("ra", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: [], added: ["mcp:n"] });
+  });
+
+  it("a missing suit directory is unavailable", async () => {
+    await reviewedLocal("gone", "", {});
+    fs.rmSync(path.join(home(), "suits", "gone"), { recursive: true });
+    const s = await reviewState("gone", readLockV2(), fakeResolver);
+    expect(s.state).toBe("unavailable");
+    expect(s.unreadable).toEqual([expect.stringMatching(/^manifest: .*not found/)]);
+    expect(staged()).toEqual([]);
+  });
+
+  it("a lock entry with a revision but no snapshot is unreviewed, with that revision", async () => {
+    writeSuit("o", "version: 2\nname: o\n");
+    recordLocalOrigin("o", "suit new");
+    expect(entry("o").snapshot).toBeUndefined();
+    expect(await reviewState("o", readLockV2(), fakeResolver)).toEqual({ state: "unreviewed", changed: [], added: [], removed: [], unreadable: [], revision: 0 });
+  });
+
+  it("a YAML error names the line and column, never the source text", async () => {
+    await reviewedLocal("y", "", {});
+    writeSuit("y", "version: 2\nname: y\nenv: sk-live-SECRETVALUE123: x\n");
+    const s = await reviewState("y", readLockV2(), fakeResolver);
+    expect(s.state).toBe("unavailable");
+    expect(s.unreadable).toEqual([expect.stringMatching(/^manifest: .*invalid YAML at line 3, column \d+/)]);
+    expect(s.unreadable[0]).not.toContain("SECRETVALUE");
   });
 
   it("dependencies are checked against the lock's record, never downloaded", async () => {

@@ -75,11 +75,15 @@ export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined, h
 
 export interface ReviewState {
   state: "current" | "drifted" | "unreviewed" | "unavailable";
-  /** Pinned keys whose live hash differs (sorted). */
+  /**
+   * Pinned keys whose live hash differs, or that are live again but the lock
+   * lists inactive (so the snapshot lacks them). Sorted. Raw keys: escape
+   * them (`escapeText`) before printing.
+   */
   changed: string[];
-  /** Live keys without a pin (sorted). */
+  /** Live keys without a pin (sorted; raw, escape before printing). */
   added: string[];
-  /** Pinned keys gone from the live suit, and components missing from the library (sorted). */
+  /** Pinned keys gone from the live suit, and components missing from the library (sorted; raw, escape before printing). */
   removed: string[];
   /** Escaped, ready to print: `"manifest: <error>"`, `"skills:s: not in library"`, `"mcp:a: dependency copy missing"`. */
   unreadable: string[];
@@ -110,7 +114,12 @@ function stageProblem(err: unknown): string {
  * `unavailable`, a missing component is `removed` (reason in `unreadable`),
  * an unusable dependency copy is in `unreadable`. A key the lock lists
  * inactive that the stage still holds inactive is not drift (its pin, if
- * any, was carried forward unchanged). Throws only `LockUnreadableError`.
+ * any, was carried forward unchanged); one that is live again is drift.
+ * Throws only `LockUnreadableError`.
+ *
+ * This compares live content with the lock only. It does not load or verify
+ * the snapshot: `current` does not mean the snapshot is safe to launch
+ * (`loadSnapshot` checks that, and fails closed).
  */
 export async function reviewState(name: string, read: LockRead, resolver: IntegrityResolver): Promise<ReviewState> {
   if (read.state === "unreadable") throw new LockUnreadableError(lockFilePath(), read.error);
@@ -150,7 +159,9 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
 
     for (const item of items) {
       if (!isPinned(item.key)) added.push(item.key);
-      else if (pinned[item.key].hash !== item.hash) changed.push(item.key);
+      // Live now but left out of the snapshot (held or refused at review):
+      // drift even when the live bytes match the carried-forward pin.
+      else if (pinned[item.key].hash !== item.hash || lockInactive.has(item.key)) changed.push(item.key);
     }
     const held = new Set<string>();
     for (const i of stage.inactive) {

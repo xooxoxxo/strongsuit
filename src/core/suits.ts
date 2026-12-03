@@ -69,10 +69,17 @@ export function listSuitNames(): string[] {
     .sort();
 }
 
-// Copied from legacy src/suits.ts:191 (private there).
-function extractYamlLineInfo(err: Error): string {
-  const match = err.message.match(/line (\d+)/i);
-  return match ? ` (line ${match[1]})` : "";
+/**
+ * A YAML parse error as `invalid YAML at line L, column C`. The parser's own
+ * message quotes the offending source line, which can hold a literal secret,
+ * so it is never used: only the position (and the error code, a fixed word).
+ */
+export function yamlErrorText(err: unknown): string {
+  const e = err as { linePos?: { line: number; col: number }[]; code?: unknown };
+  const pos = Array.isArray(e?.linePos) ? e.linePos[0] : undefined;
+  const at = pos !== undefined && Number.isInteger(pos.line) && Number.isInteger(pos.col) ? ` at line ${pos.line}, column ${pos.col}` : "";
+  const code = typeof e?.code === "string" && /^[A-Z_]{1,40}$/.test(e.code) ? ` (${e.code})` : "";
+  return `invalid YAML${at}${code}`;
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -115,8 +122,7 @@ function loadFile(name: string, file: string): SuitDoc {
   try {
     doc = parse(bytes.toString("utf8"));
   } catch (err) {
-    const e = err as Error;
-    throw new ManifestError(file, "", `invalid YAML${extractYamlLineInfo(e)}: ${e.message}`);
+    throw new ManifestError(file, "", yamlErrorText(err));
   }
   if (!isPlainObject(doc)) throw new ManifestError(file, "", "manifest must be a mapping");
 
