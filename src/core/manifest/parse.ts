@@ -6,10 +6,10 @@ import {
   type HookV2,
   ManifestError,
   type ManifestV2,
-  type McpServerV2,
   type ModelSpec,
   type Permissions,
 } from "./types.js";
+import { parseMcpMap } from "./mcp.js";
 
 const TOP_KEYS = new Set([
   "version",
@@ -85,7 +85,7 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     commands: [],
     agents: [],
     rules: [],
-    mcp: stubMcp(doc.mcp, file),
+    mcp: parseMcpMap(doc.mcp, file),
     hooks: stubHooks(doc.hooks, file),
     permissions: stubPermissions(doc.permissions, file),
     x,
@@ -144,17 +144,9 @@ function parseExtends(v: unknown, file: string): string[] {
   return checkNameList(typeof v === "string" ? [v] : v, "extends", file);
 }
 
-// Stubs until Tasks 4 (mcp), 6 (permissions) and 7 (hooks, model) land.
+// Stubs until Tasks 6 (permissions) and 7 (hooks, model) land.
 // They accept only empty values and refuse anything they can't check yet:
 // silently dropping a restriction would fail open.
-
-function stubMcp(v: unknown, file: string): Record<string, McpServerV2> {
-  if (v !== undefined && v !== null) {
-    if (!isPlainObject(v)) throw new ManifestError(file, "mcp", "mcp must be a map of server name to server");
-    if (Object.keys(v).length > 0) throw new ManifestError(file, "mcp", "mcp servers are not supported yet");
-  }
-  return Object.create(null) as Record<string, McpServerV2>;
-}
 
 function stubHooks(v: unknown, file: string): HookV2[] {
   if (v !== undefined && v !== null) {
