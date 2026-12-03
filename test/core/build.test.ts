@@ -161,6 +161,20 @@ describe("buildSuit", () => {
     expect(built.inactive).toEqual([{ key: "skills:u", reason: "not in library" }]);
   });
 
+  it("an MCP server inactive in a later layer that lets an earlier layer's server through is a named clash; strict refuses (L280)", async () => {
+    const layers = {
+      base: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} },
+      over: { yaml: "mcp:\n  a: {command: jq, cwd: rel/dir}\n", skills: {} },
+    };
+    const clash = "mcp:a is inactive in over (cwd 'rel/dir' must be absolute); using base's";
+    const built = await builtFrom(layers, "base+over");
+    expect(Object.keys(built.resolved.manifest.mcp)).toEqual(["a"]);
+    expect(built.clashes).toEqual([clash]);
+    const snaps = await reviewedLayers({ base2: layers.base, over2: layers.over });
+    const resolved = resolveLayers(parseLayerSpec("base2+over2"), snapshotLoader(snaps));
+    expect(() => buildSuit(resolved, snaps, { strict: true })).toThrow("mcp:a is inactive in over2");
+  });
+
   it("refuses a script whose tree comes from a different layer than the server that runs it", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const script = path.join(libraryDir(), "skills", "s", "run.js");
@@ -216,6 +230,16 @@ describe("assessFromCaps", () => {
     ]);
     expect(a.losses[1].message).toContain("user-tool");
     expect(a.losses.map((l) => l.message).join("\n")).not.toContain("harness-own");
+  });
+
+  it("native hooks in the launching harness's x-block are a non-waivable loss until milestone 2 emits them (I3)", async () => {
+    const yaml = "x-claude:\n  hooks:\n    Stop:\n      - matcher: ''\n        hooks: [{type: command, command: 'jq .'}]\nx-codex:\n  hooks: {}\n";
+    const built = await builtFrom({ e: { yaml, skills: {} } }, "e");
+    const a = assessFromCaps(built, fakeCaps(), inventory([]), "claude");
+    expect(a.losses).toEqual([{ code: "hook-unsupported", message: "x-claude hooks can't run yet: claude's adapter doesn't emit native hooks (milestone 2)", waivable: false }]);
+    // Another harness's block is not this launch's loss, and an empty block has nothing to run.
+    expect(assessFromCaps(built, fakeCaps(), inventory([]), "agy").losses).toEqual([]);
+    expect(assessFromCaps(built, fakeCaps(), inventory([]), "codex").losses).toEqual([]);
   });
 
   it("required hooks on an unsupported event are losses; optional ones are skipped", async () => {

@@ -141,6 +141,13 @@ const SURFACE_LABEL: Record<SurfaceKind, string> = {
   hooks: "hooks",
 };
 
+/** An empty list or mapping (or null): a native `hooks` value with nothing to run. */
+function isEmpty(v: unknown): boolean {
+  if (v === null || v === undefined) return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return typeof v === "object" && Object.keys(v).length === 0;
+}
+
 /**
  * The default assessment of `suit` on `harness`, from its capability table and
  * ambient inventory:
@@ -149,6 +156,10 @@ const SURFACE_LABEL: Record<SurfaceKind, string> = {
  *   `skipped` entry per such optional hook;
  * - a loss that can't be waived when rules replace the harness's own: suit
  *   rules and the notice must append (spec §3.1);
+ * - a loss that can't be waived while the suit's `x-<harness>` block for the
+ *   launching harness holds native hooks (v1 suits' `hooks` migrate there):
+ *   they were approved, and adapters don't emit them until milestone 2, so
+ *   launching would silently drop them (an empty `hooks` holds none);
  * - unless `inherit: ambient`, a waivable loss per ambient item that runs
  *   code and can't be hidden, and `additive` for every ambient item on a
  *   surface that isn't exclusive, whether or not the suit uses that surface;
@@ -191,6 +202,15 @@ export function assessFromCaps(suit: BuiltSuit, caps: CapabilityTable, ambient: 
       losses.push({ code: "hook-unsupported", message: `required hook ${key} (${h.event}) can't run on ${harness}: ${why}`, waivable: true });
     }
   });
+
+  const native = m.x[harness];
+  if (native !== undefined && Object.hasOwn(native, "hooks") && !isEmpty(native.hooks)) {
+    losses.push({
+      code: "hook-unsupported",
+      message: `x-${harness} hooks can't run yet: ${harness}'s adapter doesn't emit native hooks (milestone 2)`,
+      waivable: false,
+    });
+  }
 
   if (caps.rulesMode === "replace") {
     losses.push({

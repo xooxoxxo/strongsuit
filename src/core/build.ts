@@ -225,9 +225,20 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     ),
   );
   const inactiveByKey = new Map<string, { key: string; reason: string }>();
+  const originOf: Record<string, string> = Object.create(null);
+  for (const k of Object.keys(resolved.origins)) originOf[k.toLowerCase()] = resolved.origins[k];
   for (const layer of resolved.layers) {
     for (const i of snap(layer).body.inactive) {
-      if (active.has(i.key.toLowerCase())) continue;
+      if (active.has(i.key.toLowerCase())) {
+        // L280: this layer's own entry is off, so an earlier layer's one runs instead: say so.
+        const from = originOf[i.key.toLowerCase()];
+        if (from !== undefined && from !== layer && resolved.layers.indexOf(from) < resolved.layers.indexOf(layer)) {
+          const clash = `${i.key} is inactive in ${layer} (${i.reason}); using ${from}'s`;
+          if (opts.strict === true) throw new Error(clash);
+          if (!clashes.includes(clash)) clashes.push(clash);
+        }
+        continue;
+      }
       inactiveByKey.set(i.key, { key: i.key, reason: i.reason });
     }
   }
