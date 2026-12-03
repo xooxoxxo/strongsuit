@@ -442,8 +442,22 @@ function interpreter(owner: string, head: DepRecord, name: string, args: string[
       continue;
     }
     // Perl/ruby clusters (`-wMEvil`, `-wr file`): each letter is a switch until one takes a value.
-    if (syntax.cluster && /^-[A-Za-z]/.test(t)) {
-      for (let k = 1; k < t.length && /[A-Za-z]/.test(t[k]); k++) {
+    // Digits are switch arguments (`-l0`, `-W2`) and the cluster keeps going after them.
+    if (syntax.cluster && /^-[A-Za-z0-9]/.test(t)) {
+      for (let k = 1; k < t.length; k++) {
+        if (/[0-9]/.test(t[k])) continue;
+        if (!/[A-Za-z]/.test(t[k])) {
+          // Backstop: text the scan can't follow must not carry a loader letter.
+          const loaders = [...(syntax.codeLoading ?? []), ...syntax.script].map((x) => x.slice(1));
+          const hit = loaders.find((l) => t.slice(k).includes(l));
+          if (hit !== undefined) {
+            out.push(record(owner, "script", t, "unknown-form", {
+              reason: `'${t}' may make ${name} load code (-${hit}) the review can't see; split the switches or remove it`,
+            }));
+            return out;
+          }
+          break;
+        }
         const f = `-${t[k]}`;
         const takes = inList(syntax.inline, f) || inList(syntax.codeLoading, f) || inList(syntax.script, f) || inList(syntax.value, f);
         if (!takes) continue;
@@ -565,10 +579,19 @@ function detectRaw(owner: string, command: string, args: string[], cwd: string |
       return args[0] === "exec" || args[0] === "x" ? npmRunner(owner, `npm ${args[0]}`, args.slice(1), true) : subUnknown("npm");
     case "pnpm":
       return args[0] === "dlx" ? npmRunner(owner, "pnpm dlx", args.slice(1)) : subUnknown("npm");
-    case "go":
+    case "go": {
       // generate runs commands from source comments; tool and test build and run code.
-      if (args[0] !== undefined && ["run", "generate", "tool", "test"].includes(args[0])) return subUnknown("host");
+      // Skip go's global flag (-C dir) first.
+      let j = 0;
+      while (args[j] === "-C" || args[j]?.startsWith("-C=")) j += args[j] === "-C" ? 2 : 1;
+      const goSub = args[j];
+      if (goSub !== undefined && ["run", "generate", "tool", "test"].includes(goSub)) {
+        return [record(owner, "host", `${command} ${goSub}`, "unknown-form", {
+          reason: `'go ${goSub}' builds and runs code the review can't see; ${USE_PINNED}`,
+        })];
+      }
       break;
+    }
     case "gem":
     case "pixi":
       if (args[0] === "exec" || (name === "pixi" && args[0] === "run")) return subUnknown("host");

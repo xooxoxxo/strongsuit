@@ -446,4 +446,32 @@ describe("dependency detection (plan Task 11)", () => {
       expect(d("foo", "--mode=fast", "/opt/data.json")).toMatchObject([{ kind: "host", status: "pinned" }]);
     });
   });
+
+  describe("review fix round 3", () => {
+    it.each([
+      ["perl", "-l0MEvil", "/opt/s.pl"],
+      ["perl", "-0MEvil", "/opt/s.pl"],
+      ["perl", "-w", "-l0MEvil", "/opt/s.pl"],
+      ["ruby", "-W2rjson", "/opt/s.rb"],
+      ["perl", "-l/xMEvil", "/opt/s.pl"],
+    ])("%s %s … can't hide a loader behind digits", (cmd, ...args) => {
+      const got = detectDeps("mcp:s", cmd, args);
+      expect(got[0]).toMatchObject({ kind: "host", status: "pinned" });
+      expect(got[1]).toMatchObject({ status: "unknown-form", reason: expect.stringMatching(/\S/) });
+    });
+
+    it("value-taking letters still consume the rest of the cluster", () => {
+      expect(d("perl", "-wI/opt/Mlib", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
+      expect(d("perl", "-0777", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
+      expect(d("ruby", "-wr", "/opt/pre.rb", "/opt/s.rb").map((r) => [r.kind, r.spec, r.status])).toEqual([
+        ["host", "ruby", "pinned"], ["script", "/opt/pre.rb", "pinned"], ["script", "/opt/s.rb", "pinned"],
+      ]);
+    });
+
+    it("go subcommand is found after go's global flags", () => {
+      expect(d("go", "-C", "/opt/app", "run", "x")).toMatchObject([{ status: "unknown-form" }]);
+      expect(d("go", "-C=/opt/app", "generate")).toMatchObject([{ status: "unknown-form" }]);
+      expect(d("go", "-C", "/opt/app", "version")).toEqual([{ key: "dep:mcp:s:host:go", owner: "mcp:s", kind: "host", spec: "go", status: "pinned" }]);
+    });
+  });
 });
