@@ -36,29 +36,42 @@ export function loadSets(): SetsFile {
 
 /**
  * Save sets by creating/updating/deleting suit manifests to match the record.
- * Each setName becomes a suit with components.skills populated.
+ * The adapter owns ONLY components.skills — every other manifest field
+ * (description, mcp, hooks, ...) is preserved on update. Dropping them
+ * here turned every `suit tailor --add` into silent data loss.
  */
 export function saveSets(sets: SetsFile): void {
   fs.mkdirSync(STRONGSUIT_DIR, { recursive: true });
 
-  // Determine which suits should exist
   const targetSuits = new Set(Object.keys(sets));
-  const currentSuits = new Set(listSuits());
 
-  // Delete suits not in the new sets
-  for (const suitName of currentSuits) {
-    if (!targetSuits.has(suitName)) {
-      deleteSuit(suitName);
+  // Delete suits not in the new sets — but never one that fails to load:
+  // loadSets skips unreadable manifests, so a YAML typo would otherwise put
+  // the suit on this delete list and turn the typo into data loss.
+  for (const suitName of listSuits()) {
+    if (targetSuits.has(suitName)) continue;
+    try {
+      loadSuit(suitName);
+    } catch {
+      continue;
     }
+    deleteSuit(suitName);
   }
 
-  // Create or update suits
+  // Create or update suits, replacing only the skill list.
   for (const [setName, skills] of Object.entries(sets)) {
+    let existing;
+    if (suitExists(setName)) {
+      try {
+        existing = loadSuit(setName);
+      } catch {
+        // Explicitly saving over a corrupt manifest is the repair path.
+      }
+    }
     saveSuit({
+      ...existing,
       name: setName,
-      components: {
-        skills,
-      },
+      components: { ...existing?.components, skills },
     });
   }
 }
