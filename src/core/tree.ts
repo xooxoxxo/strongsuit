@@ -84,15 +84,16 @@ function fileEntry(abs: string, rel: string): TreeEntry {
  * Checks one inner link. A kept link is relative and resolves, without a
  * loop, to an existing entry inside the root that is not an ancestor of the
  * link. With `record`, an absolute or escaping link is accepted unfollowed;
- * a broken or looping inner link is refused either way.
+ * a broken or looping inner link is refused either way. Returns the real
+ * target of a kept inner link, or null for a recorded external one.
  */
-function checkLink(realRoot: string, abs: string, rel: string, target: string, record: boolean): void {
+function checkLink(realRoot: string, abs: string, rel: string, target: string, record: boolean): string | null {
   if (path.isAbsolute(target) || path.win32.isAbsolute(target)) {
-    if (record) return;
+    if (record) return null;
     throw new TreeError(rel, `link target '${target}' is absolute`);
   }
   if (!within(realRoot, path.resolve(path.dirname(abs), target))) {
-    if (record) return;
+    if (record) return null;
     throw new TreeError(rel, `link target '${target}' escapes the component`);
   }
   let real: string;
@@ -106,26 +107,65 @@ function checkLink(realRoot: string, abs: string, rel: string, target: string, r
   }
   if (!within(realRoot, real)) {
     // The lexical target is inside, but another link on the way leads out.
-    if (record) return;
+    if (record) return null;
     throw new TreeError(rel, `link target '${target}' escapes the component through another link`);
   }
   if (within(real, path.dirname(abs))) {
     throw new TreeError(rel, `link target '${target}' is a loop (it points at a directory containing the link)`);
   }
+  return real;
 }
 
-function walkDir(realRoot: string, dir: string, prefix: string, record: boolean, out: TreeEntry[]): void {
+/** A kept inner link whose real target is a directory. */
+interface DirLink {
+  rel: string;
+  /** Real path of the link itself (its parent is real, the name is not followed). */
+  at: string;
+  real: string;
+}
+
+/**
+ * Refuses a cycle of directory links (`a/x -> ../b`, `b/y -> ../a`). Each
+ * link only targets a directory that doesn't contain it, but following one
+ * reaches the next, and so on forever. Edge L -> M when M sits inside L's
+ * target, so following L exposes M.
+ */
+function refuseDirLinkCycles(links: DirLink[]): void {
+  const next = new Map<DirLink, DirLink[]>();
+  for (const l of links) next.set(l, links.filter((m) => within(l.real, m.at)));
+  const state = new Map<DirLink, 1 | 2>(); // 1 = on the current path, 2 = done
+  const visit = (l: DirLink): void => {
+    state.set(l, 1);
+    for (const m of next.get(l) ?? []) {
+      const s = state.get(m);
+      if (s === 1) throw new TreeError(m.rel, `directory links form a cycle (${l.rel} -> ${m.rel} -> ...)`);
+      if (s === undefined) visit(m);
+    }
+    state.set(l, 2);
+  };
+  for (const l of links) if (!state.has(l)) visit(l);
+}
+
+function walkDir(
+  realRoot: string,
+  dir: string,
+  prefix: string,
+  record: boolean,
+  out: TreeEntry[],
+  dirLinks: DirLink[],
+): void {
   for (const name of fs.readdirSync(dir).sort(byteOrder)) {
     const abs = path.join(dir, name);
     const rel = prefix ? `${prefix}/${name}` : name;
     const st = fs.lstatSync(abs);
     if (st.isSymbolicLink()) {
       const target = fs.readlinkSync(abs);
-      checkLink(realRoot, abs, rel, target, record);
+      const real = checkLink(realRoot, abs, rel, target, record);
+      if (real !== null && fs.statSync(real).isDirectory()) dirLinks.push({ rel, at: abs, real });
       out.push({ path: rel, type: "symlink", target: toPosix(target) });
     } else if (st.isDirectory()) {
       out.push({ path: rel, type: "dir" });
-      walkDir(realRoot, abs, rel, record, out);
+      walkDir(realRoot, abs, rel, record, out, dirLinks);
     } else if (st.isFile()) {
       out.push(fileEntry(abs, rel));
     } else {
@@ -150,7 +190,9 @@ export function walkTree(root: string, opts: WalkOptions = {}): TreeEntry[] {
   if (st.isFile()) return [fileEntry(realRoot, opts.logicalName ?? path.basename(root))];
   if (!st.isDirectory()) throw new TreeError(root, "is a special file (not a regular file or directory)");
   const out: TreeEntry[] = [];
-  walkDir(realRoot, realRoot, "", opts.recordExternalLinks === true, out);
+  const dirLinks: DirLink[] = [];
+  walkDir(realRoot, realRoot, "", opts.recordExternalLinks === true, out, dirLinks);
+  refuseDirLinkCycles(dirLinks);
   return out;
 }
 

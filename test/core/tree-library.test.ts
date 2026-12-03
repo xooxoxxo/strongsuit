@@ -81,6 +81,38 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
     expect(() => walkTree(root)).toThrow(/through another link/);
   });
 
+  it("refuses a cycle across two directory links (both modes)", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "a/1.md": "1", "b/2.md": "2" });
+    fs.symlinkSync("../b", path.join(root, "a", "x"));
+    fs.symlinkSync("../a", path.join(root, "b", "y"));
+    for (const opts of [{}, { recordExternalLinks: true }]) {
+      expect(() => walkTree(root, opts)).toThrow(TreeError);
+      expect(() => walkTree(root, opts)).toThrow(/cycle/);
+      expect(() => walkTree(root, opts)).toThrow(expect.objectContaining({ path: expect.stringMatching(/^(a\/x|b\/y)$/) }));
+    }
+  });
+
+  it("refuses a cycle across three directory links", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "a/1.md": "1", "b/2.md": "2", "c/3.md": "3" });
+    fs.symlinkSync("../b", path.join(root, "a", "to-b"));
+    fs.symlinkSync("../c", path.join(root, "b", "to-c"));
+    fs.symlinkSync("../a", path.join(root, "c", "to-a"));
+    expect(() => walkTree(root)).toThrow(/cycle/);
+    expect(() => walkTree(root, { recordExternalLinks: true })).toThrow(TreeError);
+    fs.rmSync(path.join(root, "c", "to-a"));
+    expect(walkTree(root).filter((e) => e.type === "symlink").map((e) => e.path)).toEqual(["a/to-b", "b/to-c"]);
+  });
+
+  it("keeps directory links that share a target or reach a file link without a cycle", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "shared/f.md": "f", "p/1.md": "1", "q/2.md": "2" });
+    fs.symlinkSync("../shared", path.join(root, "p", "s1"));
+    fs.symlinkSync("../shared", path.join(root, "q", "s2"));
+    fs.symlinkSync("f.md", path.join(root, "shared", "g.md"));
+    fs.symlinkSync("shared", path.join(root, "t"));
+    const links = walkTree(root).filter((e) => e.type === "symlink").map((e) => e.path);
+    expect(links).toEqual(["p/s1", "q/s2", "shared/g.md", "t"]);
+  });
+
   it.skipIf(process.platform === "win32")("refuses a special file", () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
     execFileSync("mkfifo", [path.join(root, "pipe")]);
