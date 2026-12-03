@@ -71,6 +71,33 @@ describe("suit store", () => {
     expect(fs.existsSync(suitsDir())).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")("never replaces a symlinked suit.yaml", () => {
+    const target = path.join(home(), "dotfiles", "suit.yaml");
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, "version: 2\nname: ln\n");
+    fs.mkdirSync(path.join(suitsDir(), "ln"), { recursive: true });
+    fs.symlinkSync(target, suitFile("ln"));
+    expect(loadSuitDoc("ln").manifest.name).toBe("ln");
+    expect(() => saveSuitV2(v2("ln", { skills: ["a"] }))).toThrow(/suit\.yaml is a symlink; edit its target/);
+    expect(fs.lstatSync(suitFile("ln")).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(target, "utf8")).toBe("version: 2\nname: ln\n");
+    expect(fs.readdirSync(path.join(suitsDir(), "ln"))).toEqual(["suit.yaml"]);
+    expect(fs.readdirSync(path.dirname(target))).toEqual(["suit.yaml"]);
+  });
+
+  it.skipIf(process.platform === "win32")("never writes into a symlinked suit directory", () => {
+    const real = path.join(home(), "dotfiles", "ld");
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, "suit.yaml"), "version: 2\nname: ld\n");
+    fs.mkdirSync(suitsDir(), { recursive: true });
+    fs.symlinkSync(real, path.join(suitsDir(), "ld"));
+    expect(loadSuitDoc("ld").manifest.name).toBe("ld");
+    expect(() => saveSuitV2(v2("ld", { skills: ["a"] }))).toThrow(/suit directory .* is a symlink; edit its target/);
+    expect(fs.lstatSync(path.join(suitsDir(), "ld")).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(real, "suit.yaml"), "utf8")).toBe("version: 2\nname: ld\n");
+    expect(fs.readdirSync(real)).toEqual(["suit.yaml"]);
+  });
+
   it("returns an empty list when there is no suits dir", () => {
     expect(fs.existsSync(suitsDir())).toBe(false);
     expect(listSuitNames()).toEqual([]);

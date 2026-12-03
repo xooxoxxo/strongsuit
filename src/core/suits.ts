@@ -142,7 +142,8 @@ export function loadSuitDoc(name: string): SuitDoc {
 /**
  * Writes a v2 manifest to `suits/<m.name>/suit.yaml`, atomically, under the
  * file's lock. Refuses, leaving the file untouched, when the existing file is
- * v1 or fails to parse.
+ * v1 or fails to parse, or when `suit.yaml` or the suit directory is a symlink:
+ * the rename would replace the user's link, not update its target.
  */
 export function saveSuitV2(m: ManifestV2): void {
   const file = suitFile(m.name);
@@ -151,9 +152,15 @@ export function saveSuitV2(m: ManifestV2): void {
   parseManifestV2(doc, "<memory>");
   const text = stringify(doc, { aliasDuplicateObjects: false });
 
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const dir = path.dirname(file);
+  if (lstatOrNull(dir)?.isSymbolicLink()) {
+    throw new ManifestError(file, "", `suit directory ${dir} is a symlink; edit its target`);
+  }
+  refuseLinkedFile(file);
+  fs.mkdirSync(dir, { recursive: true });
   withFileLock(file, () => {
-    // lstat, so a dangling link or a dir in the way also counts as an existing file.
+    refuseLinkedFile(file);
+    // lstat, so a dir in the way also counts as an existing file.
     if (lstatOrNull(file) !== null) {
       let existing: SuitDoc;
       try {
@@ -178,4 +185,10 @@ export function saveSuitV2(m: ManifestV2): void {
       throw err;
     }
   });
+}
+
+function refuseLinkedFile(file: string): void {
+  if (lstatOrNull(file)?.isSymbolicLink()) {
+    throw new ManifestError(file, "", `${MANIFEST} is a symlink; edit its target`);
+  }
 }
