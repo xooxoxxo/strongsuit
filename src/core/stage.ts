@@ -223,9 +223,15 @@ function refuseXFileRefs(m: ManifestV2, relDirs: string[], owned: string[], file
       const refuse = (): never => {
         throw new ManifestError(file, at, `${at}: ${X_FILE_REF}`);
       };
-      const abs = v.startsWith("~/") ? path.join(userHome(), v.slice(2)) : path.isAbsolute(v) ? path.resolve(v) : undefined;
-      if (abs !== undefined) {
-        const real = realPathOf(abs, (code) => {
+      // Raw (not normalised): the OS resolves a link before a following `..`.
+      const raw = v.startsWith("~/") ? `${userHome()}/${v.slice(2)}` : path.isAbsolute(v) ? v : undefined;
+      if (raw !== undefined) {
+        // Fail closed: `..` after a link can't be judged by text.
+        if (raw.split(/[\\/]/).includes("..")) {
+          throw new ManifestError(file, at, `${at}: an absolute x- path can't contain '..'; write the path without it`);
+        }
+        const abs = path.resolve(raw);
+        const real = realPathOf(raw, (code) => {
           throw new ManifestError(file, at, `${at}: can't check whether this names a file (${code ?? "unknown error"})`);
         });
         if ([abs, real].some((p) => ownedForms.some((d) => within(d, p)))) refuse();

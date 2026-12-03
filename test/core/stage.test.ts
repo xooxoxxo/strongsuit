@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
 import { stagingDir } from "../../src/core/home.js";
@@ -289,36 +289,43 @@ describe("stageSuit", () => {
     expect(st.manifest.hooks).toHaveLength(2);
   });
 
-  it("the owned-root check is case- and link-safe", async () => {
-    const run = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-link-"));
-    fs.symlinkSync(path.join(home(), "library"), path.join(outside, "lib"));
+  describe("the owned-root check is case-, link- and dot-dot-safe", () => {
     const insensitive = process.platform === "darwin" || process.platform === "win32";
-    const refused = [
-      path.join(outside, "lib", "skills", "s", "missing.sh"),
-      path.join(outside, "lib", "skills", "s", "run.sh"),
-      ...(insensitive
-        ? [
-            path.join(path.dirname(home()), path.basename(home()).toUpperCase(), "library", "skills", "s", "run.sh"),
-            path.join(path.dirname(home()), path.basename(home()).toUpperCase(), "LIBRARY", "skills", "s", "missing.sh"),
-            "~/.STRONGSUIT/library/skills/s/run.sh",
-            "~/.StrongSuit/x",
-          ]
-        : []),
+    let outside = "";
+    beforeEach(() => {
+      writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
+      outside = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-link-"));
+      fs.symlinkSync(path.join(home(), "library"), path.join(outside, "lib"));
+      fs.symlinkSync(path.join(home(), "library", "skills", "s"), path.join(outside, "s"));
+    });
+    afterEach(() => {
+      fs.rmSync(outside, { recursive: true, force: true });
+    });
+    const upHome = () => path.join(path.dirname(home()), path.basename(home()).toUpperCase());
+    const refused: [string, () => string, boolean][] = [
+      ["missing file through an outside link", () => path.join(outside, "lib", "skills", "s", "missing.sh"), true],
+      ["existing file through an outside link", () => path.join(outside, "lib", "skills", "s", "run.sh"), true],
+      ["'..' after a link, existing file", () => `${outside}/s/../../skills/s/run.sh`, true],
+      ["'..' after a link, missing file", () => `${outside}/s/../../skills/s/nope.sh`, true],
+      ["'..' in a ~/ path", () => "~/.claude/skills/x/../../rules/r.md", true],
+      ["'..' in a plain absolute path", () => "/usr/bin/../bin/env", true],
+      ["case variant into the library", () => path.join(upHome(), "library", "skills", "s", "run.sh"), insensitive],
+      ["case variant, missing", () => path.join(upHome(), "LIBRARY", "skills", "s", "missing.sh"), insensitive],
+      ["~/.STRONGSUIT", () => "~/.STRONGSUIT/library/skills/s/run.sh", insensitive],
+      ["~/.StrongSuit", () => "~/.StrongSuit/x", insensitive],
     ];
-    try {
-      expect(fs.existsSync(run)).toBe(true);
-      for (const ref of refused) {
-        writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(ref)}}\n`);
-        await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver), ref).rejects.toThrow(/x-blocks can't reference files/);
-      }
+    it.each(refused.filter(([, , on]) => on).map(([label, ref]) => [label, ref] as const))("refuses %s", async (_label, ref) => {
+      writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(ref())}}\n`);
+      await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(
+        /x-claude\.statusLine\.command: (x-blocks can't reference files|an absolute x- path can't contain '\.\.')/,
+      );
       expect(staged()).toEqual([]);
+    });
+    it("still allows /usr/bin/env", async () => {
       writeSuit("t", "version: 2\nname: t\nx-claude:\n  statusLine: {command: /usr/bin/env}\n");
       expect((await stageSuit("t", { kind: "library" }, "local", fakeResolver)).manifest.x).toEqual({
         claude: { statusLine: { command: "/usr/bin/env" } },
       });
-    } finally {
-      fs.rmSync(outside, { recursive: true, force: true });
-    }
+    });
   });
 });
