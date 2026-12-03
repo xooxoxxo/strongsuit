@@ -12,8 +12,12 @@ import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 import { reviewSuit, type ReviewOutcome, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
+import { buildSuit, type BuiltSuit } from "../../src/core/build.js";
+import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
+import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 
 export { makeWritableRecursive };
+export { fakeCaps, makeFakeAdapter, type DeepPartial, type FakeAdapter, type FakeAdapterOptions } from "./fixtures/fake-adapter.js";
 
 /**
  * Points STRONGSUIT_HOME at a fresh temp dir. `restore()` puts back the
@@ -175,4 +179,35 @@ export async function reviewedLocal(
     ...opts,
   });
   return { roots, outcome };
+}
+
+/** One layer for `reviewedLayers`/`builtFrom`: the suit body after `version`/`name`, and its skills. */
+export interface LayerFixture {
+  yaml: string;
+  skills: Record<string, string>;
+}
+
+/** Reviews each layer as a local suit (`reviewedLocal`, in order) and loads its snapshot. */
+export async function reviewedLayers(layers: Record<string, LayerFixture>): Promise<Record<string, Snapshot>> {
+  const out: Record<string, Snapshot> = {};
+  for (const [name, l] of Object.entries(layers)) {
+    const { outcome } = await reviewedLocal(name, l.yaml, l.skills);
+    out[name] = loadSnapshot(outcome.snapshot);
+  }
+  return out;
+}
+
+/** A LayerLoader over reviewed snapshots: each layer's approved manifest and hook ids. */
+export function snapshotLoader(snaps: Record<string, Snapshot>): LayerLoader {
+  return (name) => {
+    if (!Object.hasOwn(snaps, name)) throw new Error(`no reviewed snapshot for layer '${name}'`);
+    return { manifest: snaps[name].body.manifest, hookIds: snaps[name].body.hookIds };
+  };
+}
+
+/** `reviewedLocal` per layer, then `resolveLayers(spec)` and `buildSuit` (`strict` goes to both). */
+export async function builtFrom(layers: Record<string, LayerFixture>, spec: string, opts: { strict?: boolean } = {}): Promise<BuiltSuit> {
+  const snaps = await reviewedLayers(layers);
+  const resolved = resolveLayers(parseLayerSpec(spec), snapshotLoader(snaps), opts);
+  return buildSuit(resolved, snaps, opts);
 }
