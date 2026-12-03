@@ -64,7 +64,29 @@ const RUN_BOOL_FLAGS: ReadonlySet<string> = new Set([
 ]);
 
 /** Programs whose arguments name another program: the review can't see what they run. */
-const WRAPPERS: ReadonlySet<string> = new Set(["env", "nohup", "exec"]);
+const WRAPPERS: ReadonlySet<string> = new Set([
+  "env", "nohup", "exec", "timeout", "sudo", "doas", "nice", "ionice", "xargs", "caffeinate", "stdbuf",
+  "setsid", "flock", "chrt", "taskset", "unbuffer",
+]);
+
+/** Package and tool runners this parser doesn't model: they fetch or pick what runs. */
+const OTHER_RUNNERS: ReadonlySet<string> = new Set([
+  "pnpx", "corepack", "dnx", "jbang", "poetry", "pipenv", "conda", "mise", "asdf", "yarn",
+]);
+
+/** Shells that take a command string in ways this parser doesn't follow. */
+const WINDOWS_SHELLS: ReadonlySet<string> = new Set(["cmd", "pwsh", "powershell"]);
+
+/**
+ * Backstop: a plain host program handed one of these as an argument is
+ * probably launching it, so the record can't stand as a host approval.
+ */
+const LAUNCHER_TOKENS: ReadonlySet<string> = new Set([
+  "npx", "uvx", "pnpx", "bunx", "pipx", "docker", "podman", "node", "python", "python3", "deno", "bun",
+  "sh", "bash", "zsh",
+]);
+
+const USE_PINNED = "use npx, uvx or docker run with a pinned version, or an interpreter with a script file";
 
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(-[\w.]+)?(\+[\w.]+)?$/;
 const EXACT_PEP440 = /^\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?$/;
@@ -123,7 +145,11 @@ function npmRecord(owner: string, spec: string, bin?: string): DepRecord {
   return record(owner, "npm", spec, "unpinned", { name, bin, reason: `no exact version (got '${version ?? spec}')` });
 }
 
-function npmRunner(owner: string, runner: string, args: string[]): DepRecord[] {
+/**
+ * `optionsAnywhere`: `npm exec` reads options after the package too, unless
+ * `--` comes first, so such a token can't be left to the command.
+ */
+function npmRunner(owner: string, runner: string, args: string[], optionsAnywhere = false): DepRecord[] {
   const unknown = (reason: string) => [record(owner, "npm", runner, "unknown-form", { reason })];
   const packages: string[] = [];
   let positional: string | undefined;
@@ -148,6 +174,14 @@ function npmRunner(owner: string, runner: string, args: string[]): DepRecord[] {
       return unknown(`unknown option '${t}' for ${runner}; ${CANT_SEE}`);
     }
     positional = t;
+    if (optionsAnywhere) {
+      for (const later of args.slice(i + 1)) {
+        if (later === "--") break;
+        if (later.startsWith("-")) {
+          return unknown(`${runner} reads '${later}' after the package as its own option; put -- before the command's arguments`);
+        }
+      }
+    }
     break;
   }
   if (packages.length > 0) return packages.map((p) => npmRecord(owner, p, positional));
@@ -277,6 +311,12 @@ interface InterpreterSyntax {
   skip?: readonly string[];
   /** Subcommands that take inline code (`deno eval`). */
   inlineSub?: readonly string[];
+  /** Subcommands that run something the review can't see (`deno task`, `bun install`). */
+  unknownSub?: readonly string[];
+  /** Options that load code or config that can redirect what runs: always unknown-form. */
+  codeLoading?: readonly string[];
+  /** A bare word (no `/`, no `.`) as the script names a package.json script (bun). */
+  bareIsPackageScript?: boolean;
   shell?: boolean;
   python?: boolean;
 }
@@ -293,29 +333,41 @@ const SYNTAX: Record<string, InterpreterSyntax> = {
   },
   // Deno's -r is --reload, not a loader.
   deno: {
-    value: ["-c", "--config", "--import-map", "--lock", "--cert", "--location", "--seed", "-L", "--log-level",
-      "--env-file", "--ext"],
+    value: ["--lock", "--cert", "--location", "--seed", "-L", "--log-level", "--env-file", "--ext"],
     script: ["--require", "--import", "--loader", "--preload"],
     inline: [],
     skip: ["run", "serve"],
     inlineSub: ["eval"],
+    unknownSub: ["task", "x", "install", "uninstall", "test", "compile", "bench", "check", "fmt", "lint", "repl",
+      "add", "remove", "upgrade", "publish", "jupyter", "doc", "info", "coverage", "cache", "vendor", "clean",
+      "outdated", "init"],
+    codeLoading: ["-c", "--config", "--import-map"],
   },
   bun: {
-    value: ["--cwd", "--env-file", "--config", "-c", "--tsconfig-override"],
-    script: [...NODE_LOADERS, "--preload"],
+    value: ["--cwd", "--env-file", "--tsconfig-override"],
+    script: NODE_LOADERS,
     inline: ["-e", "--eval", "-p", "--print"],
     skip: ["run"],
+    unknownSub: ["install", "i", "add", "a", "remove", "rm", "test", "build", "create", "c", "init", "upgrade", "pm",
+      "link", "unlink", "publish", "outdated", "update", "patch", "exec", "repl"],
+    codeLoading: ["-c", "--config", "--preload"],
+    bareIsPackageScript: true,
   },
   python: { value: ["-X", "-W", "-Q"], script: [], inline: ["-c"], python: true },
-  ruby: { value: ["-I", "-r", "-C", "-E"], script: [], inline: ["-e"] },
-  perl: { value: ["-I", "-M", "-m"], script: [], inline: ["-e", "-E"] },
-  php: { value: ["-d", "-c", "-z"], script: ["-f", "-F"], inline: ["-r", "-B", "-R", "-E"] },
+  ruby: { value: ["-I", "-C", "-E"], script: ["-r"], inline: ["-e"] },
+  perl: { value: ["-I"], script: [], inline: ["-e", "-E"], codeLoading: ["-M", "-m"] },
+  php: { value: ["-c", "-z"], script: ["-f", "-F"], inline: ["-r", "-B", "-R", "-E"], codeLoading: ["-d"] },
   sh: { value: ["-o", "-O", "+o", "+O"], script: [], inline: [], shell: true },
 };
 SYNTAX.nodejs = SYNTAX.node;
 SYNTAX.python3 = SYNTAX.python;
 SYNTAX.bash = SYNTAX.sh;
 SYNTAX.zsh = SYNTAX.sh;
+SYNTAX.fish = SYNTAX.sh;
+
+function hasSyntax(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(SYNTAX, name);
+}
 
 function scriptRecord(owner: string, file: string, cwd: string | undefined, viaOption: boolean): DepRecord {
   if (file === "-") return record(owner, "script", file, "unknown-form", { reason: `reads the program from stdin; ${CANT_SEE}` });
@@ -331,13 +383,20 @@ function scriptRecord(owner: string, file: string, cwd: string | undefined, viaO
   return record(owner, "script", file, "unknown-form", { reason: RELATIVE_SCRIPT });
 }
 
-function interpreter(owner: string, command: string, name: string, args: string[], cwd: string | undefined): DepRecord[] {
+function interpreter(owner: string, head: DepRecord, name: string, args: string[], cwd: string | undefined): DepRecord[] {
   const syntax = SYNTAX[name];
-  const out: DepRecord[] = [record(owner, "host", command, "pinned")];
-  const inList = (list: readonly string[], flag: string) => list.includes(flag);
+  const out: DepRecord[] = [head];
+  const inList = (list: readonly string[] | undefined, flag: string) => list !== undefined && list.includes(flag);
   let i = 0;
-  if (syntax.skip && args[0] !== undefined && syntax.skip.includes(args[0])) i = 1;
-  else if (syntax.inlineSub && args[0] !== undefined && syntax.inlineSub.includes(args[0])) return out;
+  const first = args[0];
+  if (first !== undefined && inList(syntax.unknownSub, first)) {
+    out.push(record(owner, "script", `${name} ${first}`, "unknown-form", {
+      reason: `'${name} ${first}' runs something the review can't see; run a script file with ${name} instead`,
+    }));
+    return out;
+  }
+  if (first !== undefined && inList(syntax.skip, first)) i = 1;
+  else if (first !== undefined && inList(syntax.inlineSub, first)) return out;
   for (; i < args.length; i++) {
     const t = args[i];
     if (t === "--") {
@@ -347,8 +406,29 @@ function interpreter(owner: string, command: string, name: string, args: string[
       return out;
     }
     if (t === "-" || !/^[-+]./.test(t)) {
-      out.push(scriptRecord(owner, t, cwd, false));
+      if (syntax.bareIsPackageScript && !/[\\/.]/.test(t)) {
+        out.push(record(owner, "script", t, "unknown-form", {
+          reason: `'${t}' names a package.json script the review can't see; run a script file instead`,
+        }));
+      } else {
+        out.push(scriptRecord(owner, t, cwd, false));
+      }
       return out;
+    }
+    // Python switches, grouped or not: the first `m` or `c` takes the rest or the next token (`-Im mod`).
+    if (syntax.python && /^-[A-Za-z]/.test(t) && !inList(syntax.value, t.slice(0, 2))) {
+      const letters = /^-([A-Za-z]+)/.exec(t)![1];
+      const at = letters.search(/[mc]/);
+      if (at >= 0 && letters[at] === "c") return out;
+      if (at >= 0) {
+        const rest = t.slice(at + 2);
+        const mod = rest !== "" ? rest : args[i + 1];
+        out.push(record(owner, "script", mod === undefined ? "-m" : `-m ${mod}`, "unknown-form", {
+          reason: "python -m runs an installed module; use uvx <pkg>==<version>",
+        }));
+        return out;
+      }
+      continue;
     }
     if (syntax.shell) {
       if (/^-[A-Za-z]*c[A-Za-z]*$/.test(t)) {
@@ -369,16 +449,16 @@ function interpreter(owner: string, command: string, name: string, args: string[
       attached = t.slice(eq + 1);
     } else if (/^-[A-Za-z]/.test(t) && t.length > 2) {
       const short = t.slice(0, 2);
-      if (inList(syntax.value, short) || inList(syntax.script, short) || inList(syntax.inline, short) || (syntax.python && short === "-m")) {
+      if (inList(syntax.value, short) || inList(syntax.script, short) || inList(syntax.inline, short) || inList(syntax.codeLoading, short)) {
         flag = short;
         attached = t.slice(2);
       }
     }
     const takeValue = (): string | undefined => (attached !== undefined ? attached : args[++i]);
-    if (syntax.python && flag === "-m") {
-      const mod = takeValue();
-      out.push(record(owner, "script", mod === undefined ? "-m" : `-m ${mod}`, "unknown-form", {
-        reason: "python -m runs an installed module; use uvx <pkg>==<version>",
+    if (inList(syntax.codeLoading, flag)) {
+      const value = takeValue();
+      out.push(record(owner, "script", value === undefined ? flag : `${flag} ${value}`, "unknown-form", {
+        reason: `'${flag}' makes ${name} load code or config the review can't see; remove it or put the code in a script file`,
       }));
       return out;
     }
@@ -424,17 +504,28 @@ function detectRaw(owner: string, command: string, args: string[], cwd: string |
   ];
 
   if (WRAPPERS.has(name)) {
-    return [record(owner, "host", command, "unknown-form", { reason: `'${name}' starts another program; ${CANT_SEE}` })];
+    return [record(owner, "host", command, "unknown-form", {
+      reason: `'${name}' starts another program; ${CANT_SEE}; launch the program directly`,
+    })];
+  }
+  if (OTHER_RUNNERS.has(name)) {
+    return [record(owner, "host", command, "unknown-form", { reason: `'${name}' fetches or picks what runs; ${CANT_SEE}; ${USE_PINNED}` })];
+  }
+  if (WINDOWS_SHELLS.has(name)) {
+    return [record(owner, "host", command, "unknown-form", { reason: `'${name}' runs a command string; ${CANT_SEE}; ${USE_PINNED}` })];
   }
   switch (name) {
     case "npx":
     case "bunx":
       return npmRunner(owner, name, args);
     case "npm":
-      return args[0] === "exec" || args[0] === "x" ? npmRunner(owner, `npm ${args[0]}`, args.slice(1)) : subUnknown("npm");
+      return args[0] === "exec" || args[0] === "x" ? npmRunner(owner, `npm ${args[0]}`, args.slice(1), true) : subUnknown("npm");
     case "pnpm":
-    case "yarn":
-      return args[0] === "dlx" ? npmRunner(owner, `${name} dlx`, args.slice(1)) : subUnknown("npm");
+      return args[0] === "dlx" ? npmRunner(owner, "pnpm dlx", args.slice(1)) : subUnknown("npm");
+    case "go":
+    case "nix":
+      if (args[0] === "run") return subUnknown("host");
+      break;
     case "uvx":
       return pypiRunner(owner, "uvx", args);
     case "uv":
@@ -451,16 +542,31 @@ function detectRaw(owner: string, command: string, args: string[], cwd: string |
       break;
   }
 
-  let spec = command;
+  let head: DepRecord;
   if (!isAbsolutePath(command) && /[\\/]/.test(command)) {
+    // A program at a relative path belongs to the user's files, so it is
+    // content-hashed (or covered by the tree hash) like a script.
     if (cwd === undefined || !isAbsolutePath(cwd)) {
-      return [record(owner, "host", command, "unknown-form", { reason: "relative command path; set cwd or use an absolute path" })];
+      return [record(owner, "script", command, "unknown-form", { reason: "relative command path; set cwd or use an absolute path" })];
     }
-    spec = path.resolve(cwd, command);
+    head = record(owner, "script", path.resolve(cwd, command), "pinned");
+  } else {
+    // Q2: an installed program is approved by its resolved path only (owner
+    // ruling pending on whether non-system absolute paths should be hashed).
+    head = record(owner, "host", command, "pinned");
   }
-  if (INTERPRETERS.includes(name)) return interpreter(owner, spec, name, args, cwd);
-  return [record(owner, "host", spec, "pinned")];
+  if (hasSyntax(name)) return interpreter(owner, head, name, args, cwd);
+  const launcher = args.find((a) => LAUNCHER_TOKENS.has(a));
+  if (launcher !== undefined) {
+    return [record(owner, head.kind, head.spec, "unknown-form", {
+      reason: `'${name}' is passed '${launcher}' and may launch it; ${CANT_SEE}; launch that program directly`,
+    })];
+  }
+  return [head];
 }
+
+/** Hook first words that hand the rest of the line to another command. */
+const HOOK_UNKNOWN_BUILTINS: ReadonlySet<string> = new Set(["!", "eval", "time", "command", "builtin", "coproc", "exec"]);
 
 interface ShellWord {
   text: string;
@@ -546,9 +652,19 @@ export function detectHookDeps(owner: string, shellCommand: string): DepRecord[]
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head.text)) {
     return unknown(`an environment assignment before the command; ${CANT_SEE}`);
   }
+  if (HOOK_UNKNOWN_BUILTINS.has(head.text)) {
+    return unknown(`the shell builtin '${head.text}' runs another command; ${CANT_SEE}; run the program directly`);
+  }
   const expanded = rest.filter((w) => w.expands).map((w) => w.text);
   const tainted = (spec: string) => expanded.some((w) => w === spec || w.endsWith(`=${spec}`));
-  const records = detectDeps(owner, head.text, rest.map((w) => w.text));
+  let records: DepRecord[];
+  if (head.text === "." || head.text === "source") {
+    // Sourcing runs the file in the hook's shell: it is a script like an interpreter's.
+    if (rest[0] === undefined) return unknown(`'${head.text}' names no file`);
+    records = [scriptRecord(owner, rest[0].text, undefined, false)];
+  } else {
+    records = detectDeps(owner, head.text, rest.map((w) => w.text));
+  }
   return records.map((r) =>
     r.kind !== "host" && tainted(r.spec)
       ? record(owner, r.kind, r.spec, "unknown-form", { reason: `'${r.spec}' is expanded by the shell; ${CANT_SEE}` })

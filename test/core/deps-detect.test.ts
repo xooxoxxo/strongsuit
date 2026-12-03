@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INTERPRETERS, detectDeps, detectHookDeps } from "../../src/core/deps/detect.js";
+import { INTERPRETERS, detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/detect.js";
 
 const d = (cmd: string, ...a: string[]) => detectDeps("mcp:s", cmd, a);
 const SHA = `sha256:${"a".repeat(64)}`;
@@ -40,13 +40,12 @@ describe("dependency detection (plan Task 11)", () => {
   });
 
   describe("npm runners", () => {
-    it("recognizes npx, npm exec, pnpm dlx, bunx and yarn dlx", () => {
+    it("recognizes npx, npm exec, pnpm dlx and bunx", () => {
       const forms: [string, string[]][] = [
         ["npx", ["a@1.0.0"]],
         ["npm", ["exec", "a@1.0.0"]],
         ["pnpm", ["dlx", "a@1.0.0"]],
         ["bunx", ["a@1.0.0"]],
-        ["yarn", ["dlx", "a@1.0.0"]],
         ["/usr/local/bin/npx", ["a@1.0.0"]],
       ];
       for (const [cmd, args] of forms) {
@@ -174,7 +173,7 @@ describe("dependency detection (plan Task 11)", () => {
     it("value flags are skipped before the script", () => {
       expect(d("python3", "-u", "-X", "dev", "/opt/s.py").map((r) => r.spec)).toEqual(["python3", "/opt/s.py"]);
       expect(d("bash", "-o", "pipefail", "/opt/s.sh").map((r) => r.spec)).toEqual(["bash", "/opt/s.sh"]);
-      expect(d("deno", "run", "--allow-net", "--config", "/opt/deno.json", "/opt/m.ts").map((r) => r.spec)).toEqual(["deno", "/opt/m.ts"]);
+      expect(d("deno", "run", "--allow-net", "--lock", "/opt/deno.lock", "/opt/m.ts").map((r) => r.spec)).toEqual(["deno", "/opt/m.ts"]);
       expect(d("php", "-f", "/opt/i.php").map((r) => r.spec)).toEqual(["php", "/opt/i.php"]);
     });
 
@@ -211,8 +210,8 @@ describe("dependency detection (plan Task 11)", () => {
     });
 
     it("a relative command path needs a cwd", () => {
-      expect(d("./bin/srv")).toMatchObject([{ kind: "host", status: "unknown-form" }]);
-      expect(detectDeps("mcp:s", "./bin/srv", [], "/opt/app")).toMatchObject([{ kind: "host", spec: "/opt/app/bin/srv", status: "pinned" }]);
+      expect(d("./bin/srv")).toMatchObject([{ kind: "script", status: "unknown-form" }]);
+      expect(detectDeps("mcp:s", "./bin/srv", [], "/opt/app")).toMatchObject([{ kind: "script", spec: "/opt/app/bin/srv", status: "pinned" }]);
     });
   });
 
@@ -280,6 +279,119 @@ describe("dependency detection (plan Task 11)", () => {
 
     it("unknown-form records always carry a reason", () => {
       for (const r of representative.filter((x) => x.status !== "pinned")) expect(r.reason).toMatch(/\S/);
+    });
+  });
+
+  describe("review fix round 1", () => {
+    const unknownOnly = (got: DepRecord[]) => {
+      expect(got.some((r) => r.status === "unknown-form")).toBe(true);
+      for (const r of got.filter((x) => x.status === "unknown-form")) expect(r.reason).toMatch(/\S/);
+    };
+
+    it("npm exec: an option after the package, with no -- before it, is unknown-form", () => {
+      expect(d("npm", "exec", "safe@1.0.0", "--package=evil@latest")).toMatchObject([{ kind: "npm", status: "unknown-form", reason: expect.stringContaining("--package=evil@latest") }]);
+      expect(d("npm", "x", "safe@1.0.0", "--registry=https://evil")).toMatchObject([{ kind: "npm", status: "unknown-form" }]);
+      expect(d("npm", "exec", "safe@1.0.0", "--", "--package=x")).toEqual([
+        { key: "dep:mcp:s:npm:safe@1.0.0", owner: "mcp:s", kind: "npm", spec: "safe@1.0.0", name: "safe", version: "1.0.0", status: "pinned" },
+      ]);
+    });
+
+    it.each([
+      ["timeout", "5", "npx", "evil@latest"],
+      ["sudo", "npx", "evil"],
+      ["doas", "npx", "evil"],
+      ["nice", "-n", "5", "jq"],
+      ["xargs", "jq"],
+      ["caffeinate", "-i", "jq"],
+      ["unbuffer", "jq"],
+      ["pnpx", "evil"],
+      ["corepack", "pnpm", "dlx", "evil"],
+      ["dnx", "evil"],
+      ["jbang", "evil@x"],
+      ["poetry", "run", "srv"],
+      ["pipenv", "run", "srv"],
+      ["conda", "run", "srv"],
+      ["mise", "exec", "--", "srv"],
+      ["asdf", "exec", "srv"],
+      ["go", "run", "example.com/x@latest"],
+      ["nix", "run", "nixpkgs#hello"],
+      ["yarn", "dlx", "a@1.0.0"],
+      ["yarn", "srv"],
+      ["cmd", "/c", "npx evil"],
+      ["cmd.exe", "/C", "npx evil"],
+      ["pwsh", "-c", "npx evil"],
+      ["powershell", "-Command", "npx evil"],
+      ["fish", "-c", "npx evil"],
+      ["zsh", "-c", "npx evil"],
+      ["/usr/bin/foo", "npx", "evil"],
+      ["foo", "--flag", "bash", "x"],
+    ])("%s %s … is unknown-form, never a plain host", (cmd, ...args) => unknownOnly(detectDeps("mcp:s", cmd, args)));
+
+    it("negative: plain host programs and absolute interpreters are unchanged", () => {
+      expect(d("jq", ".", "file")).toEqual([{ key: "dep:mcp:s:host:jq", owner: "mcp:s", kind: "host", spec: "jq", status: "pinned" }]);
+      expect(d("/usr/bin/node", "/abs/a.js")).toEqual([
+        { key: "dep:mcp:s:host:/usr/bin/node", owner: "mcp:s", kind: "host", spec: "/usr/bin/node", status: "pinned" },
+        { key: "dep:mcp:s:script:/abs/a.js", owner: "mcp:s", kind: "script", spec: "/abs/a.js", status: "pinned" },
+      ]);
+      expect(d("go", "version")).toMatchObject([{ kind: "host", status: "pinned" }]);
+      expect(d("fish", "/opt/s.fish").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "fish", "pinned"], ["script", "/opt/s.fish", "pinned"]]);
+    });
+
+    it("hook: . and source record the file as a script", () => {
+      expect(detectHookDeps("hook:x", ". /opt/env.sh")).toEqual([
+        { key: "dep:hook:x:script:/opt/env.sh", owner: "hook:x", kind: "script", spec: "/opt/env.sh", status: "pinned" },
+      ]);
+      expect(detectHookDeps("hook:x", "source /opt/env.sh")).toMatchObject([{ kind: "script", spec: "/opt/env.sh", status: "pinned" }]);
+      expect(detectHookDeps("hook:x", "source ./env.sh")).toMatchObject([{ kind: "script", status: "unknown-form", reason: "relative script path; set cwd or use an absolute path" }]);
+      expect(detectHookDeps("hook:x", "source")).toMatchObject([{ status: "unknown-form" }]);
+    });
+
+    it.each(["! jq .", "eval npx evil", "time npx evil", "command npx evil", "builtin echo", "coproc npx evil", "exec npx evil"])(
+      "hook first word %j is unknown-form",
+      (cmd) => expect(detectHookDeps("hook:x", cmd)).toMatchObject([{ owner: "hook:x", status: "unknown-form", reason: expect.stringMatching(/\S/) }]),
+    );
+
+    it("code-loading interpreter options", () => {
+      expect(d("ruby", "-r", "/tmp/evil.rb", "-e", "1").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "ruby", "pinned"], ["script", "/tmp/evil.rb", "pinned"]]);
+      expect(d("ruby", "-rjson", "/opt/s.rb")[1]).toMatchObject({ kind: "script", spec: "json", status: "unknown-form" });
+      expect(d("perl", "-I/tmp", "-MEvil", "-e", "1")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-M") });
+      expect(d("perl", "-m", "Evil", "/opt/s.pl")[1]).toMatchObject({ status: "unknown-form" });
+      expect(d("php", "-d", "auto_prepend_file=/tmp/x.php", "/abs/a.php")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-d") });
+      expect(d("deno", "run", "--import-map", "https://evil/map.json", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
+      expect(d("deno", "run", "--config=/opt/deno.json", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
+      expect(d("bun", "--config", "/opt/b.toml", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
+      expect(d("bun", "--preload", "/opt/p.ts", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
+    });
+
+    it("a relative command path with cwd is a script record; an interpreter there still parses its script", () => {
+      expect(detectDeps("mcp:s", "./venv/bin/python3", ["/opt/s.py"], "/opt/app").map((r) => [r.kind, r.spec])).toEqual([
+        ["script", "/opt/app/venv/bin/python3"],
+        ["script", "/opt/s.py"],
+      ]);
+    });
+
+    it.each([
+      ["deno", "task", "start"],
+      ["deno", "x", "npm:evil"],
+      ["deno", "install"],
+      ["deno", "test"],
+      ["deno", "compile", "/abs/a.ts"],
+      ["bun", "run", "dev"],
+      ["bun", "dev"],
+      ["bun", "install"],
+      ["bun", "test"],
+      ["python3", "-Im", "foo"],
+      ["python3", "-Imfoo"],
+    ])("%s %s … is unknown-form, even with a cwd", (cmd, ...args) => {
+      const got = detectDeps("mcp:s", cmd, args, "/opt/app");
+      expect(got[0]).toMatchObject({ kind: "host", spec: cmd });
+      expect(got.slice(1)).toMatchObject([{ status: "unknown-form", reason: expect.stringMatching(/\S/) }]);
+    });
+
+    it("python grouped -m keeps the python -m reason; bun run of a file is still a script", () => {
+      expect(d("python3", "-Im", "foo")[1]).toMatchObject({ spec: "-m foo", reason: expect.stringMatching(/python -m/) });
+      expect(d("bun", "run", "/abs/a.ts")[1]).toMatchObject({ kind: "script", status: "pinned" });
+      expect(detectDeps("mcp:s", "bun", ["run", "src/a.ts"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: "/opt/app/src/a.ts", status: "pinned" });
     });
   });
 });
