@@ -357,6 +357,7 @@ export async function stageSuit(
     const suitRoots: Record<string, string> = Object.create(null);
     /** Component key → the file carrying a token (its name only). */
     const tokenFiles = new Map<string, string>();
+    const fileWarnings: string[] = [];
     const sourceRoot = src.kind === "quarantine" ? src.root : libraryDir();
     for (const kind of FILE_KINDS) {
       for (const comp of manifest[kind]) {
@@ -389,6 +390,7 @@ export async function stageSuit(
       const files = [...tokenFiles.values()];
       const lines = files.map((f) => `a token in the file ${f}; remove it (a secret belongs in an \${ENV} or \${keychain:…} reference)`);
       if (origin !== "local") throw new LiteralSecretError(files, lines);
+      fileWarnings.push(...lines);
       for (const [key, file] of tokenFiles) inactive.push({ key, reason: `a token in the file ${file}; remove it` });
     }
 
@@ -418,7 +420,7 @@ export async function stageSuit(
       }
     }
 
-    // 6. The launch rules (launch-rules.ts) for every owner still active.
+    // 5b. The launch rules (launch-rules.ts, final-review ruling #2) for every owner still active.
     const held = new Set(inactive.map((i) => i.key));
     const treeKeys = Object.keys(trees);
     const targets: { key: string; target: LaunchTarget; required: boolean }[] = [];
@@ -442,7 +444,7 @@ export async function stageSuit(
       hookIds: keptHookIds,
       deps,
       inactive,
-      warnings: [...loaded.warnings, ...policy.warnings],
+      warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings],
     };
   } catch (err) {
     try {

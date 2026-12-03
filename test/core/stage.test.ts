@@ -365,6 +365,7 @@ describe("stageSuit", () => {
       expect(Object.keys(st.trees)).toEqual(["skills:clean"]);
       const held = st.inactive.find((i) => i.key === "skills:leaky");
       expect(held?.reason).toContain("skills:leaky/notes/key.txt");
+      expect(st.warnings.join("\n")).toContain("a token in the file skills:leaky/notes/key.txt");
       expect(JSON.stringify(st)).not.toContain(TOKEN);
       expect(fs.existsSync(path.join(st.dir, "skills", "leaky"))).toBe(false);
       discardStage(st);
