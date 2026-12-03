@@ -8,6 +8,7 @@ import { prepare, type PrepareInput } from "../../src/core/prepare.js";
 import { reviewState } from "../../src/core/review/state.js";
 import { SnapshotTamperError } from "../../src/core/snapshot.js";
 import { suitFile } from "../../src/core/suits.js";
+import { defaultResolver } from "../../src/core/deps/resolve.js";
 import { fakeResolver, makeFakeAdapter, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 const home = useTempHome();
@@ -65,7 +66,7 @@ function program(at: string): string {
 }
 
 /** `bin/tool` → `v1`, a host program outside the home reached through a link. */
-function linkedTool(): { link: string; repoint(): void } {
+function linkedTool(): { link: string; v1: string; repoint(): void } {
   const v1 = program(path.join(outside(), "v1", "tool"));
   const v2 = program(path.join(outside(), "v2", "tool"));
   const link = path.join(outside(), "bin", "tool");
@@ -73,11 +74,25 @@ function linkedTool(): { link: string; repoint(): void } {
   fs.symlinkSync(v1, link);
   return {
     link,
+    v1,
     repoint() {
       fs.unlinkSync(link);
       fs.symlinkSync(v2, link);
     },
   };
+}
+
+/** The real resolver on `pathEnv`, with no runner or network. */
+function pathResolver(pathEnv: string) {
+  return defaultResolver({
+    pathEnv,
+    run: () => {
+      throw new Error("runs nothing");
+    },
+    fetch: async () => {
+      throw new Error("fetches nothing");
+    },
+  });
 }
 
 describe("prepare", () => {
@@ -324,12 +339,21 @@ describe("prepare", () => {
       reason: "blocked",
       details: ["v9.9.9 is untested and has no native validator; pass --allow-untested"],
     });
+    expect(probe.calls.compile + probe.calls.validate).toBe(0);
     const allowed = await prepare({ ...base(), adapter: probe, spec: "u", flags: { allowUntested: true } });
     expect(allowed.ok).toBe(true);
 
     const failing = makeFakeAdapter({ tested: false, validation: { kind: "native", ok: false, messages: ["bad config"] } });
     expect(await prepare({ ...base(), adapter: failing, spec: "u" })).toEqual({ ok: false, reason: "invalid", details: ["bad config"] });
     expect(failing.calls.validate).toBe(1);
+
+    // A validator other than the one the probe reported fails closed, tested or not.
+    const mismatch = makeFakeAdapter({ validator: "native", validation: { kind: "schema-probe", ok: true, messages: [] } });
+    expect(await prepare({ ...base(), adapter: mismatch, spec: "u" })).toEqual({
+      ok: false,
+      reason: "blocked",
+      details: ["claude validated with a schema-probe validator, but its probe reported native"],
+    });
 
     // A tested version adds no note.
     const tested = await prepare({ ...base(), spec: "u" });
@@ -364,5 +388,73 @@ describe("prepare", () => {
     if (!r.ok) throw new Error(r.details.join());
     expect(r.input.launchArgs).toEqual(["--b", "--a"]);
     expect(r.compiled.args.slice(-2)).toEqual(["--b", "--a"]);
+  });
+  it.skipIf(process.platform === "win32")("a host program is re-checked by its launch path: another PATH changes nothing; a re-pointed link turns it off (Q2)", async () => {
+    const tool = linkedTool();
+    const other = program(path.join(outside(), "other", "tool"));
+    const atReview = pathResolver(path.dirname(tool.link));
+    await reviewedLocal("pa", "mcp:\n  a: {command: tool}\n", {}, { resolver: atReview });
+    await reviewedLocal("pr", "hooks:\n  - event: stop\n    command: tool --x\n", {}, { resolver: atReview });
+    expect(lockEntry("pa").deps[0]).toMatchObject({ kind: "host", spec: "tool", launchPath: tool.link, resolvedPath: tool.v1 });
+
+    for (const pathEnv of [path.dirname(other), ""]) {
+      const r = await prepare({ ...base(), spec: "pa", resolver: pathResolver(pathEnv) });
+      if (!r.ok) throw new Error(r.details.join());
+      expect(r.input.skipped).toEqual([]);
+      expect(r.input.launch["mcp:a"]).toEqual({ command: tool.link, args: [] });
+      expect((await prepare({ ...base(), spec: "pr", resolver: pathResolver(pathEnv) })).ok).toBe(true);
+    }
+
+    tool.repoint();
+    const off = await prepare({ ...base(), spec: "pa", resolver: pathResolver(path.dirname(tool.link)) });
+    if (!off.ok) throw new Error(off.details.join());
+    expect(off.input.skipped.map((s) => s.key)).toEqual(["mcp:a"]);
+    expect(off.warnings).toContain("mcp:a: program 'tool' changed since review; run suit review");
+    const hookKey = lockEntry("pr").deps[0].owner;
+    const a = makeFakeAdapter();
+    expect(await prepare({ ...base(), adapter: a, spec: "pr", resolver: pathResolver(path.dirname(tool.link)) })).toEqual({
+      ok: false,
+      reason: "blocked",
+      details: [`${hookKey}: program 'tool' changed since review; run suit review`],
+    });
+    expect(a.calls.compile).toBe(0);
+  });
+
+  it("assessment and consent cover only what launches; a dependency block returns no digest", async () => {
+    // A waivable loss plus a server whose copy fails: the digest is the loss's alone, and consent proceeds.
+    await reviewedLocal("cm", "permissions: {filesystem: read-only}\nmcp:\n  a: {command: npx, args: [foo@1.2.3]}\n", {});
+    const caps = { interactive: { permissions: { filesystem: { mcp: [] } } } };
+    const clean = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cm" });
+    const digest = (clean as { lossDigest: string }).lossDigest;
+    expect(typeof digest).toBe("string");
+    tamperCopy("cm", (o) => o === "mcp:a");
+    const blocked = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cm" });
+    expect(blocked).toMatchObject({ ok: false, reason: "blocked", lossDigest: digest });
+    const ok = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cm", flags: { degradedConsent: digest } });
+    if (!ok.ok) throw new Error(ok.details.join());
+    expect(ok.input.skipped).toEqual([{ key: "mcp:a", reason: "dependency copy missing or changed; run suit review" }]);
+    expect(ok.input.launch).toEqual({});
+
+    // An optional hook turned off is not also assessed: one skipped entry, with the dependency reason.
+    await reviewedLocal("co", "hooks:\n  - event: stop\n    command: npx bar@1.2.3\n    optional: true\n", {});
+    const optional = tamperCopy("co", (o) => o.startsWith("hook:"));
+    const noHooks = makeFakeAdapter({ caps: { interactive: { surfaces: { hooks: { supported: false } } } } });
+    const r = await prepare({ ...base(), adapter: noHooks, spec: "co" });
+    if (!r.ok) throw new Error(r.details.join());
+    expect(r.input.skipped).toEqual([{ key: optional, reason: "dependency copy missing or changed; run suit review" }]);
+
+    // A required hook turned off by its dependency blocks on its own: no unsupported-hook loss, no digest.
+    await reviewedLocal("cr", "hooks:\n  - event: stop\n    command: npx baz@1.2.3\n", {});
+    const required = tamperCopy("cr", (o) => o.startsWith("hook:"));
+    const rb = await prepare({ ...base(), adapter: noHooks, spec: "cr" });
+    expect(rb).toEqual({ ok: false, reason: "blocked", details: [`${required}: dependency copy missing or changed; run suit review`] });
+
+    // A dependency block alongside a waivable loss: no digest, because consent can't unblock it.
+    await reviewedLocal("cb", "permissions: {filesystem: read-only}\nhooks:\n  - event: stop\n    command: npx qux@1.2.3\n", {});
+    const hb = tamperCopy("cb", (o) => o.startsWith("hook:"));
+    const both = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cb", flags: { degradedConsent: digest } });
+    expect(both).toMatchObject({ ok: false, reason: "blocked" });
+    expect((both as { details: string[] }).details).toContain(`${hb}: dependency copy missing or changed; run suit review`);
+    expect(both).not.toHaveProperty("lossDigest");
   });
 });

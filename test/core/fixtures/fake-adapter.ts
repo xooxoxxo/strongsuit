@@ -85,6 +85,8 @@ export interface FakeAdapterOptions {
   /** Puts a literal token into a file (`leak.txt`), an arg, or the env (`LEAK`). */
   leak?: { into: "file" | "arg" | "env"; token: string };
   validation?: ValidationResult;
+  /** What `probe()` reports as the validator; defaults to `validation.kind`, else `native`. */
+  validator?: ValidationResult["kind"];
   profile?: LoadProfile;
 }
 
@@ -119,7 +121,8 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
     async probe() {
       const capabilities = {} as Record<EntryPoint, CapabilityTable>;
       for (const e of ENTRY_POINTS) capabilities[e] = deepMerge(fakeCaps({ entryPoint: e }), over.caps?.[e]);
-      return { binary: "fake", version: "9.9.9", tested: over.tested ?? true, capabilities };
+      const validator = over.validator ?? over.validation?.kind ?? "native";
+      return { binary: "fake", version: "9.9.9", tested: over.tested ?? true, validator, capabilities };
     },
     async inventory() {
       return over.ambient ?? { items: [], hash: digestOf([]) };

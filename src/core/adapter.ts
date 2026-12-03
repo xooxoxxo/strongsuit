@@ -56,6 +56,12 @@ export interface ProbeResult {
   binary: string;
   version: string;
   tested: boolean;
+  /**
+   * The validator `validate` will use on this version: the harness's own
+   * (`native`) or a schema probe. Known before compile, so an untested
+   * version without a native validator is blocked without compiling.
+   */
+  validator: ValidationResult["kind"];
   capabilities: Record<EntryPoint, CapabilityTable>;
 }
 

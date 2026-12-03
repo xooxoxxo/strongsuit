@@ -7,9 +7,10 @@
  * `needs-review` before anything else runs); warn about live drift; resolve
  * and build from the snapshots; probe and inventory the harness; pick the
  * model; check every dependency the launch would run (prefetched copies, host
- * programs, scripts outside the suit tree); assess and classify support
- * (anything blocked returns before compile); compile; validate; check the
- * harness version; estimate the context cost.
+ * programs by their launch path, scripts outside the suit tree); assess and
+ * classify the suit as it will launch; block an untested version without a
+ * native validator (anything blocked returns before compile); compile;
+ * validate, with the validator the probe reported; estimate the context cost.
  *
  * Principle 7: a dependency failure turns its owner off. For an MCP server or
  * an optional hook that is a warning (a block with `--strict`); for a
@@ -99,23 +100,24 @@ function discoverLayers(
 }
 
 /**
- * A model problem names the suit file of the layer the model came from (the
- * last layer that sets one), not the `"model"` placeholder `resolveModel`
- * puts in the file slot.
+ * `resolveModel`'s error with the suit file of the layer the model came from
+ * (the last layer that sets one) in place of the `"model"` placeholder it
+ * puts in the file slot (carried from Task 7).
  */
-function modelProblem(text: string, resolved: ResolvedSuit, snapshots: Record<string, Snapshot>): string {
-  const prefix = "model: ";
-  if (!text.startsWith(prefix)) return text;
+function modelError(err: ManifestError, resolved: ResolvedSuit, snapshots: Record<string, Snapshot>): ManifestError {
   const layer = [...resolved.layers].reverse().find((l) => snapshots[l].body.manifest.model !== undefined);
-  return layer === undefined ? text : `${suitFile(layer)}: ${text.slice(prefix.length)}`;
+  if (layer === undefined) return err;
+  const problem = err.message.slice(`${err.file}: `.length);
+  return new ManifestError(suitFile(layer), err.field, problem);
 }
 
 /**
  * Why `records` (one owner's) can't launch as reviewed, or undefined:
  * - a prefetched package copy must still match its recorded tree hash (Q1);
- * - an installed program is looked up again: it must still be found at the
- *   path it was approved by, and that path must still resolve to the
- *   approved realpath (Q2);
+ * - an installed program is looked up again by the path launch runs
+ *   (`launchPath`, else `resolvedPath`), never through PATH: that path must
+ *   still resolve to the approved realpath (Q2). A different PATH at launch
+ *   changes nothing, because launch runs the absolute path;
  * - a script outside the suit tree must still have its reviewed content (Q2).
  * Scripts inside a suit tree run from the snapshot, which `loadSnapshot`
  * verified. A lookup that throws counts as a change (fail closed).
@@ -126,12 +128,15 @@ async function depProblem(records: DepRecord[], resolver: IntegrityResolver): Pr
   }
   for (const d of records) {
     if (d.status !== "pinned" || d.addedFor !== undefined) continue;
-    const host = d.kind === "host" && d.launchPath !== undefined;
+    const runs = d.launchPath ?? d.resolvedPath;
+    const host = d.kind === "host" && runs !== undefined;
     const script = d.kind === "script" && d.inTree === undefined && d.contentSha256 !== undefined;
     if (!host && !script) continue;
+    // A host is looked up by its explicit path, so PATH plays no part.
+    const lookup: DepRecord = host ? { ...d, spec: runs! } : d;
     let again: DepRecord[];
     try {
-      again = await resolver.resolve([d], { mode: "check", previous: [d], suitRoots: {} });
+      again = await resolver.resolve([lookup], { mode: "check", previous: [d], suitRoots: {} });
     } catch {
       again = [];
     }
@@ -141,7 +146,7 @@ async function depProblem(records: DepRecord[], resolver: IntegrityResolver): Pr
       now.status === "pinned" &&
       now.kind === d.kind &&
       now.resolvedPath === d.resolvedPath &&
-      (host ? now.launchPath === d.launchPath : now.contentSha256 === d.contentSha256);
+      (host || now.contentSha256 === d.contentSha256);
     if (!same) return `${host ? "program" : "script"} '${d.spec}' changed since review; run suit review`;
   }
   return undefined;
@@ -184,6 +189,24 @@ async function checkDeps(
   return { off, blocked, warnings };
 }
 
+/**
+ * The suit as it will launch: the owners in `off` removed from the merged
+ * manifest (with their hook origins and dependency records), so the
+ * assessment and its loss digest cover only what runs.
+ */
+function withoutOwners(suit: BuiltSuit, off: { key: string }[]): BuiltSuit {
+  if (off.length === 0) return suit;
+  const gone = new Set(off.map((o) => o.key.toLowerCase()));
+  const m = suit.resolved.manifest;
+  const mcp: typeof m.mcp = Object.create(null);
+  for (const name of Object.keys(m.mcp)) if (!gone.has(`mcp:${name}`.toLowerCase())) mcp[name] = m.mcp[name];
+  const keep = suit.resolved.hookOrigins.map((h) => !gone.has(`hook:${h.id}`.toLowerCase()));
+  const manifest = { ...m, mcp, hooks: m.hooks.filter((_, i) => keep[i]) };
+  const hookOrigins = suit.resolved.hookOrigins.filter((_, i) => keep[i]);
+  const deps = suit.deps.filter((d) => !gone.has(d.owner.toLowerCase()));
+  return { ...suit, resolved: { ...suit.resolved, manifest, hookOrigins }, deps };
+}
+
 export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   const strict = p.flags.strict === true;
   const resolver = p.resolver ?? defaultResolver();
@@ -209,6 +232,8 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   if (missing.length > 0) return { ok: false, reason: "needs-review", details: missing };
 
   // 4. Live drift: warned about; the build uses the reviewed snapshots.
+  // A warning even with --strict: build and launch use the verified
+  // snapshot, so drift can never make the launch fail open.
   for (const layer of reviewed) {
     const st = await reviewState(layer, read, resolver);
     if (st.state !== "drifted" && st.state !== "unavailable") continue;
@@ -244,28 +269,37 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   const ambient = await adapter.inventory(p.entryPoint, p.cwd);
 
   // 9. The model.
+  // Asked strictly so the problem arrives as a ManifestError; without
+  // --strict it is a warning and no model, as resolveModel itself does.
   let model: string | undefined;
   try {
-    const picked = resolveModel(resolved.manifest.model, adapter.harness, adapter, { strict });
-    model = picked.model;
-    warnings.push(...picked.warnings.map((w) => modelProblem(w, resolved, snapshots)));
+    model = resolveModel(resolved.manifest.model, adapter.harness, adapter, { strict: true }).model;
   } catch (err) {
-    if (err instanceof ManifestError) return invalid([modelProblem(message(err), resolved, snapshots)]);
-    throw err;
+    if (!(err instanceof ManifestError)) throw err;
+    const named = modelError(err, resolved, snapshots).message;
+    if (strict) return invalid([named]);
+    warnings.push(named);
   }
 
   // 10. Dependencies (decision Q1, Q2).
   const deps = await checkDeps(suit, resolver, strict);
   warnings.push(...deps.warnings);
 
-  // 11. Assess and classify. Anything blocked returns before compile.
-  const assessment = adapter.assess({ suit, caps, ambient, passthrough: p.passthrough, cwd: p.cwd });
-  const support = classifySupport(assessment, suit, adapter.harness, { strict, degradedConsent: p.flags.degradedConsent });
+  // 11. Assess and classify what launches. Anything blocked returns before
+  // compile. A dependency block can't be waived, so then no digest is offered.
+  const launching = withoutOwners(suit, deps.off);
+  const assessment = adapter.assess({ suit: launching, caps, ambient, passthrough: p.passthrough, cwd: p.cwd });
+  const support = classifySupport(assessment, launching, adapter.harness, { strict, degradedConsent: p.flags.degradedConsent });
   const blocked = [...deps.blocked, ...support.blocked.map((f) => f.message)];
   if (blocked.length > 0) {
-    return support.lossDigest === null
+    return support.lossDigest === null || deps.blocked.length > 0
       ? { ok: false, reason: "blocked", details: blocked }
       : { ok: false, reason: "blocked", details: blocked, lossDigest: support.lossDigest };
+  }
+
+  // 15a. An untested version with no native validator: blocked before compile.
+  if (!probe.tested && probe.validator === "schema-probe" && p.flags.allowUntested !== true) {
+    return { ok: false, reason: "blocked", details: [`v${probe.version} is untested and has no native validator; pass --allow-untested`] };
   }
   warnings.push(...support.warnings.map((f) => f.message));
 
@@ -297,13 +331,15 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   const validation = await adapter.validate(compiled.artifactDir, { args: compiled.args, env: compiled.env, notes: compiled.notes }, input);
   if (!validation.ok) return invalid(validation.messages.length > 0 ? validation.messages : [`${adapter.harness} validation failed`]);
 
-  // 15. A harness version strongsuit hasn't been tested on.
-  if (!probe.tested) {
-    if (validation.kind === "schema-probe" && p.flags.allowUntested !== true) {
-      return { ok: false, reason: "blocked", details: [`v${probe.version} is untested and has no native validator; pass --allow-untested`] };
-    }
-    notes.push({ level: "warn", code: "untested-version", message: `not yet tested on v${probe.version}` });
+  // 15b. The validator must be the one the probe reported (step 15a relied on it).
+  if (validation.kind !== probe.validator) {
+    return {
+      ok: false,
+      reason: "blocked",
+      details: [`${adapter.harness} validated with a ${validation.kind} validator, but its probe reported ${probe.validator}`],
+    };
   }
+  if (!probe.tested) notes.push({ level: "warn", code: "untested-version", message: `not yet tested on v${probe.version}` });
 
   // 16. Cost.
   const cost = estimateCost(input, adapter.loadProfile(p.entryPoint), p.schemas);
