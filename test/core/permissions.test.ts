@@ -31,6 +31,11 @@ describe("parsePermissions", () => {
     expect(() => perms({ tool_deny: ["Bash", { value: ["x"], governs: ["agent"] }] })).toThrow(/tool_deny/);
     expect(() => perms({ tool_deny: [""] })).toThrow(/tool_deny/);
     expect(() => perms({ tool_deny: "Bash" })).toThrow(/tool_deny/);
+    // L113: a padded name would be a silently dead deny.
+    for (const padded of [" Bash", "Bash ", "\tBash", "Bash\n"]) {
+      expect(() => perms({ tool_deny: [padded] }), JSON.stringify(padded)).toThrow(ManifestError);
+      expect(() => perms({ tool_deny: [{ value: [padded], governs: ["agent"] }] }), JSON.stringify(padded)).toThrow(/leading or trailing whitespace/);
+    }
   });
 
   it("absent and null give an empty object; null axes are omitted, never undefined", () => {

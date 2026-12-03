@@ -412,6 +412,13 @@ describe("dependency detection (plan Task 11)", () => {
       expect(d("perl", "-we", "print 1")).toHaveLength(1);
     });
 
+    it("perl -d (the debugger, -d:Mod, -dt:Mod) loads code the review can't see (L171)", () => {
+      for (const args of [["-d:Mod", "/opt/s.pl"], ["-dt:Mod", "/opt/s.pl"], ["-wd:Mod", "/opt/s.pl"], ["-d", "/opt/s.pl"]]) {
+        const got = d("perl", ...args);
+        expect(got.some((r) => r.status === "unknown-form" && (r.reason ?? "").includes("-d")), args.join(" ")).toBe(true);
+      }
+    });
+
     it("deno: only run, serve and eval subcommands, even after global flags", () => {
       expect(detectDeps("mcp:s", "deno", ["bundle", "x"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno bundle") });
       expect(detectDeps("mcp:s", "deno", ["-q", "task", "start"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno task") });

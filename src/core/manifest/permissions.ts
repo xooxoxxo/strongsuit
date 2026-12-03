@@ -144,6 +144,11 @@ function parseValue(axis: PermissionAxis, v: unknown, field: string, file: strin
     if (!Array.isArray(v) || !v.every((t) => typeof t === "string" && t.trim() !== "")) {
       throw new ManifestError(file, field, `${field} must be a list of non-empty tool names`);
     }
+    // A padded name never matches a tool: the deny would be silently dead.
+    const padded = (v as string[]).find((t) => t !== t.trim());
+    if (padded !== undefined) {
+      throw new ManifestError(file, field, `${field}: tool name ${JSON.stringify(padded)} has leading or trailing whitespace`);
+    }
     return sortedUnique(v as string[]);
   }
   if (typeof v !== "string" || !RANKS[axis].includes(v)) {

@@ -375,7 +375,8 @@ const SYNTAX: Record<string, InterpreterSyntax> = {
   },
   python: { value: ["-X", "-W", "-Q"], script: [], inline: ["-c"], python: true },
   ruby: { value: ["-I", "-C", "-E"], script: ["-r"], inline: ["-e"], cluster: true },
-  perl: { value: ["-I"], script: [], inline: ["-e", "-E"], codeLoading: ["-M", "-m"], cluster: true },
+  // perl -d runs the debugger, and -d:Mod / -dt:Mod load Devel::Mod.
+  perl: { value: ["-I"], script: [], inline: ["-e", "-E"], codeLoading: ["-M", "-m", "-d"], cluster: true },
   // php -c names an ini file, which can auto_prepend code.
   php: { value: ["-z"], script: ["-f", "-F"], inline: ["-r", "-B", "-R", "-E"], codeLoading: ["-d", "-c"] },
   sh: { value: ["-o", "-O", "+o", "+O"], script: [], inline: [], shell: true },
