@@ -187,6 +187,41 @@ describe("layer resolution: rulings and edges", () => {
     expect(Object.prototype.hasOwnProperty.call(merged.a, "__proto__")).toBe(true);
     expect(merged.a.b).toBe(1);
   });
+  it("strict refuses a repeated layer (Review Focus 4)", () => {
+    lib.base = {};
+    expect(() => resolveLayers(["base", "base"], load, { strict: true })).toThrow("layer 'base' listed twice; used once");
+  });
+  it("a skill name that differs only by case is the same key across layers", () => {
+    Object.assign(lib, { cs1: { skills: ["Foo"] }, cs2: { skills: ["foo"] } });
+    const r = resolveLayers(["cs1", "cs2"], load);
+    expect([r.manifest.skills, r.origins["skills:Foo"], r.alsoIn["skills:Foo"], r.origins["skills:foo"]]).toEqual([
+      ["Foo"],
+      "cs2",
+      ["cs1"],
+      undefined,
+    ]);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/'foo'.*cs2.*'Foo'.*cs1/);
+    expect(() => resolveLayers(["cs1", "cs2"], load, { strict: true })).toThrow(/'foo'.*'Foo'/);
+  });
+  it("an MCP server name that differs only by case is the same key across layers", () => {
+    Object.assign(lib, { cm1: { mcp: { GH: stdio("a") } }, cm2: { mcp: { gh: stdio("a") } } });
+    const r = resolveLayers(["cm1", "cm2"], load);
+    expect([Object.keys(r.manifest.mcp), r.origins["mcp:GH"], r.alsoIn["mcp:GH"], r.origins["mcp:gh"]]).toEqual([
+      ["GH"],
+      "cm2",
+      ["cm1"],
+      undefined,
+    ]);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/'gh'.*cm2.*'GH'.*cm1/);
+    expect(() => resolveLayers(["cm1", "cm2"], load, { strict: true })).toThrow(/'gh'.*'GH'/);
+  });
+  it("a rule that differs only by case moves to its later position under its first spelling", () => {
+    Object.assign(lib, { cr1: { rules: ["Style", "other"] }, cr2: { rules: ["style"] } });
+    const r = resolveLayers(["cr1", "cr2"], load);
+    expect([r.manifest.rules, r.origins["rules:Style"], r.alsoIn["rules:Style"]]).toEqual([["other", "Style"], "cr2", ["cr1"]]);
+  });
   it("does not mutate the loaded manifests", () => {
     const m1 = v2("n1", { skills: ["s"], x: { codex: { a: { b: 1 } } } });
     const m2 = v2("n2", { skills: ["s", "t"], x: { codex: { a: { c: 2 } } } });

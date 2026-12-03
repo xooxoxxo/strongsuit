@@ -68,7 +68,7 @@ interface Placed {
   loaded: LoadedLayer;
 }
 
-function expand(names: string[], load: LayerLoader, warnings: string[]): Placed[] {
+function expand(names: string[], load: LayerLoader, softError: (message: string) => void): Placed[] {
   const placed: Placed[] = [];
   const placedNames = new Set<string>();
   const stack: string[] = [];
@@ -88,7 +88,7 @@ function expand(names: string[], load: LayerLoader, warnings: string[]): Placed[
   const listed = new Set<string>();
   for (const name of names) {
     if (listed.has(name)) {
-      warnings.push(`layer '${name}' listed twice; used once`);
+      softError(`layer '${name}' listed twice; used once`);
       continue;
     }
     listed.add(name);
@@ -169,7 +169,11 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
   const strict = opts.strict === true;
   const allowWidening = opts.allowPermissionWidening === true;
   const warnings: string[] = [];
-  const placed = expand(names, load, warnings);
+  const softError = (message: string): void => {
+    if (strict) throw new Error(message);
+    warnings.push(message);
+  };
+  const placed = expand(names, load, softError);
   const layers = placed.map((p) => p.name);
   const id = layers.join("+");
 
@@ -190,15 +194,28 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
   const scalars: Partial<Record<ScalarField, { value: unknown; layer: string }>> = {};
   const visibility: { inherit?: string; auto_swap?: string } = {};
 
-  const softError = (message: string): void => {
-    if (strict) throw new Error(message);
-    warnings.push(message);
-  };
-  const claim = (key: string, layer: string): boolean => {
+  /** Folded `<kind>:<lowercased name>` → the first-seen spelling of that name. */
+  const spelling: Record<string, string> = Object.create(null);
+  /**
+   * Claims `<kind>:<name>` for `layer`. Names that differ only by case are the
+   * same key: the first-seen spelling is kept, and a case variant is a named
+   * clash (strict refuses). Returns the kept spelling and the earlier layer, if any.
+   */
+  const claim = (kind: string, name: string, layer: string): { shown: string; prev?: string } => {
+    const folded = `${kind}:${name.toLowerCase()}`;
+    const shown = (spelling[folded] ??= name);
+    const key = `${kind}:${shown}`;
     const prev = origins[key];
-    if (prev !== undefined) (alsoIn[key] ??= []).push(prev);
+    if (prev !== undefined) {
+      if (shown !== name) {
+        softError(
+          `${kind} '${name}' in ${layer} differs only by case from '${shown}' in ${prev}; treated as the same name '${shown}'`,
+        );
+      }
+      (alsoIn[key] ??= []).push(prev);
+    }
     origins[key] = layer;
-    return prev !== undefined;
+    return prev === undefined ? { shown } : { shown, prev };
   };
 
   placed.forEach(({ name: layer, loaded }, index) => {
@@ -206,24 +223,24 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
 
     for (const kind of FILE_KINDS) {
       for (const item of m[kind]) {
-        if (!claim(`${kind}:${item}`, layer)) lists[kind].push(item);
+        const { shown, prev } = claim(kind, item, layer);
+        if (prev === undefined) lists[kind].push(shown);
       }
     }
     for (const rule of m.rules) {
-      if (claim(`rules:${rule}`, layer)) lists.rules.splice(lists.rules.indexOf(rule), 1);
-      lists.rules.push(rule);
+      const { shown, prev } = claim("rules", rule, layer);
+      if (prev !== undefined) lists.rules.splice(lists.rules.indexOf(shown), 1);
+      lists.rules.push(shown);
     }
 
     for (const tag of m.tags) if (!tags.includes(tag)) tags.push(tag);
 
     for (const server of Object.keys(m.mcp)) {
-      const key = `mcp:${server}`;
-      const prev = origins[key];
-      if (prev !== undefined && !same(mcp[server], m.mcp[server])) {
-        softError(`mcp server '${server}' differs between ${prev} and ${layer}; using ${layer}'s`);
+      const { shown, prev } = claim("mcp", server, layer);
+      if (prev !== undefined && !same(mcp[shown], m.mcp[server])) {
+        softError(`mcp server '${shown}' differs between ${prev} and ${layer}; using ${layer}'s`);
       }
-      claim(key, layer);
-      mcp[server] = m.mcp[server];
+      mcp[shown] = m.mcp[server];
     }
 
     const ids = loaded.hookIds ?? hookOccurrenceIds(layer, m.hooks);
