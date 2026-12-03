@@ -162,6 +162,67 @@ describe("estimateCost", () => {
   });
 });
 
+describe("estimateCost, fix round 1", () => {
+  async function inputWithTwoServers(): Promise<CompileInput> {
+    const yaml = "mcp:\n  a: {command: node, args: ['--version']}\n  b: {command: node, args: ['--help']}\n";
+    return inputOf(await builtFrom({ m2: { yaml, skills: {} } }, "m2"));
+  }
+
+  it("one measured and one unmeasured server: the measured cost stays, the other is named", async () => {
+    const input = await inputWithTwoServers();
+    const schemas = { a: [{ tool: "t1", tokens: 5000 }, { tool: "t2", tokens: 200 }] };
+    const up = estimateCost(input, profile, schemas);
+    expect(up.breakdown.mcp).toBe(5200);
+    expect(up.tokens).toBe(5200);
+    expect(up.partial).toBe(true);
+    expect(up.notCounted).toEqual(["mcp:b tool schemas (not measured)"]);
+    expect(up.label).toBe("~5.2k tok partial · estimate: skills, rules, agents, commands, MCP; not counted: mcp:b tool schemas (not measured)");
+
+    const lazy = estimateCost(input, { ...profile, mcpSchemas: "lazy", eagerTools: ["t2"] }, schemas);
+    expect(lazy.breakdown.mcp).toBe(200);
+    expect(lazy.partial).toBe(false);
+    expect(lazy.notCounted).toEqual(["mcp:b tool schemas (loaded lazily)"]);
+  });
+
+  it("eagerTools accepts server:tool (that server only) and a bare tool (any server)", async () => {
+    const input = await inputWithTwoServers();
+    const schemas = { a: [{ tool: "t", tokens: 300 }], b: [{ tool: "t", tokens: 40 }, { tool: "u", tokens: 7 }] };
+    const lazy = (eagerTools: string[]): number | null => estimateCost(input, { ...profile, mcpSchemas: "lazy", eagerTools }, schemas).breakdown.mcp;
+    expect(lazy(["b:t"])).toBe(40);
+    expect(lazy(["t"])).toBe(340);
+    expect(lazy(["a:u", "b:u"])).toBe(7);
+  });
+
+  it("an inactive MCP server is not counted", async () => {
+    const input = await inputWithMcp("a");
+    const est = estimateCost({ ...input, suit: { ...input.suit, inactive: [{ key: "mcp:a", reason: "held" }] } }, profile);
+    expect(est.breakdown.mcp).toBe(0);
+    expect(est.partial).toBe(false);
+    expect(est.notCounted).toEqual([]);
+  });
+
+  it("the listing name is the frontmatter name when it is a non-empty string, else the component name", async () => {
+    writeLibraryFile("agents", "ag", { "ag.md": "---\nname: a-much-longer-name\ndescription: dd\n---\n" });
+    writeLibraryFile("commands", "cm", { "cm.md": "---\nname: ''\ndescription: dd\n---\n" });
+    const yaml = "skills: [sk]\nagents: [ag]\ncommands: [cm]\n";
+    const input = inputOf(await builtFrom({ n: { yaml, skills: { sk: skillMd("skill-display-name", "dd", "") } } }, "n"));
+    const est = estimateCost(input, profile);
+    expect(est.breakdown.skills).toBe(Math.ceil(("skill-display-name".length + 2) / 4));
+    expect(est.breakdown.agents).toBe(Math.ceil(("a-much-longer-name".length + 2) / 4));
+    expect(est.breakdown.commands).toBe(Math.ceil((2 + 2) / 4));
+  });
+
+  it("a skill with no SKILL.md in its tree is not counted and makes the estimate partial", async () => {
+    const input = await inputWithSkill("sk", "dd", "body");
+    const empty = fs.mkdtempSync(path.join(libraryDir(), "empty-"));
+    const t = input.suit.trees["skills:sk"];
+    const est = estimateCost({ ...input, suit: { ...input.suit, trees: { "skills:sk": { ...t, root: empty } } } }, profile);
+    expect(est.breakdown.skills).toBe(0);
+    expect(est.partial).toBe(true);
+    expect(est.notCounted).toEqual(["skills:sk (no description file)"]);
+  });
+});
+
 describe("formatTokens", () => {
   it("formats tokens", () => expect([950, 1800, 12000].map(formatTokens)).toEqual(["~950 tok", "~1.8k tok", "~12k tok"]));
   it("rounds to one decimal under 10k and whole thousands above", () =>
@@ -174,4 +235,6 @@ describe("formatTokens", () => {
       "~10k tok",
       "~10k tok",
     ]));
+  it("rounds below 1000 to an integer and clamps negatives to 0", () =>
+    expect([12.4, 999.4, 999.6, -5].map(formatTokens)).toEqual(["~12 tok", "~999 tok", "~1k tok", "~0 tok"]));
 });

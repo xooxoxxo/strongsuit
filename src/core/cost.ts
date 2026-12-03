@@ -41,9 +41,13 @@ const LAZY = "MCP tool schemas (loaded lazily)";
 // units); rule files, which load whole, in bytes. Both divided by 4.
 const listing = (name: string, desc: string): number => Math.ceil((name.length + desc.length) / 4);
 
-function description(file: string): string {
-  const d = readFrontmatter(file).description;
-  return typeof d === "string" ? d : "";
+/** The listed name (frontmatter `name` when a non-empty string, else the component name) and description. */
+function listed(file: string, component: string): { name: string; desc: string } {
+  const fm = readFrontmatter(file);
+  return {
+    name: typeof fm.name === "string" && fm.name !== "" ? fm.name : component,
+    desc: typeof fm.description === "string" ? fm.description : "",
+  };
 }
 
 function isFile(p: string): boolean {
@@ -55,13 +59,14 @@ function isFile(p: string): boolean {
 }
 
 /**
- * The file holding an agent's or command's frontmatter: the single-file root
- * itself, else `<dir>/<name>.md`, else `<dir>/AGENT.md` or `COMMAND.md`.
+ * The file holding a component's frontmatter. A skill: `SKILL.md`. An agent
+ * or command: the single-file root itself, else `<dir>/<name>.md`, else
+ * `<dir>/AGENT.md` or `COMMAND.md`.
  */
-function describedBy(root: string, name: string, main: "AGENT.md" | "COMMAND.md"): string | undefined {
-  if (isFile(root)) return root;
-  for (const candidate of [path.join(root, `${name}.md`), path.join(root, main)]) if (isFile(candidate)) return candidate;
-  return undefined;
+function describedBy(root: string, name: string, kind: "skills" | "agents" | "commands"): string | undefined {
+  const candidates = kind === "skills" ? ["SKILL.md"] : [`${name}.md`, kind === "agents" ? "AGENT.md" : "COMMAND.md"];
+  if (kind !== "skills" && isFile(root)) return root;
+  return candidates.map((c) => path.join(root, c)).find(isFile);
 }
 
 /** Bytes of every `.md` file in a rule tree (a single `<name>.md` file or a directory). */
@@ -83,20 +88,22 @@ export function estimateCost(input: CompileInput, profile: LoadProfile, schemas?
   for (const key of Object.keys(input.suit.trees)) {
     if (!delivered(key)) continue;
     const t = input.suit.trees[key];
-    if (t.kind === "skills") {
-      const md = path.join(t.root, "SKILL.md");
-      const desc = isFile(md) ? description(md) : "";
-      skills += listing(t.name, desc.slice(0, profile.skillDescCap));
-    } else if (t.kind === "rules") {
+    if (t.kind === "rules") {
       if (profile.rules === "full") rules += Math.ceil(ruleBytes(t.root, t.name) / 4);
-    } else if ((t.kind === "agents" && profile.agents === "description") || (t.kind === "commands" && profile.commands === "description")) {
-      const file = describedBy(t.root, t.name, t.kind === "agents" ? "AGENT.md" : "COMMAND.md");
-      if (file === undefined) {
-        notCounted.push(`${key} (no description file)`);
-        partial = true;
-        continue;
-      }
-      const n = listing(t.name, description(file));
+      continue;
+    }
+    if ((t.kind === "agents" && profile.agents === "none") || (t.kind === "commands" && profile.commands === "none")) continue;
+    const file = describedBy(t.root, t.name, t.kind);
+    if (file === undefined) {
+      notCounted.push(`${key} (no description file)`);
+      partial = true;
+      continue;
+    }
+    const { name, desc } = listed(file, t.name);
+    if (t.kind === "skills") {
+      skills += listing(name, desc.slice(0, profile.skillDescCap));
+    } else {
+      const n = listing(name, desc);
       if (t.kind === "agents") agents += n;
       else commands += n;
     }
@@ -104,27 +111,35 @@ export function estimateCost(input: CompileInput, profile: LoadProfile, schemas?
   if (profile.skillListingBudget !== undefined) skills = Math.min(skills, profile.skillListingBudget);
   if (profile.rulesBudget !== undefined) rules = Math.min(rules, profile.rulesBudget);
 
-  // MCP: a server with known schemas costs every tool upfront, or only its
-  // eager tools when lazy. An unmeasured server makes an upfront estimate
-  // partial (mcp: null); lazily it costs nothing at session start.
-  let mcp: number | null = 0;
-  let unmeasured = false;
+  // MCP, per server: known schemas cost every tool upfront, or only the
+  // eager tools when lazy. An unmeasured server is named in notCounted (and
+  // makes an upfront estimate partial); when no server is measured, `mcp` is
+  // null upfront (0 lazily) with one generic entry.
+  // An eagerTools entry is "server:tool" (that server only) or "tool" (any server).
+  const upfront = profile.mcpSchemas === "upfront";
+  const eager = (server: string, tool: string): boolean => profile.eagerTools.includes(tool) || profile.eagerTools.includes(`${server}:${tool}`);
+  let measuredSum = 0;
+  let measured = 0;
+  const unmeasured: string[] = [];
   for (const server of Object.keys(input.suit.resolved.manifest.mcp)) {
     if (!delivered(`mcp:${server}`)) continue;
     const tools = schemas !== undefined && Object.hasOwn(schemas, server) ? schemas[server] : undefined;
     if (tools === undefined) {
-      unmeasured = true;
+      unmeasured.push(server);
       continue;
     }
-    const counted = profile.mcpSchemas === "upfront" ? tools : tools.filter((t) => profile.eagerTools.includes(t.tool));
-    mcp += counted.reduce((sum, t) => sum + t.tokens, 0);
+    measured++;
+    measuredSum += tools.filter((t) => upfront || eager(server, t.tool)).reduce((sum, t) => sum + t.tokens, 0);
   }
-  if (unmeasured && profile.mcpSchemas === "upfront") {
-    mcp = null;
-    partial = true;
-    notCounted.push(NOT_MEASURED);
-  } else if (unmeasured) {
-    notCounted.push(LAZY);
+  let mcp: number | null = measuredSum;
+  if (unmeasured.length > 0) {
+    if (upfront) partial = true;
+    if (measured === 0) {
+      if (upfront) mcp = null;
+      notCounted.push(upfront ? NOT_MEASURED : LAZY);
+    } else {
+      for (const server of unmeasured) notCounted.push(`mcp:${server} tool schemas (${upfront ? "not measured" : "loaded lazily"})`);
+    }
   }
 
   const tokens = skills + rules + agents + commands + (mcp ?? 0);
@@ -138,8 +153,9 @@ export function estimateCost(input: CompileInput, profile: LoadProfile, schemas?
   return { tokens, partial, breakdown: { skills, rules, agents, commands, mcp }, notCounted, label };
 }
 
-/** 950 → "~950 tok"; 1050 → "~1.1k tok"; 1800 → "~1.8k tok"; 12000 → "~12k tok". */
-export function formatTokens(n: number): string {
+/** Negatives clamp to 0; 950 → "~950 tok"; 1050 → "~1.1k tok"; 1800 → "~1.8k tok"; 12000 → "~12k tok". */
+export function formatTokens(tokens: number): string {
+  const n = Math.max(0, Math.round(tokens));
   if (n < 1000) return `~${n} tok`;
   const tenths = Math.round(n / 100);
   if (tenths < 100) return `~${tenths % 10 === 0 ? tenths / 10 : (tenths / 10).toFixed(1)}k tok`;
