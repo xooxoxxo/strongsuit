@@ -5,11 +5,11 @@ import {
   type Harness,
   ManifestError,
   type ManifestV2,
-  type Permissions,
 } from "./types.js";
 import { parseHooks } from "./hooks.js";
 import { parseMcpMap } from "./mcp.js";
 import { parseModel } from "./model.js";
+import { parsePermissions } from "./permissions.js";
 import { checkSecretRefs } from "./secrets.js";
 
 const TOP_KEYS = new Set([
@@ -88,7 +88,7 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     rules: [],
     mcp: parseMcpMap(doc.mcp, file),
     hooks: parseHooks(doc.hooks, file),
-    permissions: stubPermissions(doc.permissions, file),
+    permissions: parsePermissions(doc.permissions, file),
     x,
   };
 
@@ -145,15 +145,4 @@ function parseTags(v: unknown, file: string): string[] {
 function parseExtends(v: unknown, file: string): string[] {
   if (v === undefined || v === null) return [];
   return checkNameList(typeof v === "string" ? [v] : v, "extends", file);
-}
-
-// Stub until Task 6 (permissions) lands. It accepts only empty values and
-// refuses anything it can't check yet: silently dropping a restriction would fail open.
-
-function stubPermissions(v: unknown, file: string): Permissions {
-  if (v !== undefined && v !== null) {
-    if (!isPlainObject(v)) throw new ManifestError(file, "permissions", "permissions must be a mapping");
-    if (Object.keys(v).length > 0) throw new ManifestError(file, "permissions", "permissions are not supported yet");
-  }
-  return {};
 }

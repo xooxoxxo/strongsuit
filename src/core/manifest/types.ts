@@ -3,16 +3,14 @@
 import type { HookV2 } from "./hooks.js";
 import type { McpServerV2 } from "./mcp.js";
 import type { ModelSpec } from "./model.js";
+import type { Permissions } from "./permissions.js";
 
-export type { HookV2, McpServerV2, ModelSpec };
+export type { HookV2, McpServerV2, ModelSpec, Permissions };
 
 export const HARNESSES = ["claude", "codex", "agy", "gemini", "cursor", "opencode", "pi"] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export type FileKind = "skills" | "commands" | "agents" | "rules";
-
-// Stub, replaced by an `import type` from ./permissions.js once Task 6 lands.
-export type Permissions = Record<string, unknown>;
 
 export interface ManifestV2 {
   version: 2;
