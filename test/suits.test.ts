@@ -234,6 +234,40 @@ describe("suits.ts manifest schema + storage", () => {
       expect(suits.loadSuit("new-suit").components?.skills).toEqual(["fresh"]);
     });
 
+    it("saveSets preserves every non-skill field on update (description, mcp, hooks)", async () => {
+      const { suits, sets } = await loadModules(tempHome);
+
+      suits.saveSuit({
+        name: "rich",
+        description: "the whole outfit",
+        components: { skills: ["old"], mcp: [{ name: "server" }], hooks: [{ event: "SessionStart" }] },
+      });
+
+      sets.saveSets({ rich: ["updated"] });
+
+      const reloaded = suits.loadSuit("rich");
+      expect(reloaded.components?.skills).toEqual(["updated"]);
+      expect(reloaded.description).toBe("the whole outfit");
+      expect(reloaded.components?.mcp).toEqual([{ name: "server" }]);
+      expect(reloaded.components?.hooks).toEqual([{ event: "SessionStart" }]);
+    });
+
+    it("saveSets never deletes a suit whose manifest fails to load", async () => {
+      const { suits, sets, paths } = await loadModules(tempHome);
+
+      suits.saveSuit({ name: "healthy" });
+      const corruptDir = path.join(paths.SUITS_DIR, "corrupt");
+      fs.mkdirSync(corruptDir, { recursive: true });
+      fs.writeFileSync(path.join(corruptDir, "suit.yaml"), "name: [unclosed", "utf8");
+
+      // loadSets skips the corrupt suit, so a load-modify-save round trip
+      // omits it from the record — that must not delete it.
+      sets.saveSets(sets.loadSets());
+
+      expect(fs.existsSync(path.join(corruptDir, "suit.yaml"))).toBe(true);
+      expect(suits.suitExists("healthy")).toBe(true);
+    });
+
     it("saveSets with empty record deletes all suits", async () => {
       const { suits, sets } = await loadModules(tempHome);
 
