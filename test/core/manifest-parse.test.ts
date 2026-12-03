@@ -132,7 +132,7 @@ describe("parseManifestV2", () => {
     }
   });
 
-  it("accepts empty mcp/hooks/permissions; refuses content it can't check", () => {
+  it("accepts empty mcp/hooks/permissions; refuses content that fails its check", () => {
     const m = parse({ version: 2, name: "r", mcp: {}, hooks: [], permissions: {} });
     expect(m.mcp).toEqual({});
     expect(Object.getPrototypeOf(m.mcp)).toBeNull();
@@ -142,7 +142,8 @@ describe("parseManifestV2", () => {
     expect(() => parse({ version: 2, name: "r", hooks: {} })).toThrow(/hooks/);
     expect(() => parse({ version: 2, name: "r", mcp: { s: { command: "" } } })).toThrow(/mcp/);
     expect(() => parse({ version: 2, name: "r", hooks: [{ command: "x" }] })).toThrow(/hooks/);
-    expect(() => parse({ version: 2, name: "r", permissions: { shell: "deny" } })).toThrow(/permissions/);
+    expect(parse({ version: 2, name: "r", permissions: { shell: "deny" } }).permissions.shell?.agent).toBe("deny");
+    expect(() => parse({ version: 2, name: "r", permissions: { shell: "maybe" } })).toThrow(/permissions/);
     expect(() => parse({ version: 2, name: "r", model: 5 })).toThrow(/model/);
   });
 });

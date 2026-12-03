@@ -5,6 +5,7 @@ import { afterEach, beforeEach } from "vitest";
 import { libraryDir, suitsDir } from "../../src/core/home.js";
 import { makeWritableRecursive } from "../../src/core/publish.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
+import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 
 export { makeWritableRecursive };
@@ -79,4 +80,9 @@ export function stdio(command: string, args: string[] = [], env: Record<string, 
 /** A normalized portable hook: event `stop`, required, with `extra` laid over it. */
 export function hook(command: string, extra: Partial<HookV2> = {}): HookV2 {
   return { event: "stop", command, optional: false, ...extra };
+}
+
+/** Parsed portable permissions: `parsePermissions(doc, "f")`. */
+export function perms(doc: unknown): Permissions {
+  return parsePermissions(doc, "f");
 }
