@@ -1,0 +1,161 @@
+/**
+ * Complete-tree walk of a component. Review covers every entry this returns,
+ * so the walk is a security boundary: it never follows a link out of the
+ * root and never reads a host file. Paths are stored POSIX-style.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { digestOf, sha256Hex } from "./hash.js";
+
+export interface TreeEntry {
+  path: string;
+  type: "file" | "symlink" | "dir";
+  /** Files only: the exec bit, nothing else. */
+  mode?: "644" | "755";
+  sha256?: string;
+  size?: number;
+  /** Symlinks only: the link text as stored. */
+  target?: string;
+}
+
+/** A tree entry (or the root) that can't be part of a reviewed tree. */
+export class TreeError extends Error {
+  constructor(
+    public path: string,
+    message: string,
+  ) {
+    super(`${path}: ${message}`);
+    this.name = "TreeError";
+  }
+}
+
+export interface WalkOptions {
+  /** Entry name for a file root; default the root path's basename. */
+  logicalName?: string;
+  /**
+   * Dependency copies only (plan Task 12): an absolute or escaping link is
+   * recorded as a `symlink` entry, never followed, instead of refused.
+   */
+  recordExternalLinks?: boolean;
+}
+
+const toPosix = (p: string): string => (path.sep === "/" ? p : p.split(path.sep).join("/"));
+
+/** True when `p` is `dir` or below it (both absolute and resolved). */
+function within(dir: string, p: string): boolean {
+  const rel = path.relative(dir, p);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function byteOrder(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Reads a regular file without following a link swapped in after lstat
+ * (O_NOFOLLOW where the platform has it) and checks it is still a file.
+ */
+function fileEntry(abs: string, rel: string): TreeEntry {
+  const nofollow = fs.constants.O_NOFOLLOW ?? 0;
+  let fd: number;
+  try {
+    fd = fs.openSync(abs, fs.constants.O_RDONLY | nofollow);
+  } catch (err) {
+    throw new TreeError(rel, `can't be read (${(err as NodeJS.ErrnoException).code ?? String(err)})`);
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw new TreeError(rel, "changed type during the walk");
+    const data = fs.readFileSync(fd);
+    return {
+      path: rel,
+      type: "file",
+      mode: st.mode & 0o111 ? "755" : "644",
+      sha256: sha256Hex(data),
+      size: data.length,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Checks one inner link. A kept link is relative and resolves, without a
+ * loop, to an existing entry inside the root that is not an ancestor of the
+ * link. With `record`, an absolute or escaping link is accepted unfollowed;
+ * a broken or looping inner link is refused either way.
+ */
+function checkLink(realRoot: string, abs: string, rel: string, target: string, record: boolean): void {
+  if (path.isAbsolute(target) || path.win32.isAbsolute(target)) {
+    if (record) return;
+    throw new TreeError(rel, `link target '${target}' is absolute`);
+  }
+  if (!within(realRoot, path.resolve(path.dirname(abs), target))) {
+    if (record) return;
+    throw new TreeError(rel, `link target '${target}' escapes the component`);
+  }
+  let real: string;
+  try {
+    real = fs.realpathSync(abs);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP") throw new TreeError(rel, `link target '${target}' is a loop`);
+    if (code === "ENOENT" || code === "ENOTDIR") throw new TreeError(rel, `link target '${target}' is broken`);
+    throw new TreeError(rel, `link target '${target}' can't be resolved (${code ?? String(err)})`);
+  }
+  if (!within(realRoot, real)) {
+    // The lexical target is inside, but another link on the way leads out.
+    if (record) return;
+    throw new TreeError(rel, `link target '${target}' escapes the component through another link`);
+  }
+  if (within(real, path.dirname(abs))) {
+    throw new TreeError(rel, `link target '${target}' is a loop (it points at a directory containing the link)`);
+  }
+}
+
+function walkDir(realRoot: string, dir: string, prefix: string, record: boolean, out: TreeEntry[]): void {
+  for (const name of fs.readdirSync(dir).sort(byteOrder)) {
+    const abs = path.join(dir, name);
+    const rel = prefix ? `${prefix}/${name}` : name;
+    const st = fs.lstatSync(abs);
+    if (st.isSymbolicLink()) {
+      const target = fs.readlinkSync(abs);
+      checkLink(realRoot, abs, rel, target, record);
+      out.push({ path: rel, type: "symlink", target: toPosix(target) });
+    } else if (st.isDirectory()) {
+      out.push({ path: rel, type: "dir" });
+      walkDir(realRoot, abs, rel, record, out);
+    } else if (st.isFile()) {
+      out.push(fileEntry(abs, rel));
+    } else {
+      throw new TreeError(rel, "is a special file (not a regular file, directory or link)");
+    }
+  }
+}
+
+/**
+ * Walks the complete tree at `root` (realpathed first). A directory root
+ * yields every entry below it, sorted, depth-first; a file root yields one
+ * file entry named `logicalName`. Links are recorded, never followed.
+ */
+export function walkTree(root: string, opts: WalkOptions = {}): TreeEntry[] {
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch (err) {
+    throw new TreeError(root, `can't be resolved (${(err as NodeJS.ErrnoException).code ?? String(err)})`);
+  }
+  const st = fs.statSync(realRoot);
+  if (st.isFile()) return [fileEntry(realRoot, opts.logicalName ?? path.basename(root))];
+  if (!st.isDirectory()) throw new TreeError(root, "is a special file (not a regular file or directory)");
+  const out: TreeEntry[] = [];
+  walkDir(realRoot, realRoot, "", opts.recordExternalLinks === true, out);
+  return out;
+}
+
+/** Digest of a tree, independent of entry order. */
+export function treeHash(entries: TreeEntry[]): string {
+  const sorted = entries.map((e) => ({ ...e })).sort((a, b) => byteOrder(a.path, b.path));
+  return digestOf({ tree: 1, entries: sorted });
+}
