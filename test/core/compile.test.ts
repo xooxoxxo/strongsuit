@@ -1,0 +1,333 @@
+import { fork, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import type { Adapter } from "../../src/core/adapter.js";
+import { makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { cacheKey, compile, SecretInOutputError, type CompileResult } from "../../src/core/compile.js";
+import { canonicalJson, digestOf } from "../../src/core/hash.js";
+import { cacheDir, strongsuitHome } from "../../src/core/home.js";
+import { setReadOnlyModes } from "../../src/core/publish.js";
+import { treeHash, walkTree } from "../../src/core/tree.js";
+import { builtFrom, makeFakeAdapter, makeWritableRecursive, useTempHome } from "./helpers.js";
+
+const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "compile-worker.ts");
+const TOKEN = "ghp_supersecretvalue0123456789abcd";
+const KEY_RE = /^[0-9a-f]{64}$/;
+
+interface SampleOver {
+  mcp?: string;
+  launchArgs?: string[];
+  model?: string;
+}
+
+function inputOf(suit: BuiltSuit, over: SampleOver = {}): CompileInput {
+  return makeCompileInput({
+    suit,
+    harness: "claude",
+    harnessVersion: "1",
+    adapterVersion: "1.0.0",
+    entryPoint: "interactive",
+    skipped: [],
+    ambient: { items: [], hash: digestOf([]) },
+    launchArgs: over.launchArgs ?? [],
+    ...(over.model === undefined ? {} : { model: over.model }),
+  });
+}
+
+/** A reviewed one-layer suit with skill `s` (plus `over.mcp` lines under `mcp:`), as a CompileInput. */
+async function sampleInput(over: SampleOver = {}): Promise<CompileInput> {
+  const mcp = over.mcp === undefined ? "" : `mcp:\n${over.mcp}`;
+  const built = await builtFrom({ sample: { yaml: `skills: [s]\n${mcp}`, skills: { s: "a sample skill\n" } } }, "sample");
+  return inputOf(built, over);
+}
+
+const tmpNames = (): string[] => fs.readdirSync(cacheDir()).filter((n) => n.startsWith(".tmp-"));
+const badNames = (): string[] => fs.readdirSync(cacheDir()).filter((n) => n.startsWith(".bad-"));
+const keyNames = (): string[] => fs.readdirSync(cacheDir()).filter((n) => KEY_RE.test(n));
+
+/** What `fn` throws (undefined when it returns). */
+function caught(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+}
+
+/** The fake adapter with `edit` applied to its output. */
+function editedAdapter(edit: (out: ReturnType<Adapter["compile"]>) => void): Adapter {
+  const base = makeFakeAdapter();
+  return {
+    ...base,
+    compile(input, io) {
+      const out = base.compile(input, io);
+      edit(out);
+      return out;
+    },
+  };
+}
+
+describe("compile", () => {
+  useTempHome();
+  afterEach(() => {
+    delete process.env.GH_TOKEN;
+  });
+
+  it("rebuilds deterministically and reuses an identical entry", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r1 = compile(input, a);
+    const r2 = compile(input, a);
+    expect(r1.reused).toBe(false);
+    expect(r2).toMatchObject({ reused: true, key: r1.key, artifactDir: r1.artifactDir });
+    expect(a.calls.compile).toBe(2);
+    expect(tmpNames()).toEqual([]);
+    expect(r1.key).toBe(cacheKey(input));
+    expect(r1.key).toBe(input.hash);
+    expect(r1.artifactDir).toBe(path.join(cacheDir(), r1.key, "artifact"));
+    expect(r2.args).toEqual(r1.args);
+    // The adapter got finalDir, not the tmp dir.
+    expect(r1.args.slice(0, 2)).toEqual(["--suit-dir", r1.artifactDir]);
+    const entry = path.dirname(r1.artifactDir);
+    expect(fs.readdirSync(entry).sort()).toEqual(["artifact", "result.json"]);
+    const stored = JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8"));
+    expect(stored).toEqual({ args: r1.args, env: r1.env, notes: r1.notes, digest: treeHash(walkTree(r1.artifactDir)) });
+    expect(fs.readFileSync(path.join(entry, "result.json"), "utf8")).toBe(canonicalJson(stored));
+    expect(fs.readFileSync(path.join(r1.artifactDir, "skills", "s", "SKILL.md"), "utf8")).toBe("a sample skill\n");
+    if (process.platform !== "win32") {
+      expect(fs.statSync(path.join(r1.artifactDir, "suit.json")).mode & 0o222).toBe(0);
+      expect(fs.statSync(r1.artifactDir).mode & 0o222).toBe(0);
+      expect(fs.statSync(entry).mode & 0o222).toBe(0);
+    }
+  });
+
+  it("an entry changed together with its result.json and the index is still replaced (Codex 7)", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r = compile(input, a);
+    const entry = path.dirname(r.artifactDir);
+    makeWritableRecursive(entry);
+    fs.writeFileSync(path.join(r.artifactDir, "suit.json"), "tampered");
+    const digest = treeHash(walkTree(r.artifactDir));
+    const res = JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8"));
+    res.digest = digest;
+    fs.writeFileSync(path.join(entry, "result.json"), canonicalJson(res));
+    fs.writeFileSync(path.join(cacheDir(), "index.json"), canonicalJson({ [r.key]: { digest, lastUsed: "" } }));
+    expect(compile(input, a).reused).toBe(false);
+    expect(fs.readFileSync(path.join(r.artifactDir, "suit.json"), "utf8")).not.toBe("tampered");
+    expect(badNames().length).toBe(1);
+    // The replaced entry is kept, never deleted (a session may be reading it).
+    expect(fs.readFileSync(path.join(cacheDir(), badNames()[0], "artifact", "suit.json"), "utf8")).toBe("tampered");
+    const index = JSON.parse(fs.readFileSync(path.join(cacheDir(), "index.json"), "utf8"));
+    expect(index[r.key].digest).toBe(treeHash(walkTree(r.artifactDir)));
+    expect(index[r.key].digest).not.toBe(digest);
+  });
+
+  it("a read-only entry whose result.json alone differs is moved aside", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r = compile(input, a);
+    const entry = path.dirname(r.artifactDir);
+    makeWritableRecursive(entry);
+    const res = JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8"));
+    res.args = [...res.args, "--extra"];
+    fs.writeFileSync(path.join(entry, "result.json"), canonicalJson(res));
+    setReadOnlyModes(entry);
+    const again = compile(input, a);
+    expect(again.reused).toBe(false);
+    expect(again.args).toEqual(r.args);
+    expect(JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8")).args).toEqual(r.args);
+    expect(badNames().length).toBe(1);
+    expect(tmpNames()).toEqual([]);
+  });
+
+  it("an entry that is a link, or has an extra file, is moved aside and never followed", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r = compile(input, a);
+    const entry = path.dirname(r.artifactDir);
+    // Move the good entry away and leave a link to it in its place.
+    const elsewhere = path.join(strongsuitHome(), "elsewhere");
+    fs.chmodSync(entry, 0o755);
+    fs.renameSync(entry, elsewhere);
+    fs.symlinkSync(elsewhere, entry);
+    const viaLink = compile(input, a);
+    expect(viaLink.reused).toBe(false);
+    expect(fs.lstatSync(entry).isDirectory()).toBe(true);
+    expect(fs.existsSync(path.join(elsewhere, "artifact", "suit.json"))).toBe(true);
+    expect(badNames().length).toBe(1);
+
+    makeWritableRecursive(entry);
+    fs.writeFileSync(path.join(entry, "extra"), "x");
+    expect(compile(input, a).reused).toBe(false);
+    expect(fs.readdirSync(entry).sort()).toEqual(["artifact", "result.json"]);
+    expect(badNames().length).toBe(2);
+  });
+
+  it("reversed repeated overrides give different keys; the effective model reaches the artifact", async () => {
+    const a = makeFakeAdapter();
+    const built = await builtFrom({ sample: { yaml: "skills: [s]\n", skills: { s: "a sample skill\n" } } }, "sample");
+    const forward = inputOf(built, { launchArgs: ["-c", "a=1", "-c", "a=2"], model: "fake-fast" });
+    const reversed = inputOf(built, { launchArgs: ["-c", "a=2", "-c", "a=1"], model: "fake-fast" });
+    const rf = compile(forward, a);
+    const rr = compile(reversed, a);
+    expect(rf.key).not.toBe(rr.key);
+    expect(rf.artifactDir).not.toBe(rr.artifactDir);
+    expect(rf.reused).toBe(false);
+    expect(rr.reused).toBe(false);
+    expect(rf.args.slice(-4)).toEqual(["-c", "a=1", "-c", "a=2"]);
+    expect(rr.args.slice(-4)).toEqual(["-c", "a=2", "-c", "a=1"]);
+    expect(fs.readFileSync(path.join(rf.artifactDir, "model.txt"), "utf8")).toBe("fake-fast");
+    expect(keyNames().sort()).toEqual([rf.key, rr.key].sort());
+  });
+
+  it("keeps resolved secrets out of every file (Review Focus 3)", async () => {
+    process.env.GH_TOKEN = TOKEN;
+    const r = compile(await sampleInput({ mcp: "  gh: {command: jq, env: {GH_TOKEN: '${GH_TOKEN}'}}\n" }), makeFakeAdapter());
+    expect(r.env.GH_TOKEN).toEqual({ template: "${GH_TOKEN}", refs: [{ kind: "env", name: "GH_TOKEN" }] });
+    const files = walkTree(r.artifactDir).filter((x) => x.type === "file");
+    expect(files.length).toBeGreaterThan(0);
+    for (const e of files) expect(fs.readFileSync(path.join(r.artifactDir, e.path), "latin1")).not.toContain("ghp_super");
+    expect(fs.readFileSync(path.join(path.dirname(r.artifactDir), "result.json"), "latin1")).not.toContain("ghp_super");
+  });
+
+  it.each(["file", "arg", "env"] as const)("refuses an adapter leaking a token via %s and leaves no tmp", async (via) => {
+    const input = await sampleInput();
+    const err = caught(() => compile(input, makeFakeAdapter({ leak: { into: via, token: TOKEN } })));
+    expect(err).toBeInstanceOf(SecretInOutputError);
+    // The fake adapter's args are ["--suit-dir", finalDir, ...launchArgs, token].
+    expect((err as SecretInOutputError).where).toBe({ file: "file leak.txt", arg: "arg 2", env: "env LEAK" }[via]);
+    expect((err as Error).message).not.toContain("ghp_super");
+    expect(tmpNames()).toEqual([]);
+    expect(keyNames()).toEqual([]);
+  });
+
+  it("refuses a token in a note, a binary file scanned in full, and a session path in args or env", async () => {
+    const input = await sampleInput();
+    const session = path.join(strongsuitHome(), "sessions", "abc");
+    const cases: { adapter: Adapter; where: string }[] = [
+      { adapter: editedAdapter((o) => o.notes.push({ level: "info", code: "c", message: `see ${TOKEN}` })), where: "note 0" },
+      { adapter: editedAdapter((o) => o.args.push(`--log=${session}/log`)), where: `arg ${2 + input.launchArgs.length}` },
+      { adapter: editedAdapter((o) => (o.env.HOME_DIR = { literal: session })), where: "env HOME_DIR" },
+    ];
+    const binary: Adapter = {
+      ...makeFakeAdapter(),
+      compile(i, io) {
+        const out = makeFakeAdapter().compile(i, io);
+        // 2 MiB of non-UTF-8 bytes, then the token at the very end.
+        fs.writeFileSync(path.join(io.writeDir, "blob.bin"), Buffer.concat([Buffer.alloc(2 * 1024 * 1024, 0xff), Buffer.from(TOKEN, "latin1")]));
+        return out;
+      },
+    };
+    cases.push({ adapter: binary, where: "file blob.bin" });
+    for (const c of cases) {
+      const err = caught(() => compile(input, c.adapter));
+      expect(err).toBeInstanceOf(SecretInOutputError);
+      expect((err as SecretInOutputError).where).toBe(c.where);
+      expect((err as Error).message).not.toContain("ghp_super");
+    }
+    expect(tmpNames()).toEqual([]);
+    expect(keyNames()).toEqual([]);
+  });
+
+  it("binds the artifact placeholder in launch to finalDir before calling the adapter", async () => {
+    const input = await sampleInput({ mcp: "  gh: {command: jq, args: ['.']}\n" });
+    const withVar: CompileInput = {
+      ...input,
+      launch: { ...input.launch, "mcp:gh": { command: "${STRONGSUIT_ARTIFACT}/skills/s/run", args: ["${STRONGSUIT_ARTIFACT}/x"] } },
+    };
+    let seen: CompileInput["launch"] | undefined;
+    const base = makeFakeAdapter();
+    const spy: Adapter = {
+      ...base,
+      compile(i, io) {
+        seen = i.launch;
+        expect(io.finalDir).not.toBe(io.writeDir);
+        return base.compile(i, io);
+      },
+    };
+    const r = compile(withVar, spy);
+    expect(seen!["mcp:gh"]).toEqual({ command: `${r.artifactDir}/skills/s/run`, args: [`${r.artifactDir}/x`] });
+    // The caller's input is left as it was.
+    expect(withVar.launch["mcp:gh"].command).toBe("${STRONGSUIT_ARTIFACT}/skills/s/run");
+  });
+
+  it("removes the tmp dir when the adapter throws, and refuses a key that is not a digest", async () => {
+    const input = await sampleInput();
+    const throwing: Adapter = {
+      ...makeFakeAdapter(),
+      compile(_i, io) {
+        fs.mkdirSync(io.writeDir, { recursive: true });
+        fs.writeFileSync(path.join(io.writeDir, "half"), "x");
+        fs.chmodSync(io.writeDir, 0o555);
+        throw new Error("adapter broke");
+      },
+    };
+    expect(() => compile(input, throwing)).toThrow("adapter broke");
+    expect(tmpNames()).toEqual([]);
+    expect(() => cacheKey({ ...input, hash: "../escape" })).toThrow(/not a sha256 digest/);
+    expect(() => compile({ ...input, hash: "../escape" }, makeFakeAdapter())).toThrow(/not a sha256 digest/);
+    expect(fs.existsSync(path.join(cacheDir(), "..", "escape"))).toBe(false);
+  });
+
+  it("records each key in index.json with its digest, and rewrites an unreadable index", async () => {
+    const input = await sampleInput();
+    fs.mkdirSync(cacheDir(), { recursive: true });
+    fs.writeFileSync(path.join(cacheDir(), "index.json"), "{not json");
+    const r = compile(input, makeFakeAdapter());
+    const index = JSON.parse(fs.readFileSync(path.join(cacheDir(), "index.json"), "utf8"));
+    expect(Object.keys(index)).toEqual([r.key]);
+    expect(index[r.key].digest).toBe(treeHash(walkTree(r.artifactDir)));
+    expect(Number.isNaN(Date.parse(index[r.key].lastUsed))).toBe(false);
+    expect(fs.readdirSync(cacheDir()).filter((n) => n.startsWith("index.json") && n !== "index.json")).toEqual([]);
+  });
+});
+
+describe("compile across processes", () => {
+  useTempHome();
+
+  function startWorker(inputFile: string): ChildProcess {
+    return fork(WORKER, [inputFile], {
+      execPath: process.execPath,
+      execArgv: ["--import", "tsx"],
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+    });
+  }
+
+  function nextMessage(child: ChildProcess, match: (m: unknown) => boolean): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const onMsg = (m: unknown) => {
+        if (!match(m)) return;
+        child.off("message", onMsg);
+        child.off("exit", onExit);
+        resolve(m);
+      };
+      const onExit = (code: number | null) => reject(new Error(`worker exited (${code}) early`));
+      child.on("message", onMsg);
+      child.once("exit", onExit);
+    });
+  }
+
+  it("two compiles of one key: both succeed, one entry", async () => {
+    const input = await sampleInput();
+    const inputFile = path.join(strongsuitHome(), "input.json");
+    fs.writeFileSync(inputFile, JSON.stringify(input));
+    const workers = [startWorker(inputFile), startWorker(inputFile)];
+    await Promise.all(workers.map((w) => nextMessage(w, (m) => m === "ready")));
+    const replies = workers.map((w) => nextMessage(w, (m) => typeof m === "object" && m !== null && "ok" in m));
+    for (const w of workers) w.send("start");
+    const out = (await Promise.all(replies)) as { ok: boolean; result?: CompileResult; error?: string }[];
+    expect(out.map((o) => o.error)).toEqual([undefined, undefined]);
+    const [a, b] = out.map((o) => o.result!);
+    const { reused: ra, ...restA } = a;
+    const { reused: rb, ...restB } = b;
+    expect(restA).toEqual(restB);
+    expect([ra, rb].sort()).toEqual([false, true]);
+    expect(keyNames()).toEqual([input.hash]);
+    expect(badNames()).toEqual([]);
+    expect(tmpNames()).toEqual([]);
+  }, 30_000);
+});
