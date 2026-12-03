@@ -27,7 +27,7 @@ describe("home", () => {
   it("follows STRONGSUIT_HOME changes within one process", () => {
     expect(lockFilePath()).toBe(path.join(home(), "suit.lock"));
     process.env.STRONGSUIT_HOME = "/x/y";
-    expect(suitsDir()).toBe("/x/y/suits");
+    expect(suitsDir()).toBe(path.join("/x/y", "suits"));
   });
   it("defaults to ~/.strongsuit", () => {
     delete process.env.STRONGSUIT_HOME;
