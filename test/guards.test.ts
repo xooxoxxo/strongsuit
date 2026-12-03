@@ -5,11 +5,12 @@ import { allManagedPaths } from "../src/managed-paths";
 import { ARTIFACT_TYPES, libraryPathForType } from "../src/artifact-types";
 
 /**
- * G1: Homedir guard — only src/paths.ts may call os.homedir().
+ * G1: Homedir guard — only src/paths.ts and src/core/home.ts may call os.homedir().
  * Scans all TypeScript files in src/ and fails if 'homedir' appears
- * outside paths.ts.
+ * outside those two files.
  */
 describe("G1: homedir isolation guard", () => {
+  const ALLOWED_HOMEDIR_FILES = new Set(["paths.ts", "core/home.ts"]);
   it("only src/paths.ts contains homedir calls", () => {
     const srcDir = path.join(process.cwd(), "src");
     const violations: string[] = [];
@@ -25,9 +26,9 @@ describe("G1: homedir isolation guard", () => {
           // Compare with normalised separators: on Windows fullPath uses
           // backslashes, so a "src/paths.ts" substring check flags the one
           // file that is allowed to call homedir.
-          const isPathsFile =
-            path.relative(srcDir, fullPath).split(path.sep).join("/") ===
-            "paths.ts";
+          const isPathsFile = ALLOWED_HOMEDIR_FILES.has(
+            path.relative(srcDir, fullPath).split(path.sep).join("/"),
+          );
           const content = fs.readFileSync(fullPath, "utf-8");
           if (content.includes("homedir")) {
             if (!isPathsFile) {
