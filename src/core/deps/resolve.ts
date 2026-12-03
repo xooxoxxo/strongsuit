@@ -82,18 +82,32 @@ function isExecutableFile(p: string): boolean {
   }
 }
 
+/** Where programs are looked up: PATH, and on Windows the PATHEXT suffixes tried after the bare name. */
+interface ProgramSearch {
+  pathEnv: string;
+  exts: string[];
+}
+
+/** PATHEXT's suffixes on win32 (cmd's default when unset); none elsewhere. */
+function programExts(platform: NodeJS.Platform, pathExt: string | undefined): string[] {
+  if (platform !== "win32") return [];
+  return (pathExt || ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e.startsWith("."));
+}
+
 /**
  * A program: the command itself when it names a path, else the first PATH
- * hit. `launch` is that path as found (absolute, links not resolved);
- * `real` is its realpath.
+ * hit. On Windows a bare name is also tried with each PATHEXT suffix
+ * (`node` finds `node.exe`). `launch` is that path as found (absolute,
+ * links not resolved); `real` is its realpath.
  */
-function findProgram(command: string, pathEnv: string): { launch: string; real: string } | undefined {
+function findProgram(command: string, search: ProgramSearch): { launch: string; real: string } | undefined {
+  const names = [command, ...(path.extname(command) === "" ? search.exts.map((e) => `${command}${e}`) : [])];
   const candidates = /[\\/]/.test(command)
-    ? [command]
-    : pathEnv
+    ? names
+    : search.pathEnv
         .split(path.delimiter)
         .filter((d) => d !== "" && path.isAbsolute(d))
-        .map((d) => path.join(d, command));
+        .flatMap((d) => names.map((n) => path.join(d, n)));
   for (const c of candidates) {
     if (isExecutableFile(c)) {
       try {
@@ -139,8 +153,8 @@ function inTreeOf(real: string, suitRoots: Record<string, string>): string | und
  * refused. The interpreter of a pypi environment (`addedFor`) is only looked
  * up again: it is never launched directly.
  */
-function resolveHost(dep: DepRecord, pathEnv: string, suitRoots: Record<string, string>): DepRecord {
-  const found = findProgram(dep.spec, pathEnv);
+function resolveHost(dep: DepRecord, search: ProgramSearch, suitRoots: Record<string, string>): DepRecord {
+  const found = findProgram(dep.spec, search);
   if (found === undefined) return unpin(dep, "not found");
   const { contentSha256: _h, inTree: _t, launchPath: _l, ...rest } = dep;
   if (dep.addedFor !== undefined) return { ...rest, resolvedPath: found.real };
@@ -196,18 +210,21 @@ function fromPrevious(dep: DepRecord, previous: Map<string, DepRecord>): DepReco
   return v.ok ? prev : unpin(dep, `dependency copy ${v.reason}`);
 }
 
-export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?: string } = {}): IntegrityResolver {
+export function defaultResolver(
+  opts: { run?: Runner; fetch?: Fetcher; pathEnv?: string; platform?: NodeJS.Platform; pathExt?: string } = {},
+): IntegrityResolver {
   const run = opts.run ?? spawnRunner;
   const fetcher = opts.fetch ?? netFetch;
   return {
     async resolve(deps, o) {
       const pathEnv = opts.pathEnv ?? process.env.PATH ?? "";
+      const search: ProgramSearch = { pathEnv, exts: programExts(opts.platform ?? process.platform, opts.pathExt ?? process.env.PATHEXT) };
       const ctx: PrefetchContext = {
         run,
         fetch: fetcher,
         now: o.now ?? new Date(),
         allowYoungDeps: o.allowYoungDeps === true,
-        findProgram: (name) => findProgram(name, pathEnv)?.real,
+        findProgram: (name) => findProgram(name, search)?.real,
       };
       const previous = new Map((o.previous ?? []).map((p) => [p.key, p]));
       const out: DepRecord[] = new Array(deps.length);
@@ -232,7 +249,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
         }
         switch (dep.kind) {
           case "host":
-            out[i] = resolveHost(dep, pathEnv, o.suitRoots);
+            out[i] = resolveHost(dep, search, o.suitRoots);
             break;
           case "script":
             out[i] = resolveScript(dep, o.suitRoots);
@@ -246,7 +263,7 @@ export function defaultResolver(opts: { run?: Runner; fetch?: Fetcher; pathEnv?:
               out[i] = fromPrevious(dep, previous);
               if (out[i] === previous.get(dep.key)) {
                 // A carried-over host record (the interpreter) is looked up again: it must still be there.
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, pathEnv, o.suitRoots) : p);
+                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, search, o.suitRoots) : p);
               }
             } else {
               out[i] = await prefetchNpm(dep, ctx);

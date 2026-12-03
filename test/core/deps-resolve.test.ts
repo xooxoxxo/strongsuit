@@ -540,6 +540,22 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
   });
 
+  it("on win32 a bare command is also looked up with each PATHEXT suffix (node finds node.exe)", async () => {
+    const bin = path.join(outside(), "bin");
+    fs.mkdirSync(bin);
+    const exe = path.join(bin, "tool.EXE");
+    fs.writeFileSync(exe, "v1");
+    fs.chmodSync(exe, 0o755);
+    const win = defaultResolver({ pathEnv: bin, platform: "win32", pathExt: ".COM;.EXE" });
+    expect((await resolve(win, "tool", []))[0]).toMatchObject({ status: "pinned", launchPath: exe, resolvedPath: fs.realpathSync.native(exe) });
+    // An explicit path without its suffix too; elsewhere PATHEXT plays no part.
+    expect((await resolve(win, path.join(bin, "tool"), []))[0]).toMatchObject({ status: "pinned", launchPath: exe });
+    expect((await resolve(defaultResolver({ pathEnv: bin, platform: "linux", pathExt: ".EXE" }), "tool", []))[0]).toMatchObject({
+      status: "unpinned",
+      reason: "not found",
+    });
+  });
+
   it.skipIf(!posix)("a host found through a symlink launches by that path; the realpath stays the approval key", async () => {
     const realDir = path.join(outside(), "real");
     const venvBin = path.join(outside(), "venv", "bin");

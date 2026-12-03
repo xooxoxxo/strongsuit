@@ -639,7 +639,14 @@ describe("launch (decision Q1)", () => {
     const bound = bindArtifact(launch, dir, "win32");
     expect(bound["mcp:tool"].args[0]).toBe("C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js");
     expect(bound[scriptHook].command).toBe("/usr/bin/node 'C:/Users/someone/.strongsuit/cache/k/artifact/skills/s/run.js' --z");
-    expect(JSON.stringify(bound)).not.toContain("\\\\");
+    // Only artifact-bound values are converted: a deps copy path (mcp:gh) keeps its native form.
+    const values = (e: { command: string; args: string[]; cwd?: string; env?: Record<string, string> }): string[] => [e.command, ...e.args, ...(e.cwd === undefined ? [] : [e.cwd]), ...Object.values(e.env ?? {})];
+    for (const key of Object.keys(launch)) {
+      const before = values(launch[key]);
+      values(bound[key]).forEach((v, i) => {
+        if (before[i].includes(ARTIFACT_VAR)) expect(v, `${key} value ${i}`).not.toContain("\\");
+      });
+    }
     for (const bad of ["C:\\a'b", 'C:\\a"b', "C:\\a\nb", "C:\\a\rb", "C:\\a\0b"]) expect(() => bindArtifact(launch, bad, "win32")).toThrow("artifact dir");
   });
 
