@@ -1,0 +1,250 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { DepRecord } from "../../src/core/deps/detect.js";
+import { lockFilePath } from "../../src/core/home.js";
+import {
+  commitSuitLock,
+  LockConflictError,
+  LockUnreadableError,
+  originOf,
+  readLockV2,
+  recordLocalOrigin,
+  revisionOf,
+  type LockFileV2,
+  type Origin,
+  type SuitLock,
+} from "../../src/core/lock.js";
+import { useTempHome } from "./helpers.js";
+
+const H = "a".repeat(64);
+const entry = (over: Partial<Omit<SuitLock, "revision">> = {}): Omit<SuitLock, "revision"> => ({
+  origin: { kind: "unknown" } as Origin,
+  sourceManifestHash: H,
+  items: {},
+  deps: [],
+  inactive: [],
+  ...over,
+});
+
+function writeRaw(doc: unknown): void {
+  fs.writeFileSync(lockFilePath(), typeof doc === "string" ? doc : JSON.stringify(doc));
+}
+
+/** A lock with one suit `a` whose entry is `{revision: 1, ...entry(), ...over}`. */
+function lockWith(over: Record<string, unknown>): LockFileV2 {
+  return { version: 2, suits: { a: { revision: 1, ...entry(), ...over } as SuitLock } };
+}
+
+const ociDep: DepRecord = {
+  key: "dep:mcp:x:oci:ghcr.io/o/img@sha256:" + "b".repeat(64),
+  owner: "mcp:x",
+  kind: "oci",
+  spec: "ghcr.io/o/img@sha256:" + "b".repeat(64),
+  digest: "sha256:" + "b".repeat(64),
+  status: "pinned",
+};
+const npmDep: DepRecord = {
+  key: "dep:mcp:y:npm:pkg@1.0.0",
+  owner: "mcp:y",
+  kind: "npm",
+  spec: "pkg@1.0.0",
+  name: "pkg",
+  version: "1.0.0",
+  status: "pinned",
+  artifact: { id: "0123456789abcdef0123456789abcdef", treeHash: "c".repeat(64), entry: "node_modules/.bin/pkg" },
+};
+const scriptDep: DepRecord = {
+  key: "dep:hook:h1:script:/opt/x.sh",
+  owner: "hook:h1",
+  kind: "script",
+  spec: "/opt/x.sh",
+  status: "pinned",
+  resolvedPath: "/opt/x.sh",
+  contentSha256: "d".repeat(64),
+};
+
+describe("lock v2", () => {
+  const home = useTempHome();
+
+  it("missing vs unreadable vs structurally invalid (Review Focus 2)", () => {
+    expect(readLockV2()).toEqual({ state: "missing" });
+    fs.writeFileSync(lockFilePath(), '{"version":2,"suits":{"a":');
+    expect(readLockV2().state).toBe("unreadable");
+    fs.writeFileSync(
+      lockFilePath(),
+      JSON.stringify({
+        version: 2,
+        suits: { a: { ...entry(), revision: 1, origin: { kind: "local", createdBy: "suit new" }, snapshot: { suit: "../x", id: "1", digest: "zz" } } },
+      }),
+    );
+    expect(readLockV2().state).toBe("unreadable");
+    expect(originOf(readLockV2(), "a")).toBe("unknown");
+    expect(revisionOf(readLockV2(), "a")).toBeNull();
+    // An empty file is unreadable, never an empty valid lock.
+    fs.writeFileSync(lockFilePath(), "");
+    expect(readLockV2().state).toBe("unreadable");
+  });
+
+  it("unreadable carries an error message", () => {
+    writeRaw("garbage");
+    const r = readLockV2();
+    expect(r.state).toBe("unreadable");
+    if (r.state !== "unreadable") throw new Error("expected unreadable");
+    expect(r.error.length).toBeGreaterThan(0);
+    expect(home()).toBe(path.dirname(lockFilePath()));
+  });
+
+  it("each structural rule makes the lock unreadable", () => {
+    const bad: [string, unknown][] = [
+      ["version 1", { version: 1, suits: {} }],
+      ["no suits", { version: 2 }],
+      ["suits is an array", { version: 2, suits: [] }],
+      ["bad suit name", { version: 2, suits: { "../x": { revision: 1, ...entry() } } }],
+      ["negative revision", lockWith({ revision: -1 })],
+      ["fractional revision", lockWith({ revision: 1.5 })],
+      ["string revision", lockWith({ revision: "1" })],
+      ["origin kind", lockWith({ origin: { kind: "trusted" } })],
+      ["local createdBy", lockWith({ origin: { kind: "local", createdBy: "someone" } })],
+      ["remote without source", lockWith({ origin: { kind: "remote" } })],
+      ["remote ref not a string", lockWith({ origin: { kind: "remote", source: "s", ref: 1 } })],
+      ["short manifest hash", lockWith({ sourceManifestHash: "a".repeat(63) })],
+      ["uppercase manifest hash", lockWith({ sourceManifestHash: "A".repeat(64) })],
+      ["item hash", lockWith({ items: { "skills:s": { hash: "x", detail: "d", restriction: false, approvedAt: "t", via: "prompt" } } })],
+      ["item via", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "bulk" } } })],
+      ["item restriction", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: "no", approvedAt: "t", via: "prompt" } } })],
+      ["deps not a list", lockWith({ deps: {} })],
+      ["dep contentSha256", lockWith({ deps: [{ ...scriptDep, contentSha256: "d".repeat(10) }] })],
+      ["dep treeHash", lockWith({ deps: [{ ...npmDep, artifact: { ...npmDep.artifact, treeHash: "nothex" } }] })],
+      ["dep kind", lockWith({ deps: [{ ...npmDep, kind: "cargo" }] })],
+      ["inactive entry", lockWith({ inactive: [{ key: "mcp:x" }] })],
+      ["snapshot suit", lockWith({ snapshot: { suit: "../x", id: "1", digest: H } })],
+      ["snapshot id", lockWith({ snapshot: { suit: "a", id: "a/b", digest: H } })],
+      ["snapshot digest", lockWith({ snapshot: { suit: "a", id: "1", digest: "zz" } })],
+    ];
+    for (const [label, doc] of bad) {
+      writeRaw(doc);
+      expect({ label, state: readLockV2().state }).toEqual({ label, state: "unreadable" });
+    }
+  });
+
+  it("accepts a full valid lock; the 64-hex rule skips oci digests and artifact ids", () => {
+    const doc: LockFileV2 = {
+      version: 2,
+      suits: {
+        a: {
+          revision: 3,
+          origin: { kind: "remote", source: "https://example.com/suits.git", ref: "main", commit: "abc" },
+          sourceManifestHash: H,
+          items: { "skills:s": { hash: H, detail: "d", restriction: true, approvedAt: "2026-12-01T00:00:00.000Z", via: "prompt" } },
+          deps: [ociDep, npmDep, scriptDep],
+          inactive: [{ key: "mcp:z", reason: "literal secret" }],
+          snapshot: { suit: "a", id: "20261201-1", digest: "e".repeat(64) },
+        },
+      },
+    };
+    writeRaw(doc);
+    expect(readLockV2()).toEqual({ state: "ok", lock: doc });
+    expect(originOf(readLockV2(), "a")).toBe("remote");
+    expect(revisionOf(readLockV2(), "a")).toBe(3);
+    expect(originOf(readLockV2(), "missing-suit")).toBe("unknown");
+    expect(revisionOf(readLockV2(), "missing-suit")).toBeNull();
+  });
+
+  it("an empty sourceManifestHash is valid only in the pre-review local entry (C7)", () => {
+    const pre = { revision: 0, origin: { kind: "local", createdBy: "migrate" }, sourceManifestHash: "", items: {}, deps: [], inactive: [] };
+    writeRaw({ version: 2, suits: { a: pre } });
+    expect(readLockV2().state).toBe("ok");
+    expect(originOf(readLockV2(), "a")).toBe("local");
+    expect(revisionOf(readLockV2(), "a")).toBe(0);
+
+    const variants: [string, Record<string, unknown>][] = [
+      ["revision 1", { revision: 1 }],
+      ["unknown origin", { origin: { kind: "unknown" } }],
+      ["with items", { items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "prompt" } } }],
+      ["with deps", { deps: [scriptDep] }],
+      ["with inactive", { inactive: [{ key: "k", reason: "r" }] }],
+      ["with snapshot", { snapshot: { suit: "a", id: "1", digest: H } }],
+    ];
+    for (const [label, over] of variants) {
+      writeRaw({ version: 2, suits: { a: { ...pre, ...over } } });
+      expect({ label, state: readLockV2().state }).toEqual({ label, state: "unreadable" });
+    }
+  });
+
+  it("never overwrites an unreadable lock", () => {
+    fs.writeFileSync(lockFilePath(), "garbage");
+    expect(() => commitSuitLock("a", null, entry())).toThrow(LockUnreadableError);
+    expect(fs.readFileSync(lockFilePath(), "utf8")).toBe("garbage");
+    expect(() => recordLocalOrigin("a", "suit new")).toThrow(LockUnreadableError);
+    expect(fs.readFileSync(lockFilePath(), "utf8")).toBe("garbage");
+    try {
+      commitSuitLock("a", null, entry());
+    } catch (err) {
+      expect((err as LockUnreadableError).file).toBe(lockFilePath());
+    }
+  });
+
+  it("compare-and-set refuses a stale writer (Review Focus 2)", () => {
+    const r1 = commitSuitLock("a", null, entry());
+    expect(r1).toBe(1);
+    const r2 = commitSuitLock("a", r1, entry({ inactive: [{ key: "mcp:x", reason: "r" }] }));
+    expect(r2).toBe(2);
+    expect(() => commitSuitLock("a", r1, entry())).toThrow(LockConflictError);
+    expect(() => commitSuitLock("a", null, entry())).toThrow(LockConflictError);
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("expected ok");
+    expect(read.lock.suits.a.inactive).toEqual([{ key: "mcp:x", reason: "r" }]);
+    expect(read.lock.suits.a.revision).toBe(2);
+    try {
+      commitSuitLock("a", r1, entry());
+    } catch (err) {
+      expect(err).toBeInstanceOf(LockConflictError);
+      const e = err as LockConflictError;
+      expect([e.suit, e.expected, e.actual]).toEqual(["a", 1, 2]);
+    }
+    // A writer expecting an entry that does not exist is refused too.
+    expect(() => commitSuitLock("b", 1, entry())).toThrow(LockConflictError);
+  });
+
+  it("replaces the entry whole, keeps other suits, omits absent optionals, leaves no temp file", () => {
+    commitSuitLock("a", null, entry({ snapshot: { suit: "a", id: "1", digest: H }, inactive: [{ key: "k", reason: "r" }] }));
+    commitSuitLock("b", null, entry());
+    const r = commitSuitLock("a", 1, entry());
+    expect(r).toBe(2);
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("expected ok");
+    expect(read.lock.suits.a).toEqual({ revision: 2, ...entry() });
+    expect("snapshot" in read.lock.suits.a).toBe(false);
+    expect(read.lock.suits.b.revision).toBe(1);
+    expect(fs.readdirSync(home()).filter((n) => n.startsWith("suit.lock"))).toEqual(["suit.lock"]);
+  });
+
+  it("refuses to write an entry that would not read back", () => {
+    expect(() => commitSuitLock("a", null, entry({ sourceManifestHash: "" }))).toThrow(/sourceManifestHash/);
+    expect(() => commitSuitLock("a", null, entry({ snapshot: { suit: "a", id: "1", digest: "zz" } }))).toThrow(/digest/);
+    expect(fs.existsSync(lockFilePath())).toBe(false);
+  });
+
+  it("local origin only for a new entry", () => {
+    recordLocalOrigin("n", "suit new");
+    expect(originOf(readLockV2(), "n")).toBe("local");
+    expect(revisionOf(readLockV2(), "n")).toBe(0);
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("expected ok");
+    expect(read.lock.suits.n).toEqual({
+      revision: 0,
+      origin: { kind: "local", createdBy: "suit new" },
+      sourceManifestHash: "",
+      items: {},
+      deps: [],
+      inactive: [],
+    });
+    commitSuitLock("u", null, entry());
+    expect(() => recordLocalOrigin("u", "suit new")).toThrow(/already/);
+    expect(() => recordLocalOrigin("n", "migrate")).toThrow(/already/);
+    // The first review commits on top of the pre-review entry.
+    expect(commitSuitLock("n", 0, entry({ origin: { kind: "local", createdBy: "suit new" } }))).toBe(1);
+    expect(originOf(readLockV2(), "n")).toBe("local");
+  });
+});
