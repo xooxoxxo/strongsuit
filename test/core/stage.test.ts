@@ -1,0 +1,230 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
+import { sha256Hex } from "../../src/core/hash.js";
+import { stagingDir } from "../../src/core/home.js";
+import { ManifestError } from "../../src/core/manifest/types.js";
+import { discardStage, LiteralSecretError, stageSuit } from "../../src/core/stage.js";
+import { TreeError, treeHash, walkTree } from "../../src/core/tree.js";
+import { fakeResolver, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+
+/** C12: ENOENT-safe "nothing staged". */
+function staged(): string[] {
+  return fs.existsSync(stagingDir()) ? fs.readdirSync(stagingDir()) : [];
+}
+
+/** A quarantine root: `<root>/suit.yaml` plus `<root>/<kind>/<name>/…`. */
+function writeQuarantine(yaml: string, files: Record<string, string> = {}): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-q-"));
+  fs.writeFileSync(path.join(root, "suit.yaml"), yaml);
+  for (const [rel, body] of Object.entries(files)) {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  }
+  return root;
+}
+
+describe("stageSuit", () => {
+  const home = useTempHome();
+
+  it("staged bytes are what was hashed, even if the library changes afterwards (Review Focus 5)", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "reviewed" });
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    fs.writeFileSync(path.join(root, "SKILL.md"), "injected");
+    expect(fs.readFileSync(path.join(st.trees["skills:s"].root, "SKILL.md"), "utf8")).toBe("reviewed");
+    expect(st.trees["skills:s"].hash).toBe(treeHash(walkTree(st.trees["skills:s"].root)));
+    expect(st.trees["skills:s"]).toMatchObject({ kind: "skills", name: "s" });
+    expect(st.trees["skills:s"].entries).toEqual([
+      { path: "SKILL.md", type: "file", mode: "644", sha256: sha256Hex("reviewed"), size: 8 },
+    ]);
+    expect(path.dirname(st.dir)).toBe(stagingDir());
+    expect(st.trees["skills:s"].root.startsWith(st.dir + path.sep)).toBe(true);
+    expect(st).toMatchObject({ suit: "t", origin: "local", inactive: [], deps: [] });
+    expect(st.sourceManifestHash).toBe(sha256Hex(fs.readFileSync(path.join(home(), "suits", "t", "suit.yaml"))));
+  });
+
+  it("stages single-file components, nested dirs, exec bits and inner links", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "x", "bin/run.sh": "#!/bin/sh\n" });
+    const root = path.join(home(), "library", "skills", "s");
+    fs.chmodSync(path.join(root, "bin", "run.sh"), 0o755);
+    fs.symlinkSync("SKILL.md", path.join(root, "alias.md"));
+    fs.mkdirSync(path.join(home(), "library", "rules"), { recursive: true });
+    fs.writeFileSync(path.join(home(), "library", "rules", "r.md"), "rule");
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\nrules: [r]\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    const s = st.trees["skills:s"];
+    expect(s.entries.map((e) => [e.path, e.type])).toEqual([
+      ["SKILL.md", "file"],
+      ["alias.md", "symlink"],
+      ["bin", "dir"],
+      ["bin/run.sh", "file"],
+    ]);
+    expect(fs.readlinkSync(path.join(s.root, "alias.md"))).toBe("SKILL.md");
+    if (process.platform !== "win32") expect(s.entries[3].mode).toBe("755");
+    expect(s.hash).toBe(treeHash(walkTree(s.root)));
+    const r = st.trees["rules:r"];
+    expect(fs.readFileSync(r.root, "utf8")).toBe("rule");
+    expect(r.entries).toEqual([{ path: "r.md", type: "file", mode: "644", sha256: sha256Hex("rule"), size: 4 }]);
+    expect(r.hash).toBe(treeHash(walkTree(r.root)));
+  });
+
+  it("stages from a quarantine root", async () => {
+    const q = writeQuarantine("version: 2\nname: t\nskills: [s]\n", { "skills/s/SKILL.md": "q" });
+    try {
+      const st = await stageSuit("t", { kind: "quarantine", root: q }, "remote", fakeResolver);
+      expect(fs.readFileSync(path.join(st.trees["skills:s"].root, "SKILL.md"), "utf8")).toBe("q");
+      expect(st.sourceManifestHash).toBe(sha256Hex(fs.readFileSync(path.join(q, "suit.yaml"))));
+      expect(st.origin).toBe("remote");
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true });
+    }
+  });
+
+  it("a quarantine may not use adopted root links", async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-out-"));
+    fs.writeFileSync(path.join(outside, "SKILL.md"), "host file");
+    const q = writeQuarantine("version: 2\nname: t\nskills: [s]\n");
+    fs.mkdirSync(path.join(q, "skills"));
+    fs.symlinkSync(outside, path.join(q, "skills", "s"));
+    try {
+      await expect(stageSuit("t", { kind: "quarantine", root: q }, "remote", fakeResolver)).rejects.toThrow(TreeError);
+      await expect(stageSuit("t", { kind: "quarantine", root: q }, "remote", fakeResolver)).rejects.toThrow(
+        /component root is a link/,
+      );
+      expect(staged()).toEqual([]);
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a quarantine manifest whose name doesn't match", async () => {
+    const q = writeQuarantine("version: 2\nname: other\n");
+    try {
+      await expect(stageSuit("t", { kind: "quarantine", root: q }, "remote", fakeResolver)).rejects.toThrow(ManifestError);
+      expect(staged()).toEqual([]);
+    } finally {
+      fs.rmSync(q, { recursive: true, force: true });
+    }
+  });
+
+  it("an escaping link in a component is refused and the staging dir is cleaned up (Review Focus 1)", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    fs.symlinkSync("../../../suits", path.join(root, "leak"));
+    writeLibraryFile("skills", "a", { "SKILL.md": "a" });
+    writeSuit("t", "version: 2\nname: t\nskills: [a, s]\n");
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(/escapes the component/);
+    expect(staged()).toEqual([]);
+  });
+
+  it("remote literal secret throws before copying; local inactivates and redacts (Review Focus 3)", async () => {
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: node, env: {API_TOKEN: canary123}}\n");
+    await expect(stageSuit("t", { kind: "library" }, "unknown", fakeResolver)).rejects.toThrow(LiteralSecretError);
+    await expect(stageSuit("t", { kind: "library" }, "remote", fakeResolver)).rejects.toMatchObject({
+      paths: ["mcp.a.env.API_TOKEN"],
+    });
+    expect(staged()).toEqual([]);
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([{ key: "mcp:a", reason: expect.stringContaining("mcp.a.env.API_TOKEN") }]);
+    expect(st.manifest.mcp).toEqual({});
+    expect(st.warnings.some((w) => w.includes("mcp.a.env.API_TOKEN"))).toBe(true);
+    expect(JSON.stringify(st)).not.toContain("canary123");
+  });
+
+  it("a literal secret in a hook removes that hook and keeps whether it was required (C10)", async () => {
+    writeSuit(
+      "t",
+      "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H \"Authorization: Bearer canary123\" x'}\n  - {event: stop, command: jq ., optional: true}\n",
+    );
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([{ key: expect.stringMatching(/^hook:[0-9a-f]{16}$/), reason: expect.stringContaining("hooks[0].command"), required: true }]);
+    expect(st.manifest.hooks).toEqual([{ event: "stop", command: "jq .", optional: true }]);
+    expect(st.deps.map((d) => d.owner)).toEqual([expect.stringMatching(/^hook:/)]);
+    expect(st.deps[0]).toMatchObject({ kind: "host", spec: "jq", resolvedPath: "/usr/bin/jq" });
+    expect(JSON.stringify(st)).not.toContain("canary123");
+  });
+
+  it("a literal secret in an x- block inactivates the whole block", async () => {
+    writeSuit("t", "version: 2\nname: t\nx-claude:\n  env: {GITHUB_TOKEN: canary123}\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([{ key: "x:claude", reason: expect.stringContaining("x-claude.env.GITHUB_TOKEN") }]);
+    expect(st.manifest.x).toEqual({});
+    expect(JSON.stringify(st)).not.toContain("canary123");
+  });
+
+  it("unpinned or unknown-form deps inactivate only their owner", async () => {
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [gh-mcp]}\n  b: {command: node, args: [--version]}\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive.map((i) => i.key)).toEqual(["mcp:a"]);
+    expect(st.inactive[0].reason).toContain("gh-mcp");
+    expect(st.deps.find((d) => d.owner === "mcp:b")).toMatchObject({ resolvedPath: "/usr/bin/node" });
+    // Dependency-inactive owners stay in the manifest, so review can show them.
+    expect(Object.keys(st.manifest.mcp).sort()).toEqual(["a", "b"]);
+  });
+
+  it("prefetches pinned packages into depsDir(), outside the stage", async () => {
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [-y, gh-mcp@1.2.3]}\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver, { allowYoungDeps: true, now: new Date() });
+    expect(st.inactive).toEqual([]);
+    const dep = st.deps.find((d) => d.kind === "npm");
+    expect(dep).toMatchObject({ status: "pinned", owner: "mcp:a", artifact: { id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
+    expect(fs.existsSync(path.join(home(), "deps", dep!.artifact!.id))).toBe(true);
+    expect(fs.readdirSync(st.dir)).not.toContain("deps");
+  });
+
+  it("passes the live component roots as suitRoots", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
+    writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: 'bash ${path.join(root, "run.sh")}'}\n`);
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.deps.find((d) => d.kind === "script")).toMatchObject({ inTree: "skills:s/run.sh" });
+  });
+
+  it("a resolver failure removes the staging dir", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\nmcp:\n  b: {command: node}\n");
+    const boom: IntegrityResolver = {
+      async resolve() {
+        throw new Error("boom");
+      },
+    };
+    await expect(stageSuit("t", { kind: "library" }, "local", boom)).rejects.toThrow("boom");
+    expect(staged()).toEqual([]);
+  });
+
+  it("a missing component is inactive, not a crash", async () => {
+    writeSuit("t", "version: 2\nname: t\nskills: [ghost]\n");
+    expect((await stageSuit("t", { kind: "library" }, "local", fakeResolver)).inactive).toEqual([
+      { key: "skills:ghost", reason: "not in library" },
+    ]);
+  });
+
+  it("refuses x-block file references", async () => {
+    writeSuit("t", "version: 2\nname: t\nx-claude:\n  file: suit.yaml\n");
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(/can't reference files/);
+    expect(staged()).toEqual([]);
+  });
+
+  it("refuses x-block references to library paths, but not plain values", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    writeSuit("t", "version: 2\nname: t\nx-codex:\n  nested: [{p: skills/s/SKILL.md}]\n");
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(ManifestError);
+    writeSuit("t", "version: 2\nname: t\nx-codex:\n  model: gpt-5\n  n: 3\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.manifest.x).toEqual({ codex: { model: "gpt-5", n: 3 } });
+  });
+
+  it("discardStage removes the stage and nothing else", async () => {
+    writeLibraryFile("skills", "s", { "SKILL.md": "x" });
+    writeSuit("t", "version: 2\nname: t\nskills: [s]\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    discardStage(st);
+    expect(staged()).toEqual([]);
+    expect(fs.existsSync(path.join(home(), "library", "skills", "s", "SKILL.md"))).toBe(true);
+    expect(() => discardStage({ ...st, dir: path.join(home(), "library") })).toThrow(/not a staging dir/);
+    expect(fs.existsSync(path.join(home(), "library"))).toBe(true);
+  });
+});
