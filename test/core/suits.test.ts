@@ -33,7 +33,7 @@ describe("suit store", () => {
     writeSuit("old", "name: old\ncomponents:\n  skills: [a]\n  mcp:\n    - {name: gh, type: stdio, command: npx}\n  hooks:\n    - {event: PreToolUse, command: x}\n");
     const d = loadSuitDoc("old");
     expect(d).toMatchObject({ version: 1, readOnly: true });
-    expect(d.manifest.x.claude?.hooks).toEqual([{ event: "PreToolUse", command: "x" }]);
+    expect(d.manifest.x.claude?.hooks).toEqual({ PreToolUse: [{ hooks: [{ type: "command", command: "x" }] }] });
     expect(d.warnings).toContain("hooks is Claude-only in v1; moved to x-claude");
   });
 

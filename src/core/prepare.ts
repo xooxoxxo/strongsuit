@@ -25,7 +25,7 @@
  */
 
 import type { Adapter, CapabilityTable, EntryPoint, Note, ParsedArgs, ProbeResult } from "./adapter.js";
-import { buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "./build.js";
+import { buildSuit, makeCompileInput, nativeCommands, type BuiltSuit, type CompileInput } from "./build.js";
 import { compile, SecretInOutputError, type CompileResult } from "./compile.js";
 import { estimateCost, type CostEstimate, type SchemaInventory } from "./cost.js";
 import type { DepRecord } from "./deps/detect.js";
@@ -178,6 +178,8 @@ async function checkDeps(
   const owners = new Map<string, { key: string; required: boolean }>();
   for (const name of Object.keys(m.mcp)) owners.set(`mcp:${name}`.toLowerCase(), { key: `mcp:${name}`, required: false });
   suit.resolved.hookOrigins.forEach((h, i) => owners.set(`hook:${h.id}`.toLowerCase(), { key: `hook:${h.id}`, required: !m.hooks[i].optional }));
+  // Native hooks are restrictions (C10): a failing one blocks.
+  for (const c of nativeCommands(suit.resolved)) owners.set(c.owner.toLowerCase(), { key: c.owner, required: true });
   const inactive = new Set(suit.inactive.map((i) => i.key.toLowerCase()));
 
   const byOwner = new Map<string, DepRecord[]>();
@@ -261,7 +263,8 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   // 6. Resolve the layers from their snapshots.
   const load: LayerLoader = (name) => {
     if (!Object.prototype.hasOwnProperty.call(snapshots, name)) throw new Error(`layer '${name}': no reviewed snapshot`);
-    return { manifest: snapshots[name].body.manifest, hookIds: snapshots[name].body.hookIds };
+    const body = snapshots[name].body;
+    return { manifest: body.manifest, hookIds: body.hookIds, xHookIds: body.xHookIds };
   };
   let resolved: ResolvedSuit;
   try {

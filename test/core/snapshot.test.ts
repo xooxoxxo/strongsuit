@@ -19,6 +19,7 @@ describe("snapshots", () => {
   const body = (st: Stage): SnapshotBody => ({
     manifest: st.manifest,
     hookIds: st.hookIds,
+    xHookIds: st.xHookIds,
     deps: st.deps,
     inactive: st.inactive,
     sourceManifestHash: st.sourceManifestHash,

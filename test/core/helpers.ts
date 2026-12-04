@@ -229,7 +229,8 @@ export async function reviewedLayers(layers: Record<string, LayerFixture>): Prom
 export function snapshotLoader(snaps: Record<string, Snapshot>): LayerLoader {
   return (name) => {
     if (!Object.hasOwn(snaps, name)) throw new Error(`no reviewed snapshot for layer '${name}'`);
-    return { manifest: snaps[name].body.manifest, hookIds: snaps[name].body.hookIds };
+    const body = snaps[name].body;
+    return { manifest: body.manifest, hookIds: body.hookIds, xHookIds: body.xHookIds };
   };
 }
 

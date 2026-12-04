@@ -17,7 +17,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { canonicalJson, digestOf } from "./hash.js";
 import { snapshotsDir } from "./home.js";
-import { checkName, type FileKind } from "./manifest/types.js";
+import { checkName, type FileKind, type Harness } from "./manifest/types.js";
+import { nativeHookElements } from "./native-hooks.js";
 import { makeWritableRecursive, publishDir } from "./publish.js";
 import type { Snapshot, SnapshotBody, SnapshotRef } from "./snapshot-types.js";
 import { discardStage, type Stage } from "./stage.js";
@@ -172,7 +173,8 @@ export function snapshotDigest(stage: Stage, body: SnapshotBody, keepTrees: stri
  * Consumes the stage: it is discarded whether publication succeeds or not.
  *
  * Throws on a key the stage doesn't have, on `hookIds` that aren't
- * parallel to `manifest.hooks` or don't come from the stage (C11), when the
+ * parallel to `manifest.hooks` or don't come from the stage (C11), on
+ * `xHookIds` not parallel to the native hooks, when the
  * moved trees no longer match the digest, and (`PublishError`) when a
  * different or corrupt copy already sits at the target id.
  */
@@ -183,6 +185,11 @@ export function publishSnapshot(stage: Stage, approved: SnapshotBody, keepTrees:
     }
     for (const id of approved.hookIds) {
       if (!stage.hookIds.includes(id)) throw new Error(`snapshot body: hookIds names '${id}', which the stage doesn't have`);
+    }
+    for (const h of Object.keys(approved.xHookIds) as Harness[]) {
+      const n = nativeHookElements(approved.manifest.x[h]?.hooks).length;
+      const ids = approved.xHookIds[h]!;
+      if (ids.length !== n) throw new Error(`snapshot body: xHookIds has ${ids.length} ids for ${n} x-${h} hooks`);
     }
     const keys = [...new Set(keepTrees)].sort();
     const digest = snapshotDigest(stage, approved, keys);

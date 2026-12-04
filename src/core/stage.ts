@@ -29,8 +29,9 @@ import { launchProblem, type LaunchTarget } from "./launch-rules.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
 import { parseManifestV2 } from "./manifest/parse.js";
 import { findLiteralSecrets, redact, secretPolicy, TOKEN_PATTERN } from "./manifest/secrets.js";
-import { checkName, HARNESSES, ManifestError, type FileKind, type ManifestV2 } from "./manifest/types.js";
+import { checkName, HARNESSES, ManifestError, type FileKind, type Harness, type ManifestV2 } from "./manifest/types.js";
 import { convertV1ToV2 } from "./manifest/v1.js";
+import { CLAUDEMD_NEEDS_MIGRATE, nativeHookIds, readNativeHooks } from "./native-hooks.js";
 import { expandHome, hasDotDot, NOT_A_PATH_CODES, realPathOf, within } from "./owned-path.js";
 import { makeWritableRecursive } from "./publish.js";
 import { loadSuitDoc, suitFile, yamlErrorText } from "./suits.js";
@@ -72,6 +73,13 @@ export interface Stage {
   trees: Record<string, StagedTree>;
   /** Occurrence ids of `manifest.hooks`, parallel to it (item key `hook:<id>`). */
   hookIds: string[];
+  /**
+   * Per harness with an `x-<h>.hooks` block: `<suit>.<n>` for each of its
+   * native hooks (`nativeHookIds`). Item `xhook:<h>:<id>`; a native command
+   * is the owner `xhook:<h>:<id>:<k>`, held inactive under that key. A
+   * native hook held inactive refuses the suit at review (C10).
+   */
+  xHookIds: Partial<Record<Harness, string[]>>;
   deps: DepRecord[];
   inactive: InactiveOwner[];
   warnings: string[];
@@ -366,6 +374,22 @@ export async function stageSuit(
   // The default home counts too, even when STRONGSUIT_HOME points elsewhere; so does the cache (D7).
   const owned = [loaded.suitDir, strongsuitHome(), defaultStrongsuitHome(), strongsuitCache(), defaultStrongsuitCache()];
   refuseXFileRefs(manifest, [loaded.suitDir, libraryDir()], owned, manifestFile);
+  if (manifest.x.claude !== undefined && Object.prototype.hasOwnProperty.call(manifest.x.claude, "claudemd")) {
+    throw new ManifestError(manifestFile, "x-claude.claudemd", CLAUDEMD_NEEDS_MIGRATE);
+  }
+
+  // Native hooks: ids from this suit's own block; refusals held inactive (a restriction: the review refuses the suit).
+  const xHookIds: Partial<Record<Harness, string[]>> = {};
+  const nativeCommands: { owner: string; command: string }[] = [];
+  for (const h of HARNESSES) {
+    const block = manifest.x[h];
+    if (block === undefined || !Object.prototype.hasOwnProperty.call(block, "hooks")) continue;
+    const ids = nativeHookIds(name, block.hooks);
+    xHookIds[h] = ids;
+    const native = readNativeHooks(h, block.hooks, ids);
+    for (const r of native.refused) inactive.push({ key: r.item, reason: r.reason });
+    nativeCommands.push(...native.commands);
+  }
 
   // 4 and 5 create files: from here on every failure removes the stage.
   fs.mkdirSync(stagingDir(), { recursive: true });
@@ -421,6 +445,7 @@ export async function stageSuit(
       const key = `hook:${keptHookIds[i]}`;
       owners.push({ key, records: detectHookDeps(key, h.command) });
     });
+    for (const c of nativeCommands) owners.push({ key: c.owner, records: detectHookDeps(c.owner, c.command) });
     const resolveOpts: DepResolveOptions = { mode: "prefetch" };
     if (opts.allowYoungDeps !== undefined) resolveOpts.allowYoungDeps = opts.allowYoungDeps;
     if (opts.now !== undefined) resolveOpts.now = opts.now;
@@ -446,6 +471,8 @@ export async function stageSuit(
     const targets: { key: string; target: LaunchTarget; required: boolean }[] = [];
     for (const n of Object.keys(manifest.mcp)) targets.push({ key: `mcp:${n}`, target: { server: manifest.mcp[n] }, required: false });
     manifest.hooks.forEach((h, i) => targets.push({ key: `hook:${keptHookIds[i]}`, target: { hook: h.command }, required: !h.optional }));
+    // A native command that can't launch is held, not thrown: the review refuses it as a restriction.
+    for (const c of nativeCommands) targets.push({ key: c.owner, target: { hook: c.command }, required: false });
     for (const t of targets) {
       if (held.has(t.key)) continue;
       const problem = launchProblem(t.key, t.target, deps.filter((d) => d.owner === t.key), treeKeys);
@@ -462,6 +489,7 @@ export async function stageSuit(
       sourceManifestHash: loaded.rawHash,
       trees,
       hookIds: keptHookIds,
+      xHookIds,
       deps,
       inactive,
       warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings, ...depWarnings],

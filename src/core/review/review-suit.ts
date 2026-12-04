@@ -43,6 +43,7 @@ import { launchProblem } from "../launch-rules.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
 import type { Permissions } from "../manifest/permissions.js";
 import type { FileKind, Harness, HookV2, ManifestV2, McpServerV2, ModelSpec } from "../manifest/types.js";
+import { harnessOfNative, readNativeHooks } from "../native-hooks.js";
 import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError, type Snapshot } from "../snapshot.js";
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
 import { discardStage, stageSuit, type Stage, type StageSource, type StagedTree } from "../stage.js";
@@ -120,6 +121,12 @@ const NOT_APPROVED = "not approved";
 
 type BodyInactive = SnapshotBody["inactive"][number];
 
+/** A carried x-block (`x:<harness>`): the previous snapshot's block and its native hook ids; none when it had none. */
+interface XCarry {
+  block?: Record<string, unknown>;
+  ids?: string[];
+}
+
 /** The `settings` fields a carried `settings` item restores. */
 type SettingsFields = Pick<ManifestV2, "inherit" | "gateway" | "control_server" | "auto_swap">;
 const SETTINGS_FIELDS = ["inherit", "gateway", "control_server", "auto_swap"] as const;
@@ -133,9 +140,11 @@ const SETTINGS_FIELDS = ["inherit", "gateway", "control_server", "auto_swap"] as
  * `carry` (the `contentOnly` path) maps an item key to its previous approved
  * definition, which replaces the staged one: `mcp:<n>` a server, `hook:<id>`
  * a hook (already in `stage.manifest.hooks`), `x:<harness>` a whole x-block
- * (undefined: none), `permissions`, `settings` (its fields) and `manifest`
- * (`extends` and `model`). A carried owner takes its records from
- * `previousDeps`, and is never left out for the stage's reason. A carried file
+ * with its native hook ids (`XCarry`; no block: none), `permissions`, `settings` (its fields) and `manifest`
+ * (`extends` and `model`). A carried owner (a native command of a carried
+ * x-block included) takes its records from `previousDeps`, and is never left
+ * out for the stage's reason. The records of every native command kept go
+ * into the body with the other owners'. A carried file
  * is a key whose staged tree was already put back (`restoreTree`).
  */
 function approvedBody(
@@ -165,12 +174,17 @@ function approvedBody(
   });
 
   const x: ManifestV2["x"] = { ...src.x };
+  const xHookIds: SnapshotBody["xHookIds"] = { ...stage.xHookIds };
   for (const [key, value] of carry) {
     if (!key.startsWith("x:")) continue;
     const h = key.slice("x:".length) as Harness;
-    if (value === undefined) delete x[h];
-    else x[h] = value as Record<string, unknown>;
+    const was = value as XCarry;
+    if (was.block === undefined) delete x[h];
+    else x[h] = was.block;
+    if (was.ids === undefined) delete xHookIds[h];
+    else xHookIds[h] = was.ids;
   }
+  for (const h of Object.keys(xHookIds) as Harness[]) if (x[h] === undefined || !Object.hasOwn(x[h], "hooks")) delete xHookIds[h];
   manifest.x = x;
   if (carry.has("permissions")) manifest.permissions = carry.get("permissions") as Permissions;
   if (carry.has("settings")) {
@@ -186,9 +200,14 @@ function approvedBody(
   }
 
   const owners = new Set([...Object.keys(mcp).map((n) => `mcp:${n}`), ...hookIds.map((id) => `hook:${id}`)]);
+  for (const h of Object.keys(xHookIds) as Harness[]) {
+    for (const c of readNativeHooks(h, x[h]!.hooks, xHookIds[h]!).commands) owners.add(c.owner);
+  }
+  // A native command is carried with its whole x-block.
+  const carried = (owner: string): boolean => carry.has(owner.startsWith("xhook:") ? `x:${harnessOfNative(owner)}` : owner);
   const deps = [
-    ...stage.deps.filter((d) => owners.has(d.owner) && !carry.has(d.owner)),
-    ...previousDeps.filter((d) => owners.has(d.owner) && carry.has(d.owner)),
+    ...stage.deps.filter((d) => owners.has(d.owner) && !carried(d.owner)),
+    ...previousDeps.filter((d) => owners.has(d.owner) && carried(d.owner)),
   ];
   const inactive: BodyInactive[] = stageOff.map((i) =>
     i.required === undefined ? { key: i.key, reason: i.reason } : { key: i.key, reason: i.reason, required: i.required },
@@ -196,7 +215,7 @@ function approvedBody(
   inactive.push(...off);
   const keep: string[] = [];
   for (const kind of FILE_KINDS) for (const n of manifest[kind]) if (Object.hasOwn(stage.trees, `${kind}:${n}`)) keep.push(`${kind}:${n}`);
-  return { body: { manifest, hookIds, deps, inactive, sourceManifestHash: stage.sourceManifestHash }, keep };
+  return { body: { manifest, hookIds, xHookIds, deps, inactive, sourceManifestHash: stage.sourceManifestHash }, keep };
 }
 
 /**
@@ -210,13 +229,13 @@ function leftOut(key: string, reason: string, required = false): BodyInactive {
 
 /**
  * What refuses the suit before anything is decided, as `{ key, reason }`: a
- * restriction the stage holds inactive (C10: a required hook or an `x-`
- * block), and a refused pin on a restriction or `manifest` item whose bytes
+ * restriction the stage holds inactive (C10: a required hook, an `x-`
+ * block or a native hook), and a refused pin on a restriction or `manifest` item whose bytes
  * are unchanged (only a hand-edited lock holds one). Shared by `reviewSuit`
  * (which throws `RejectedRestrictionError`) and `inspectSuit` (which reports it).
  */
 export function blockersOf(stage: Stage, items: ReviewItemV2[], entry: SuitLock | undefined): { key: string; reason: string }[] {
-  const out = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:")).map((i) => ({ key: i.key, reason: i.reason }));
+  const out = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:") || i.key.startsWith("xhook:")).map((i) => ({ key: i.key, reason: i.reason }));
   for (const i of items) {
     const pin = entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, i.key) ? entry.items[i.key] : undefined;
     if (pin?.via === "refused" && pin.hash === i.hash && (i.restriction || i.type === "manifest")) out.push({ key: i.key, reason: NOT_APPROVED });
@@ -426,7 +445,15 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
         for (const f of SETTINGS_FIELDS) if (m?.[f] !== undefined) Object.assign(was, { [f]: m[f] });
         kept.carry.set(at, was);
       } else if (type === "manifest") kept.carry.set(at, m?.model === undefined ? { extends: m?.extends ?? [] } : { extends: m.extends, model: m.model });
-      else kept.carry.set(at, m?.x[at.slice("x:".length) as Harness]);
+      else {
+        // The whole block, with the native hook ids it was approved with (`xhook:<harness>:…` keys name the harness).
+        const h = at.slice("x:".length) as Harness;
+        const was: XCarry = {};
+        if (m?.x[h] !== undefined) was.block = m.x[h];
+        const ids = snap?.body.xHookIds?.[h];
+        if (ids !== undefined) was.ids = ids;
+        kept.carry.set(at, was);
+      }
       continue;
     }
     if (approvedBefore(key)) {
