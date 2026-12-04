@@ -26,8 +26,10 @@
  * tmp entry must hold exactly `artifact/` and `result.json`. Resolved literal-secret values from the stage are
  * never held by compile, so there is nothing else to look for here.
  *
- * `<cacheDir>/index.json` (`key → { digest, lastUsed }`) is written under a
- * file lock and only feeds milestone 6's prune.
+ * `cacheDir()` is `<cache>/artifacts` (D7; `strongsuitCache()`, under XDG by
+ * default). `<cacheDir>/index.json` (`key → { digest, lastUsed }`) sits
+ * beside the entries, never inside one: nothing is written into a sealed
+ * artifact. It is written under a file lock and only feeds `pruneCache`.
  */
 
 import { randomBytes } from "node:crypto";
@@ -208,9 +210,18 @@ function moveAside(entry: string): void {
   }
 }
 
-type IndexEntry = { digest: string; lastUsed: string };
+export type IndexEntry = { digest: string; lastUsed: string };
+
+/** `<cacheDir>/index.json`: beside the entries, never inside one. */
+export function cacheIndexPath(): string {
+  return path.join(cacheDir(), INDEX);
+}
 
 /** The index as stored; an unreadable or malformed one counts as empty (it is only a prune hint). */
+export function readCacheIndex(): Record<string, IndexEntry> {
+  return readIndex(cacheIndexPath());
+}
+
 function readIndex(file: string): Record<string, IndexEntry> {
   const out: Record<string, IndexEntry> = Object.create(null);
   let doc: unknown;
@@ -228,12 +239,12 @@ function readIndex(file: string): Record<string, IndexEntry> {
   return out;
 }
 
-/** Sets `key → { digest, lastUsed: now }` in the index, under its lock, with an atomic rename. */
-function recordInIndex(key: string, digest: string): void {
-  const file = path.join(cacheDir(), INDEX);
+/** Changes the index under its lock and writes it with an atomic rename. */
+function changeIndex(change: (index: Record<string, IndexEntry>) => void): void {
+  const file = cacheIndexPath();
   withFileLock(file, () => {
     const index = readIndex(file);
-    index[key] = { digest, lastUsed: new Date().toISOString() };
+    change(index);
     const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
     try {
       fs.writeFileSync(tmp, canonicalJson(index), { flag: "wx" });
@@ -242,6 +253,21 @@ function recordInIndex(key: string, digest: string): void {
       fs.rmSync(tmp, { force: true });
       throw err;
     }
+  });
+}
+
+/** Sets `key → { digest, lastUsed: now }` in the index. */
+function recordInIndex(key: string, digest: string): void {
+  changeIndex((index) => {
+    index[key] = { digest, lastUsed: new Date().toISOString() };
+  });
+}
+
+/** Forgets pruned entries (`pruneCache`). */
+export function dropFromIndex(keys: string[]): void {
+  if (keys.length === 0) return;
+  changeIndex((index) => {
+    for (const k of keys) delete index[k];
   });
 }
 

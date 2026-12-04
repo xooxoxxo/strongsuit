@@ -33,7 +33,7 @@ import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError } fr
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
 import { discardStage, stageSuit, type Stage, type StageSource } from "../stage.js";
 import { decide, type DecideOptions, type Pending } from "./decide.js";
-import { buildPlan, escapeText } from "./plan.js";
+import { buildPlan, escapeText, planOfSnapshot, type ReviewItemV2 } from "./plan.js";
 import { pendingFrom } from "./state.js";
 
 export interface ReviewSuitOptions {
@@ -133,17 +133,35 @@ function snapshotIntact(ref: SnapshotRef): boolean {
   }
 }
 
+/** What the entry's previous snapshot approved, loaded once. */
+interface Previous {
+  /** Its plan by item key: the approved details (the lock holds hashes only, D7). */
+  plan: Map<string, ReviewItemV2>;
+  /**
+   * Its permissions, which `decide` compares a permissions change with (D6):
+   * `{}` when there was no snapshot, undefined when it doesn't load and
+   * verify (then no change counts as narrowing).
+   */
+  permissions: Permissions | undefined;
+  warning?: string;
+}
+
 /**
- * The permissions of the entry's previous snapshot, which `decide` compares a
- * permissions change with (D6): `{}` when there was none, undefined when it
- * doesn't load and verify (then no change counts as narrowing).
+ * Loads the entry's previous snapshot with `planOfSnapshot`. A tampered or
+ * missing one (`SnapshotTamperError`), or one that can't be planned, is a
+ * warning: its details and permissions count as unknown. The details are a
+ * convenience (they fail open); unknown permissions make no change count as
+ * narrowing (that fails closed).
  */
-function previousPermissions(entry: SuitLock | undefined): Permissions | undefined {
-  if (entry?.snapshot === undefined) return {};
+function previousOf(entry: SuitLock | undefined): Previous {
+  if (entry?.snapshot === undefined) return { plan: new Map(), permissions: {} };
   try {
-    return loadSnapshot(entry.snapshot).body.manifest.permissions;
-  } catch {
-    return undefined;
+    const snap = loadSnapshot(entry.snapshot);
+    return { plan: new Map(planOfSnapshot(snap).map((i) => [i.key, i])), permissions: snap.body.manifest.permissions };
+  } catch (err) {
+    const why = err instanceof SnapshotTamperError ? "doesn't verify" : "can't be read";
+    const msg = err instanceof Error ? err.message : String(err);
+    return { plan: new Map(), permissions: undefined, warning: `the previous snapshot ${why} (${escapeText(msg)}); its details are unknown` };
   }
 }
 
@@ -181,15 +199,15 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
 
     // 3. Plan, and what is pending against the lock. Owners the stage holds
     // inactive are still listed: their pins are not removed.
+    // The previous snapshot, loaded once: the approved details, and the
+    // permissions a live permissions change is compared with (D6).
     const items = buildPlan(stage);
     const held = stage.inactive.map((i) => i.key);
-    const pending = pendingFrom(items, entry, held);
-    // D6: a live permissions change is compared with the previous snapshot's permissions.
+    const previous = previousOf(entry);
+    if (previous.warning !== undefined) warnings.push(previous.warning);
+    const pending = pendingFrom(items, entry, held, previous.plan);
     const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
-    if (perms !== undefined) {
-      const prev = previousPermissions(entry);
-      if (prev !== undefined) perms.previousPermissions = prev;
-    }
+    if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
 
     // 4. Decide: one batch for a local suit, one item at a time otherwise
     // (nothing is printed when nothing is pending).
@@ -227,7 +245,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       const old = pinnedBefore(item.key);
       if (d !== undefined) {
         // decide never approves with "refused" or "refused-noninteractive".
-        pins[item.key] = { hash: item.hash, detail: item.detail, restriction: item.restriction, approvedAt: now, via: d.via };
+        pins[item.key] = { hash: item.hash, restriction: item.restriction, approvedAt: now, via: d.via };
       } else if (old !== undefined) {
         pins[item.key] = old;
       } else if (!rejected.includes(item.key)) {

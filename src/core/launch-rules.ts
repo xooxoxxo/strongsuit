@@ -23,7 +23,7 @@
  */
 
 import type { DepRecord } from "./deps/detect.js";
-import { defaultStrongsuitHome, libraryDir, strongsuitHome } from "./home.js";
+import { defaultStrongsuitHome, libraryDir, strongsuitCache, strongsuitHome } from "./home.js";
 import type { FileKind, McpServerV2 } from "./manifest/types.js";
 import { parseSecretRefs } from "./manifest/secrets.js";
 import { expandHome, ownedForms, placePath, placeUnder } from "./owned-path.js";
@@ -60,7 +60,8 @@ export function placeValue(what: string, value: string): Place {
     const k = FILE_KINDS.find((f) => kind !== undefined && f === kind.toLowerCase());
     return k !== undefined && name !== undefined ? { tree: `${k}:${name}`, sub } : { owned: "library" };
   }
-  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome()]), placed) !== undefined) return { owned: "home" };
+  // The cache (D7: outside the home by default) is strongsuit's too.
+  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome(), strongsuitCache()]), placed) !== undefined) return { owned: "home" };
   return { outside: placed.abs };
 }
 

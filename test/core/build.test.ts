@@ -530,6 +530,9 @@ describe("launch (decision Q1)", () => {
     expect(() => inputFor(at(kindDir))).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
     expect(() => inputFor(at(suitsDir()))).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
     expect(() => inputFor(at(other))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
+    // D7: the cache counts as strongsuit's even outside the home.
+    process.env.STRONGSUIT_CACHE = outsideDir();
+    expect(() => inputFor(at(depsDir()))).toThrow(`mcp:a: cwd '${depsDir()}' is inside the strongsuit home`);
   });
 
   it("argv words, --opt=<path> values and env values inside a suit tree run from the artifact; outside the home they are unchanged (I5b)", async () => {

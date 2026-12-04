@@ -2,6 +2,9 @@
  * Lock v2: `<home>/suit.lock` records, per suit, what was reviewed and
  * approved (pinned items, dependencies, snapshot).
  *
+ * - Hashes only (D7): a pinned item holds its hash, never the approved text.
+ *   The previous detail comes from the previous snapshot (`planOfSnapshot`).
+ *   A `detail` a milestone 1 lock still stores is dropped on read.
  * - A lock that fails to parse or validate is `unreadable`, never an empty
  *   valid lock, and nothing here overwrites it (principle 5).
  * - Each suit entry is replaced whole, under `withFileLock`, with a
@@ -27,7 +30,6 @@ export type Origin =
 
 export interface PinnedItem {
   hash: string;
-  detail: string;
   restriction: boolean;
   approvedAt: string;
   via: Via;
@@ -140,7 +142,6 @@ function validateOrigin(v: unknown, at: string): Origin["kind"] {
 function validateItem(v: unknown, at: string): void {
   const it = obj(v, at);
   hex64(it.hash, `${at}.hash`);
-  str(it.detail, `${at}.detail`);
   if (typeof it.restriction !== "boolean") fail(`${at}.restriction`, "must be a boolean");
   str(it.approvedAt, `${at}.approvedAt`);
   oneOf(it.via, VIAS, `${at}.via`);
@@ -196,7 +197,11 @@ function validateEntry(v: unknown, at: string): void {
   if (typeof rev !== "number" || !Number.isInteger(rev) || rev < 0) fail(`${at}.revision`, "must be a non-negative integer");
   const kind = validateOrigin(e.origin, `${at}.origin`);
   const items = obj(e.items, `${at}.items`);
-  for (const [key, item] of Object.entries(items)) validateItem(item, `${at}.items[${JSON.stringify(key)}]`);
+  for (const [key, item] of Object.entries(items)) {
+    validateItem(item, `${at}.items[${JSON.stringify(key)}]`);
+    // D7: hashes only. A stored approved text is ignored, so no write carries it forward.
+    delete (item as Record<string, unknown>).detail;
+  }
   if (!Array.isArray(e.deps)) fail(`${at}.deps`, "must be a list");
   e.deps.forEach((d, i) => validateDep(d, `${at}.deps[${i}]`));
   if (!Array.isArray(e.inactive)) fail(`${at}.inactive`, "must be a list");

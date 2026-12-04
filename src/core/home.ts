@@ -41,10 +41,24 @@ export function snapshotsDir(): string {
   return path.join(strongsuitHome(), "snapshots");
 }
 
-export function cacheDir(): string {
-  return path.join(strongsuitHome(), "cache");
+/**
+ * The cache root (D7): `STRONGSUIT_CACHE`; else `<STRONGSUIT_HOME>/cache`
+ * when `STRONGSUIT_HOME` is set; else `$XDG_CACHE_HOME/strongsuit`; else
+ * `~/.cache/strongsuit`. Made absolute, and read at call time.
+ */
+export function strongsuitCache(): string {
+  if (process.env.STRONGSUIT_CACHE) return path.resolve(process.env.STRONGSUIT_CACHE);
+  if (process.env.STRONGSUIT_HOME) return path.join(strongsuitHome(), "cache");
+  if (process.env.XDG_CACHE_HOME) return path.resolve(process.env.XDG_CACHE_HOME, "strongsuit");
+  return path.join(os.homedir(), ".cache", "strongsuit");
 }
 
+/** Compiled artifacts: `<cache>/artifacts/<key>`, with `index.json` (`lastUsed`) beside them, outside every artifact. */
+export function cacheDir(): string {
+  return path.join(strongsuitCache(), "artifacts");
+}
+
+/** Prefetched dependency copies: `<cache>/deps/<id>`. */
 export function depsDir(): string {
-  return path.join(strongsuitHome(), "deps");
+  return path.join(strongsuitCache(), "deps");
 }

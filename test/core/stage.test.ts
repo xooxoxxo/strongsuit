@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
-import { lockFilePath, stagingDir } from "../../src/core/home.js";
+import { depsDir, lockFilePath, stagingDir } from "../../src/core/home.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
 import { ManifestError } from "../../src/core/manifest/types.js";
 import { SECRET_IN_COMMAND, SECRET_IN_HOOK } from "../../src/core/launch-rules.js";
@@ -174,7 +174,7 @@ describe("stageSuit", () => {
     expect(st.inactive).toEqual([]);
     const dep = st.deps.find((d) => d.kind === "npm");
     expect(dep).toMatchObject({ status: "pinned", owner: "mcp:a", artifact: { id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
-    expect(fs.existsSync(path.join(home(), "deps", dep!.artifact!.id))).toBe(true);
+    expect(fs.existsSync(path.join(depsDir(), dep!.artifact!.id))).toBe(true);
     expect(fs.readdirSync(st.dir)).not.toContain("deps");
   });
 
@@ -284,6 +284,10 @@ describe("stageSuit", () => {
       );
     }
     expect(staged()).toEqual([]);
+    // D7: the cache, outside the home here, is strongsuit's too.
+    process.env.STRONGSUIT_CACHE = outsideDir();
+    writeSuit("t", `version: 2\nname: t\nx-claude:\n  statusLine: {command: ${JSON.stringify(path.join(depsDir(), "abc", "bin.js"))}}\n`);
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(/x-blocks can't reference files/);
     writeSuit("t", "version: 2\nname: t\nx-claude:\n  statusLine: {command: /usr/bin/env}\n");
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.manifest.x).toEqual({ claude: { statusLine: { command: "/usr/bin/env" } } });
