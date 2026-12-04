@@ -7,10 +7,13 @@ import { CLOSURE_CHANGED, defaultResolver, type IntegrityResolver } from "../../
 import type { Pending } from "../../src/core/review/decide.js";
 import { LockConflictError, LockUnreadableError, readLockV2, type SuitLock } from "../../src/core/lock.js";
 import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
-import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
+import { inspectSuit } from "../../src/core/review/inspect.js";
+import { inactiveLines, RejectedRestrictionError, reviewSuit, WAITING, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
+import { reviewState } from "../../src/core/review/state.js";
+import { prepare } from "../../src/core/prepare.js";
 import { PublishError } from "../../src/core/publish.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
-import { fakeResolver, hook, makeWritableRecursive, outsideDir, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, hook, makeFakeAdapter, makeWritableRecursive, outsideDir, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 const quiet: ReviewSuitOptions = { interactive: false, print: () => {}, resolver: fakeResolver };
 
@@ -201,7 +204,8 @@ describe("reviewSuit", () => {
     expect(body.deps[0]).toMatchObject({ kind: "host", spec: "node", resolvedPath: "/usr/bin/node" });
     expect(out.inactive).toEqual([{ key: "mcp:a", reason: "not approved" }]);
     const e = entry("d");
-    expect(Object.keys(e.items)).toEqual(["mcp:b"]);
+    expect(Object.keys(e.items).sort()).toEqual(["mcp:a", "mcp:b"]);
+    expect(e.items["mcp:a"].via).toBe("refused");
     expect(e.deps.map((d) => d.owner)).toEqual(["mcp:b"]);
   });
 
@@ -218,7 +222,8 @@ describe("reviewSuit", () => {
     expect(body.hookIds).toEqual([ids[0], ids[2]]);
     expect(body.deps.map((d) => d.owner)).toEqual([`hook:${ids[0]}`, `hook:${ids[2]}`]);
     expect(body.inactive).toEqual([{ key: `hook:${ids[1]}`, reason: "not approved", required: false }]);
-    expect(Object.keys(entry("al").items).sort()).toEqual([`hook:${ids[0]}`, `hook:${ids[2]}`].sort());
+    expect(Object.keys(entry("al").items).sort()).toEqual(ids.map((id) => `hook:${id}`).sort());
+    expect(entry("al").items[`hook:${ids[1]}`].via).toBe("refused");
   });
 
   it("a required hook held inactive by a literal secret refuses the suit with its reason (C10)", async () => {
@@ -459,7 +464,7 @@ describe("reviewSuit", () => {
       writeSuit("rb", "version: 2\nname: rb\nmcp:\n  a: {command: node}\n");
       const out = await reviewSuit("rb", no);
       expect(out.inactive).toEqual([{ key: "mcp:a", reason: "not approved" }]);
-      expect(entry("rb").items).toEqual({});
+      expect(entry("rb").items).toEqual({ "mcp:a": { hash: expect.any(String), restriction: false, approvedAt: expect.any(String), via: "refused" } });
     });
   });
 
@@ -569,5 +574,240 @@ describe("reviewSuit", () => {
       const { outcome } = await reviewedLocal("s", "mcp:\n  fs:\n    command: npx\n    args: [-y, pkg]\n  fetch:\n    command: uvx\n    args: [mcp-server-fetch]\n", {});
       expect(outcome.inactive).toEqual([]);
     });
+  });
+});
+
+describe("refusals and content-only review (Task 7a)", () => {
+  useTempHome();
+  const never = async (): Promise<boolean> => {
+    throw new Error("no prompt expected");
+  };
+  const silent: ReviewSuitOptions = { ...quiet, interactive: true, confirm: never, confirmBatch: never };
+
+  it("an explicit no is pinned via refused; the unchanged server isn't asked again; a changed one asks", async () => {
+    await reviewedLocal("rf", "", {});
+    writeSuit("rf", "version: 2\nname: rf\nmcp:\n  x: {command: node}\n");
+    const no = vi.fn(async () => false);
+    const out = await reviewSuit("rf", { ...quiet, interactive: true, confirmBatch: no });
+    expect(out.inactive).toEqual([{ key: "mcp:x", reason: "not approved" }]);
+    expect(entry("rf").items["mcp:x"]).toMatchObject({ restriction: false, via: "refused" });
+    const again = await reviewSuit("rf", silent);
+    expect(again.state).toBe("current");
+    expect(loadSnapshot(again.snapshot).body.manifest.mcp).toEqual({});
+    expect((await reviewState("rf", readLockV2(), fakeResolver)).state).toBe("current");
+    expect((await inspectSuit("rf", fakeResolver)).needsConfirm).toEqual([]);
+    // A changed refused item asks again (M1 deferred Task 18).
+    writeSuit("rf", "version: 2\nname: rf\nmcp:\n  x: {command: node, args: [v2]}\n");
+    const yes = vi.fn(async (_ps: Pending[]) => true);
+    await reviewSuit("rf", { ...quiet, interactive: true, confirmBatch: yes });
+    expect(yes).toHaveBeenCalledTimes(1);
+    expect(yes.mock.calls[0][0].map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed mcp:x"]);
+    expect(entry("rf").items["mcp:x"].via).toBe("local-batch");
+    // A refused server that leaves the manifest leaves the lock without a removal to approve.
+    writeSuit("rf", "version: 2\nname: rf\nmcp:\n  y: {command: node}\n");
+    await reviewSuit("rf", { ...quiet, interactive: true, confirmBatch: no });
+    expect(entry("rf").items["mcp:y"].via).toBe("refused");
+    writeSuit("rf", "version: 2\nname: rf\n");
+    const gone = await reviewSuit("rf", { ...silent, confirm: async () => true });
+    expect(entry("rf").items).toEqual({});
+    expect(gone.inactive).toEqual([]);
+  });
+
+  it("no input never records a refusal", async () => {
+    await reviewedLocal("ni", "", {});
+    writeSuit("ni", "version: 2\nname: ni\nmcp:\n  x: {command: node}\n");
+    const out = await reviewSuit("ni", quiet);
+    expect(out.inactive).toEqual([{ key: "mcp:x", reason: "not approved" }]);
+    expect(entry("ni").items["mcp:x"]).toBeUndefined();
+    const batch = vi.fn(async () => true);
+    await reviewSuit("ni", { ...quiet, interactive: true, confirmBatch: batch });
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(entry("ni").items["mcp:x"].via).toBe("local-batch");
+  });
+
+  it("a remote prompt answered no is pinned via refused too", async () => {
+    writeSuit("rr", "version: 2\nname: rr\nmcp:\n  x: {command: node}\n");
+    await reviewSuit("rr", { ...quiet, interactive: true, confirm: async () => false });
+    expect(entry("rr").items["mcp:x"].via).toBe("refused");
+    expect((await reviewSuit("rr", { ...quiet, interactive: true, confirm: never })).state).toBe("current");
+  });
+
+  it("contentOnly takes a skill edit and keeps the old definition of a changed server", async () => {
+    const { roots } = await reviewedLocal("co", "skills: [s]\nmcp:\n  x: {command: node, args: [a]}\n", { s: "one" });
+    const pin = entry("co").items["mcp:x"];
+    const deps = entry("co").deps;
+    writeSuit("co", "version: 2\nname: co\nskills: [s]\nmcp:\n  x: {command: node, args: [b]}\n");
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const before = await inspectSuit("co", fakeResolver);
+    expect(before.content.map((p) => p.item.key)).toEqual(["skills:s"]);
+    expect(before.needsConfirm.map((p) => p.item.key)).toEqual(["mcp:x"]);
+    const out = await reviewSuit("co", { ...silent, contentOnly: true });
+    expect(out.state).toBe("updated");
+    expect(out.inactive).toEqual([]);
+    const snap = loadSnapshot(out.snapshot);
+    expect(fs.readFileSync(path.join(snap.trees["skills:s"].root, "SKILL.md"), "utf8")).toBe("two");
+    expect(snap.body.manifest.mcp.x).toMatchObject({ command: "node", args: ["a"] });
+    expect(snap.body.deps).toEqual(deps);
+    expect(entry("co").items["mcp:x"]).toEqual(pin);
+    expect(entry("co").items["skills:s"].via).toBe("local-origin");
+    const after = await inspectSuit("co", fakeResolver);
+    expect(after.content).toEqual([]);
+    expect(after.needsConfirm.map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed mcp:x"]);
+    expect((await reviewSuit("co", { ...silent, contentOnly: true })).state).toBe("current");
+    expect(staged()).toEqual([]);
+  });
+
+  it("contentOnly keeps the approved server when the stage holds the live one (a literal secret)", async () => {
+    const { roots } = await reviewedLocal("ch", "skills: [s]\nmcp:\n  x: {command: node, args: [a]}\n", { s: "one" });
+    const pin = entry("ch").items["mcp:x"];
+    writeSuit("ch", "version: 2\nname: ch\nskills: [s]\nmcp:\n  x: {command: node, args: [-H, 'Authorization: Bearer canary123']}\n");
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const out = await reviewSuit("ch", { ...silent, contentOnly: true });
+    expect(out.inactive).toEqual([]);
+    const body = loadSnapshot(out.snapshot).body;
+    expect(body.manifest.mcp.x).toMatchObject({ args: ["a"] });
+    expect(body.deps.map((d) => d.owner)).toEqual(["mcp:x"]);
+    expect(entry("ch").items["mcp:x"]).toEqual(pin);
+    expect(JSON.stringify(body)).not.toContain("canary123");
+  });
+
+  it("contentOnly leaves a pending new server out, inactive", async () => {
+    await reviewedLocal("cn", "skills: [s]\n", { s: "one" });
+    // An unfetched package: contentOnly checks, it never prefetches.
+    writeSuit("cn", "version: 2\nname: cn\nskills: [s]\nmcp:\n  x:\n    command: npx\n    args: [-y, pkg]\n");
+    const out = await reviewSuit("cn", { ...silent, contentOnly: true });
+    expect(out.inactive).toEqual([{ key: "mcp:x", reason: WAITING }]);
+    expect(WAITING).toBe("waiting for your approval");
+    expect(loadSnapshot(out.snapshot).body.manifest.mcp).toEqual({});
+    expect(loadSnapshot(out.snapshot).body.deps).toEqual([]);
+    expect(entry("cn").items["mcp:x"]).toBeUndefined();
+    expect(fs.existsSync(depsDir()) ? fs.readdirSync(depsDir()) : []).toEqual([]);
+    const batch = vi.fn(async (_ps: Pending[]) => true);
+    const full = await reviewSuit("cn", { ...quiet, interactive: true, confirmBatch: batch });
+    expect(batch.mock.calls[0][0].map((p) => `${p.state} ${p.item.key}`)).toEqual(["new mcp:x"]);
+    expect(full.inactive).toEqual([]);
+  });
+
+  it("contentOnly carries a pending native hook's previous definition and a removed required hook (P17)", async () => {
+    const { roots } = await reviewedLocal(
+      "cx",
+      "skills: [s]\nhooks:\n  - {event: stop, command: jq .}\nx-codex:\n  hooks: [{command: one}]\n",
+      { s: "one" },
+    );
+    const pins = entry("cx").items;
+    writeSuit("cx", "version: 2\nname: cx\nskills: [s]\nx-codex:\n  hooks: [{command: two}, {command: three}]\n");
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const out = await reviewSuit("cx", { ...silent, contentOnly: true });
+    const body = loadSnapshot(out.snapshot).body;
+    expect(body.manifest.x.codex).toEqual({ hooks: [{ command: "one" }] });
+    expect(body.manifest.hooks.map((h) => h.command)).toEqual(["jq ."]);
+    expect(body.hookIds).toEqual([hookOccurrenceIds("cx", [hook("jq .")])[0]]);
+    expect(body.deps.map((d) => d.owner)).toEqual([`hook:${body.hookIds[0]}`]);
+    const now = entry("cx").items;
+    for (const k of Object.keys(pins)) if (k !== "skills:s") expect(now[k]).toEqual(pins[k]);
+    expect(now["xhook:codex:1"]).toBeUndefined();
+    const insp = await inspectSuit("cx", fakeResolver);
+    expect(insp.needsConfirm.map((p) => `${p.state} ${p.item.key}`).sort()).toEqual(
+      ["changed xhook:codex:0", "new xhook:codex:1", `removed hook:${body.hookIds[0]}`].sort(),
+    );
+  });
+
+  it("contentOnly puts a removed hook back at its approved place, and records a waiting required hook as required", async () => {
+    const { roots } = await reviewedLocal("ho", "skills: [s]\nhooks:\n  - {event: stop, command: jq a}\n  - {event: stop, command: jq b}\n", { s: "one" });
+    const approved = loadSnapshot(entry("ho").snapshot!).body;
+    writeSuit("ho", "version: 2\nname: ho\nskills: [s]\nhooks:\n  - {event: stop, command: jq b}\n  - {event: stop, command: jq c}\n");
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const out = await reviewSuit("ho", { ...silent, contentOnly: true });
+    const body = loadSnapshot(out.snapshot).body;
+    expect(body.manifest.hooks.map((h) => h.command)).toEqual(["jq a", "jq b"]);
+    expect(body.hookIds).toEqual(approved.hookIds);
+    expect(body.inactive).toEqual([{ key: expect.stringMatching(/^hook:/), reason: WAITING, required: true }]);
+    expect(entry("ho").items[body.inactive[0].key]).toBeUndefined();
+  });
+
+  it("contentOnly on a remote suit keeps the approved permissions while a widening waits", async () => {
+    await reviewedUnknown("rp", "permissions: {shell: prompt}\nmcp:\n  gone: {command: node}\n");
+    const pin = entry("rp").items.permissions;
+    writeSuit("rp", "version: 2\nname: rp\npermissions: {shell: allow}\n");
+    const insp = await inspectSuit("rp", fakeResolver);
+    expect(insp.content.map((p) => `${p.state} ${p.item.key}`)).toEqual(["removed mcp:gone"]);
+    expect(insp.needsConfirm.map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed permissions"]);
+    const out = await reviewSuit("rp", { ...silent, contentOnly: true });
+    const body = loadSnapshot(out.snapshot).body;
+    expect(body.manifest.permissions).toEqual(loadSnapshot(entry("rp").snapshot!).body.manifest.permissions);
+    expect(body.manifest.permissions).toMatchObject({ shell: "prompt" });
+    expect(body.manifest.mcp).toEqual({});
+    expect(entry("rp").items).toEqual({ permissions: pin });
+  });
+
+  it("contentOnly keeps the approved model and leaves a new setting unset", async () => {
+    const { roots } = await reviewedLocal("ms2", "skills: [s]\nmodel: fast\n", { s: "one" });
+    writeSuit("ms2", "version: 2\nname: ms2\nskills: [s]\nmodel: balanced\ninherit: ambient\n");
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const insp = await inspectSuit("ms2", fakeResolver);
+    expect(insp.needsConfirm.map((p) => `${p.state} ${p.item.key}`).sort()).toEqual(["changed manifest", "new settings"]);
+    const out = await reviewSuit("ms2", { ...silent, contentOnly: true });
+    const m = loadSnapshot(out.snapshot).body.manifest;
+    expect(m.model).toEqual({ tier: "fast" });
+    expect(m.inherit).toBeUndefined();
+    expect(entry("ms2").items.settings).toBeUndefined();
+    expect(out.inactive).toEqual([]);
+  });
+
+  it("contentOnly on a suit of unknown origin keeps the approved copy of a changed skill", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "one" });
+    writeLibraryFile("skills", "t", { "SKILL.md": "t" });
+    await reviewedUnknown("cu", "skills: [s, t]\n");
+    const pins = entry("cu").items;
+    fs.writeFileSync(path.join(root, "SKILL.md"), "two");
+    writeSuit("cu", "version: 2\nname: cu\nskills: [s]\n");
+    const insp = await inspectSuit("cu", fakeResolver);
+    expect(insp.content.map((p) => `${p.state} ${p.item.key}`)).toEqual(["removed skills:t"]);
+    expect(insp.needsConfirm.map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed skills:s"]);
+    const out = await reviewSuit("cu", { ...silent, contentOnly: true });
+    const snap = loadSnapshot(out.snapshot);
+    expect(snap.body.manifest.skills).toEqual(["s"]);
+    expect(fs.readFileSync(path.join(snap.trees["skills:s"].root, "SKILL.md"), "utf8")).toBe("one");
+    expect(entry("cu").items).toEqual({ "skills:s": pins["skills:s"] });
+    expect(staged()).toEqual([]);
+  });
+
+  it("a refused skill turns off only the server that runs a script in it; a required hook using it refuses the suit", async () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "s", "run.js": "// run\n" });
+    const script = JSON.stringify(path.join(root, "run.js"));
+    writeSuit("po", `version: 2\nname: po\nskills: [s]\nmcp:\n  x: {command: node, args: [${script}]}\n  y: {command: node}\n`);
+    const answer = async (p: Pending): Promise<boolean> => p.item.key !== "skills:s";
+    const out = await reviewSuit("po", { ...quiet, interactive: true, confirm: answer });
+    expect(out.inactive).toEqual([
+      { key: "skills:s", reason: "not approved" },
+      { key: "mcp:x", reason: expect.stringContaining("is in skills:s, which the suit doesn't have") },
+    ]);
+    const body = loadSnapshot(out.snapshot).body;
+    expect(Object.keys(body.manifest.mcp)).toEqual(["y"]);
+    expect(body.deps.map((d) => d.owner)).toEqual(["mcp:y"]);
+    expect(entry("po").items["mcp:x"].via).toBe("prompt");
+    // Off because its tree is refused, and still: not drift, nothing to warn about at launch.
+    expect(await reviewState("po", readLockV2(), fakeResolver)).toMatchObject({ state: "current", changed: [], added: [], removed: [] });
+    const launched = await prepare({ spec: "po", adapter: makeFakeAdapter(), cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
+    if (!launched.ok) throw new Error(launched.details.join());
+    expect(launched.warnings).toEqual([]);
+    expect(Object.keys(launched.input.launch)).toEqual(["mcp:y"]);
+
+    const before = lockBytes();
+    writeSuit("pr", `version: 2\nname: pr\nskills: [s]\nhooks:\n  - {event: stop, command: node ${script}}\n`);
+    const err = await reviewSuit("pr", { ...quiet, interactive: true, confirm: answer }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RejectedRestrictionError);
+    expect((err as RejectedRestrictionError).keys).toEqual([expect.stringMatching(/^hook:/)]);
+    expect(lockBytes().equals(before)).toBe(true);
+    expect(staged()).toEqual([]);
+  });
+
+  it("keys with newlines print escaped", () => {
+    const list = [{ key: "mcp:a\nb", reason: "cwd 'x\ny' \u001b[2J" }];
+    expect(inactiveLines(list)).toEqual(["mcp:a\\nb: cwd 'x\\ny' \\x1b[2J"]);
+    const err = new RejectedRestrictionError(list);
+    expect(err.keys).toEqual(["mcp:a\nb"]);
+    expect(err.lines).toEqual(inactiveLines(list));
+    expect(err.message.split("\n")).toEqual(["suit refused; the lock and the previous snapshot are unchanged:", `  ${inactiveLines(list)[0]}`]);
   });
 });

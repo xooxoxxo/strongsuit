@@ -141,6 +141,14 @@ const MUTATIONS = [
     test: "two native hooks… settings rejection refuses",
   },
   {
+    file: "src/core/review/review-suit.ts",
+    what: "a content-only review decides every pending item",
+    find: "const deciding = contentOnly ? pending.filter((p) => isContent(p, origin.kind)) : pending;",
+    replace: "const deciding = pending;",
+    testFile: "test/core/review-suit.test.ts",
+    test: "contentOnly takes a skill edit and keeps the old definition of a changed server",
+  },
+  {
     file: "src/core/build.ts",
     what: "leave the probe's `caps` out of the cache key",
     find: "return digestOf({ ...input, suit: { ...suitRest, trees: rootless } });",

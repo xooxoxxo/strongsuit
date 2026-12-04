@@ -29,6 +29,10 @@
  *   re-approves drifted content (the rule of legacy `sync.ts`/`up.ts`).
  * - With no TTY, a needed prompt refuses the item and says why. It never throws.
  *
+ * Only an explicit no is a refusal the review pins (`via: "refused"`): a
+ * batch or a prompt answered no. A refusal for want of a terminal
+ * (`refused-noninteractive`) is never pinned, so the item stays pending.
+ *
  * A `confirm` or `confirmBatch` that throws (Ctrl-C) rejects `decide`.
  */
 
@@ -135,6 +139,17 @@ function localVia(p: Pending): Via | undefined {
   return undefined;
 }
 
+/**
+ * Whether `decide` approves `p` on its own, without a prompt or `--yes`: the
+ * `content` class of `inspectSuit` and of a `contentOnly` review. For a local
+ * suit, a file, permissions that only narrow, and the removal of an optional
+ * item; for any other suit, only the removal of an optional item.
+ */
+export function isContent(p: Pending, origin: DecideOptions["origin"]): boolean {
+  if (origin === "local") return localVia(p) !== undefined;
+  return p.state === "removed" && !p.item.restriction;
+}
+
 async function decideLocal(pending: Pending[], opts: DecideOptions, print: (l: string) => void, interactive: boolean): Promise<DecisionV2[]> {
   const out: DecisionV2[] = [];
   const batch: number[] = [];
@@ -205,7 +220,8 @@ export async function decide(pending: Pending[], opts: DecideOptions): Promise<D
       out.push({ item: p.item, state: p.state, approved: false, via: "refused-noninteractive" });
       continue;
     }
-    out.push({ item: p.item, state: p.state, approved: (await confirm(p)) === true, via: "prompt" });
+    const yes = (await confirm(p)) === true;
+    out.push({ item: p.item, state: p.state, approved: yes, via: yes ? "prompt" : "refused" });
   }
   return out;
 }

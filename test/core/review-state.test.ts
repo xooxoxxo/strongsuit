@@ -170,12 +170,15 @@ describe("reviewState", () => {
     expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["mcp:t"], added: [], removed: [] });
   });
 
-  it("a refused new item is added", async () => {
+  it("a new item refused for want of a terminal is added; one refused explicitly is not drift", async () => {
     await reviewedLocal("ra", "skills: [s]\n", { s: "s" });
     writeSuit("ra", "version: 2\nname: ra\nskills: [s]\nmcp:\n  n: {command: jq}\n");
-    await reviewSuit("ra", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
+    await reviewSuit("ra", { interactive: false, print: () => {}, resolver: fakeResolver });
     expect(entry("ra").inactive).toEqual([{ key: "mcp:n", reason: "not approved" }]);
     expect(await reviewState("ra", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: [], added: ["mcp:n"] });
+    await reviewSuit("ra", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
+    expect(entry("ra").items["mcp:n"].via).toBe("refused");
+    expect(await reviewState("ra", readLockV2(), fakeResolver)).toMatchObject({ state: "current", changed: [], added: [], removed: [] });
   });
 
   it("a missing suit directory is unavailable", async () => {

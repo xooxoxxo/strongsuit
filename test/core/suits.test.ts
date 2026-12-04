@@ -92,10 +92,41 @@ describe("suit store", () => {
     fs.mkdirSync(suitsDir(), { recursive: true });
     fs.symlinkSync(real, path.join(suitsDir(), "ld"));
     expect(loadSuitDoc("ld").manifest.name).toBe("ld");
-    expect(() => saveSuitV2(v2("ld", { skills: ["a"] }))).toThrow(/suit directory .* is a symlink; edit its target/);
+    expect(() => saveSuitV2(v2("ld", { skills: ["a"] }))).toThrow(/suit 'ld' is a link; edit its target/);
     expect(fs.lstatSync(path.join(suitsDir(), "ld")).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(path.join(real, "suit.yaml"), "utf8")).toBe("version: 2\nname: ld\n");
     expect(fs.readdirSync(real)).toEqual(["suit.yaml"]);
+  });
+
+  it("save refuses a concurrent edit", () => {
+    saveSuitV2(v2("c", { skills: ["a"] }));
+    const read = loadSuitDoc("c");
+    const theirs = "version: 2\nname: c\nskills: [theirs]\n";
+    fs.writeFileSync(suitFile("c"), theirs);
+    expect(() => saveSuitV2(v2("c", { skills: ["mine"] }), read.rawHash)).toThrow(/suit 'c' changed since it was read/);
+    expect(fs.readFileSync(suitFile("c"), "utf8")).toBe(theirs);
+    saveSuitV2(v2("c", { skills: ["mine"] }), loadSuitDoc("c").rawHash);
+    expect(loadSuitDoc("c").manifest.skills).toEqual(["mine"]);
+    fs.rmSync(suitFile("c"));
+    expect(() => saveSuitV2(v2("c"), read.rawHash)).toThrow(/suit 'c' changed since it was read/);
+    expect(fs.existsSync(suitFile("c"))).toBe(false);
+    fs.mkdirSync(suitFile("c"));
+    expect(() => saveSuitV2(v2("c"), read.rawHash)).toThrow(/suit 'c' changed since it was read/);
+    expect(fs.statSync(suitFile("c")).isDirectory()).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("a linked suit dir is listed read-only", () => {
+    const real = path.join(home(), "dotfiles", "lr");
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, "suit.yaml"), "version: 2\nname: lr\n");
+    writeSuit("plain", "version: 2\nname: plain\n");
+    fs.symlinkSync(real, path.join(suitsDir(), "lr"));
+    expect(listSuitNames()).toEqual(["lr", "plain"]);
+    const d = loadSuitDoc("lr");
+    expect(d).toMatchObject({ version: 2, readOnly: true });
+    expect(loadSuitDoc("plain").readOnly).toBe(false);
+    expect(() => saveSuitV2(v2("lr", { skills: ["a"] }), d.rawHash)).toThrow(/suit 'lr' is a link; edit its target/);
+    expect(fs.readFileSync(path.join(real, "suit.yaml"), "utf8")).toBe("version: 2\nname: lr\n");
   });
 
   it("returns an empty list when there is no suits dir", () => {

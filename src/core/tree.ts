@@ -56,18 +56,21 @@ function byteOrder(a: string, b: string): number {
 /**
  * Reads a regular file without following a link swapped in after lstat
  * (O_NOFOLLOW where the platform has it) and checks it is still a file.
+ * O_NONBLOCK (POSIX) keeps a FIFO swapped in after lstat from blocking the
+ * open; fstat then refuses it.
  */
 function fileEntry(abs: string, rel: string): TreeEntry {
   const nofollow = fs.constants.O_NOFOLLOW ?? 0;
+  const nonblock = fs.constants.O_NONBLOCK ?? 0;
   let fd: number;
   try {
-    fd = fs.openSync(abs, fs.constants.O_RDONLY | nofollow);
+    fd = fs.openSync(abs, fs.constants.O_RDONLY | nofollow | nonblock);
   } catch (err) {
     throw new TreeError(rel, `can't be read (${(err as NodeJS.ErrnoException).code ?? String(err)})`);
   }
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile()) throw new TreeError(rel, "changed type during the walk");
+    if (!st.isFile()) throw new TreeError(rel, "changed type during the walk (not a regular file)");
     const data = fs.readFileSync(fd);
     return {
       path: rel,

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheDir, depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import { LockUnreadableError, readLockV2, type LockFileV2, type SuitLock } from "../../src/core/lock.js";
 import { prepare, type PrepareInput } from "../../src/core/prepare.js";
+import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { reviewState } from "../../src/core/review/state.js";
 import { SnapshotTamperError } from "../../src/core/snapshot.js";
 import { suitFile } from "../../src/core/suits.js";
@@ -114,7 +115,12 @@ describe("prepare", () => {
     writeSuit("base", "version: 2\nname: base\n");
     writeSuit("review", "version: 2\nname: review\nextends: base\n");
     const a = makeFakeAdapter();
-    expect(await prepare({ ...base(), adapter: a, spec: "review" })).toEqual({ ok: false, reason: "needs-review", details: ["review", "base"] });
+    expect(await prepare({ ...base(), adapter: a, spec: "review" })).toEqual({
+      ok: false,
+      reason: "needs-review",
+      details: ["review", "base"],
+      suits: ["review", "base"],
+    });
     expect(a.calls.compile + a.calls.validate).toBe(0);
   });
 
@@ -128,7 +134,30 @@ describe("prepare", () => {
     expect(details[0]).toBe("mid");
     expect(details).toHaveLength(2);
     expect(details[1]).toMatch(/^low: /);
+    expect((r as { suits: string[] }).suits).toEqual(["mid", "low"]);
     expect(a.calls.assess + a.calls.compile).toBe(0);
+  });
+
+  it("needs-review names the suits to review", async () => {
+    writeSuit("base", "version: 2\nname: base\n");
+    await reviewedLocal("top", "extends: base\n", {});
+    const r = await prepare({ ...base(), spec: "top" });
+    expect(r).toEqual({ ok: false, reason: "needs-review", details: ["base"], suits: ["base"] });
+  });
+
+  it("a refused server stays off through a second review and launch", async () => {
+    await reviewedLocal("rs", "mcp:\n  y: {command: node}\n", {});
+    writeSuit("rs", "version: 2\nname: rs\nmcp:\n  x: {command: node}\n  y: {command: node}\n");
+    const no = vi.fn(async () => false);
+    const opts = { interactive: true, confirmBatch: no, print: () => {}, resolver: fakeResolver };
+    await reviewSuit("rs", opts);
+    expect(lockEntry("rs").items["mcp:x"].via).toBe("refused");
+    expect((await reviewSuit("rs", opts)).state).toBe("current");
+    expect(no).toHaveBeenCalledTimes(1);
+    const r = await prepare({ ...base(), spec: "rs" });
+    if (!r.ok) throw new Error(r.details.join());
+    expect(Object.keys(r.input.launch)).toEqual(["mcp:y"]);
+    expect(r.warnings).toEqual([]);
   });
 
   it("uses reviewed bytes after a library edit, and warns (Review Focus 5)", async () => {
