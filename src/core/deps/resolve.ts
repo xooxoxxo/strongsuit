@@ -9,8 +9,19 @@
  * - host programs are approved by resolved path only (Q2). A program
  *   inside a suit tree has no record (D5): its tree hash covers it.
  *
- * Records that are not `pinned` on input (unknown forms, unpinned specs)
- * pass through unchanged. Every failure unpins the record with a reason.
+ * D2: the lock pins. A `floating` package (no exact version in the
+ * manifest) is resolved at its first review to the newest release at least
+ * 5 days old and recorded `pinned`. A later review reuses the lock's record
+ * for the same key (pinned or floating) while its copy verifies; `update`
+ * re-resolves floating records instead. A copy that no longer verifies is
+ * repaired: the same request is fetched again, limited to the recorded
+ * top-level publish time plus one second. The same dependency set keeps the
+ * record as it was; a different one replaces it and names the change
+ * (CLOSURE_CHANGED), so the review asks again.
+ *
+ * Records that are neither `pinned` nor `floating` on input (unknown forms,
+ * unpinned specs) pass through unchanged. Every failure unpins the record
+ * with a reason.
  */
 
 import { spawnSync } from "node:child_process";
@@ -19,15 +30,30 @@ import path from "node:path";
 import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "../home.js";
 import { expandHome, ownedForms, placeUnder } from "../owned-path.js";
 import type { DepRecord } from "./detect.js";
-import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
+import {
+  checkCopy,
+  prefetchNpm,
+  prefetchPypi,
+  unpin,
+  type Fetcher,
+  type PrefetchContext,
+  type PrefetchOptions,
+  type Runner,
+} from "./prefetch.js";
 
 export { INSTALL_SCRIPTS_NOTE, MIN_RELEASE_AGE_DAYS, type Fetcher, type Runner } from "./prefetch.js";
 
 export interface DepResolveOptions {
   /** `prefetch` at review; `check` in reviewState (no downloads). */
   mode: "prefetch" | "check";
-  /** The lock's records for this owner, matched by `key` (check mode). */
+  /**
+   * The lock's records, matched by `key`. Check mode reuses them; prefetch
+   * mode reuses a package's record while its copy verifies, and repairs it
+   * when it doesn't.
+   */
   previous?: DepRecord[];
+  /** --update: re-resolve floating records instead of reusing previous ones. */
+  update?: boolean;
   /** --allow-young-deps */
   allowYoungDeps?: boolean;
   now?: Date;
@@ -39,6 +65,9 @@ export interface IntegrityResolver {
 }
 
 const NOT_PREFETCHED = "not prefetched yet; run suit review";
+
+/** The review detail of a repaired record whose dependency set differs from the recorded one. */
+export const CLOSURE_CHANGED = "its dependency set changed when it was fetched again; review it";
 const COPY_ID = /^[0-9a-f]{32}$/;
 
 /**
@@ -142,6 +171,74 @@ function resolveHost(dep: DepRecord, search: ProgramSearch): DepRecord {
   return { ...rest, launchPath: found.launch, resolvedPath: found.real };
 }
 
+type Closure = NonNullable<DepRecord["closure"]>;
+
+/** A record a review resolves: pinned, or floating (resolved to a pin). */
+const resolvable = (d: DepRecord): boolean => d.status === "pinned" || d.status === "floating";
+
+/** PEP 503 name normalization (npm names are compared as they are). */
+const pypiName = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, "-");
+
+/** `name@version` lines added and removed between two dependency sets (an integrity change counts as both), or undefined when equal. */
+function closureChange(before: Closure, after: Closure): DepRecord["closureChange"] {
+  const id = (c: Closure[number]) => `${c.name}@${c.version} ${c.integrity}`;
+  const had = new Set(before.map(id));
+  const has = new Set(after.map(id));
+  const added = after.filter((c) => !had.has(id(c))).map((c) => `${c.name}@${c.version}`);
+  const removed = before.filter((c) => !has.has(id(c))).map((c) => `${c.name}@${c.version}`);
+  return added.length + removed.length === 0 ? undefined : { added, removed };
+}
+
+/**
+ * The newest publish time of the recorded top-level packages (`prev`, one
+ * environment), as found in the recorded dependency set; the newest of the
+ * whole set when one is not there.
+ */
+function topPublishedAt(prev: DepRecord[]): number {
+  const closure = prev[0].closure!;
+  const norm = (d: DepRecord, n: string) => (d.kind === "pypi" ? pypiName(n) : n);
+  const times = prev.map((p) => closure.find((c) => norm(p, c.name) === norm(p, p.name!) && c.version === p.version)?.publishedAt);
+  const all = times.every((t) => t !== undefined) ? (times as string[]) : closure.map((c) => c.publishedAt);
+  return Math.max(...all.map((t) => Date.parse(t)));
+}
+
+/**
+ * Prefetch mode for one environment's records (`group`: one npm record, or
+ * every pypi record of an owner). `fetch` prefetches them, returning the
+ * records then any added ones (the interpreter); `carried` gives the added
+ * records of a reused environment.
+ */
+async function prefetchGroup(
+  group: DepRecord[],
+  previous: Map<string, DepRecord>,
+  update: boolean,
+  fetch: (deps: DepRecord[], opts: PrefetchOptions) => Promise<DepRecord[]>,
+  carried: (prev: DepRecord[]) => DepRecord[],
+): Promise<DepRecord[]> {
+  const found = group.map((d) => previous.get(d.key));
+  const usable = found.every((p) => p !== undefined && p.status === "pinned" && p.artifact !== undefined && p.version !== undefined && p.closure !== undefined);
+  if (!usable) return fetch(group, {});
+  const prev = found as DepRecord[];
+  const n = group.length;
+  /** Fresh records that resolved to exactly the recorded ones keep the recorded records (with the new copy). */
+  const settle = (fresh: DepRecord[]): DepRecord[] => {
+    if (fresh.slice(0, n).some((r) => r.status !== "pinned")) return fresh;
+    const change = closureChange(prev[0].closure!, fresh[0].closure!);
+    if (change === undefined && fresh.slice(0, n).every((r, i) => r.version === prev[i].version)) {
+      return [...prev.map((p, i) => ({ ...p, artifact: fresh[i].artifact! })), ...fresh.slice(n)];
+    }
+    return change === undefined ? fresh : [...fresh.slice(0, n).map((r) => ({ ...r, closureChange: change })), ...fresh.slice(n)];
+  };
+  if (update && group.some((d) => d.status === "floating")) {
+    const fresh = await fetch(group, {});
+    // A moved pin is a new resolution: no change list. The same pin is settled like a repair.
+    return fresh.slice(0, n).every((r, i) => r.version === prev[i].version) ? settle(fresh) : fresh;
+  }
+  if (verifyDepArtifact(prev[0]).ok) return [...prev, ...carried(prev)];
+  // Repair: the same request, limited to what was published when the recorded version was.
+  return settle(await fetch(group, { before: new Date(topPublishedAt(prev) + 1000) }));
+}
+
 /** Check mode for a package: the lock's record for the same key, if its copy verifies. */
 function fromPrevious(dep: DepRecord, previous: Map<string, DepRecord>): DepRecord {
   const prev = previous.get(dep.key);
@@ -173,6 +270,10 @@ export function defaultResolver(
         if (!added.some((a) => a.key === r.key)) added.push(r);
       };
       const pypiGroups = new Map<string, number[]>();
+      /** The added records (the interpreter) of a reused environment; a host record is looked up again. */
+      const carried = (prev: DepRecord[]): DepRecord[] =>
+        (o.previous ?? []).filter((p) => p.addedFor === prev[0].key).map((p) => (p.kind === "host" ? resolveHost(p, search) : p));
+      const update = o.update === true;
 
       for (let i = 0; i < deps.length; i++) {
         const dep = deps[i];
@@ -183,7 +284,7 @@ export function defaultResolver(
           pypiGroups.set(dep.owner, g);
           continue;
         }
-        if (dep.status !== "pinned") {
+        if (!resolvable(dep)) {
           out[i] = dep;
           continue;
         }
@@ -198,12 +299,10 @@ export function defaultResolver(
           case "pypi":
             if (o.mode === "check") {
               out[i] = fromPrevious(dep, previous);
-              if (out[i] === previous.get(dep.key)) {
-                // A carried-over host record (the interpreter) is looked up again: it must still be there.
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, search) : p);
-              }
+              // A carried-over host record (the interpreter) is looked up again: it must still be there.
+              if (out[i] === previous.get(dep.key)) for (const p of carried([dep])) addOnce(p);
             } else {
-              out[i] = await prefetchNpm(dep, ctx);
+              [out[i]] = await prefetchGroup([dep], previous, update, async (g, po) => [await prefetchNpm(g[0], ctx, po)], () => []);
             }
             break;
         }
@@ -211,16 +310,16 @@ export function defaultResolver(
 
       for (const idx of pypiGroups.values()) {
         const group = idx.map((i) => deps[i]);
-        const blocker = group.find((d) => d.status !== "pinned");
+        const blocker = group.find((d) => !resolvable(d));
         if (blocker !== undefined) {
           for (const i of idx) {
-            out[i] = deps[i].status === "pinned"
+            out[i] = resolvable(deps[i])
               ? unpin(deps[i], `shares an environment with '${blocker.spec}', which is not pinned`)
               : deps[i];
           }
           continue;
         }
-        const resolved = await prefetchPypi(group, ctx);
+        const resolved = await prefetchGroup(group, previous, update, (g, po) => prefetchPypi(g, ctx, po), carried);
         idx.forEach((i, k) => (out[i] = resolved[k]));
         for (const extra of resolved.slice(group.length)) addOnce(extra);
       }

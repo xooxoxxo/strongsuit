@@ -24,8 +24,9 @@ import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import type { DepRecord } from "../deps/detect.js";
+import { CLOSURE_CHANGED, MIN_RELEASE_AGE_DAYS } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
-import { commandNotes } from "../launch-rules.js";
+import { commandNotes, shellSpans } from "../launch-rules.js";
 import { formatHookV2 } from "../manifest/hooks.js";
 import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
@@ -147,9 +148,30 @@ function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
   return { detail: blocks.join("\n"), markdownOnly };
 }
 
-/** One block per dependency record: everything its approval rests on. */
-function depLines(d: DepRecord): string[] {
-  const out = field(`dependency ${d.kind}`, d.spec);
+/**
+ * What the manifest says about a floating package: the command's words up to
+ * and including the package (or the program it names), else all of them.
+ */
+function manifestSays(d: DepRecord, words: string[]): string {
+  const at = words.indexOf(d.bin ?? d.spec, 1);
+  return (at < 0 ? words : words.slice(0, at + 1)).join(" ");
+}
+
+/**
+ * The head line of a floating record review pinned (D2): the pin, how it was
+ * chosen and what the manifest says. A moved pin changes it.
+ */
+function floatingHead(d: DepRecord, words: string[]): string[] {
+  // The spec after the name, its extras and an `@`: empty, `latest` or a range.
+  const rest = d.spec.slice(d.name!.length).replace(/^\[[^\]]*\]/, "").replace(/^@/, "");
+  const range = rest === "" || rest === "latest" ? "" : ` matching '${rest}'`;
+  const how = `newest release${range} at least ${MIN_RELEASE_AGE_DAYS} days old`;
+  return field(`${d.kind} ${d.name} ${d.version}`, `(${how}; the manifest says '${manifestSays(d, words)}')`);
+}
+
+/** One block per dependency record: everything its approval rests on. `words`: the owner's command, for a floating record. */
+function depLines(d: DepRecord, words: string[]): string[] {
+  const out = d.floating === true && d.status === "pinned" && d.version !== undefined ? floatingHead(d, words) : field(`dependency ${d.kind}`, d.spec);
   if (d.resolvedPath !== undefined) out.push(...field("  resolved", d.resolvedPath));
   if (d.digest !== undefined) out.push(...field("  digest", d.digest));
   if (d.artifact !== undefined) {
@@ -158,7 +180,21 @@ function depLines(d: DepRecord): string[] {
     out.push("  install scripts not run");
   }
   if (d.ageOverride === true) out.push("  younger than 5 days: allowed by --allow-young-deps");
+  if (d.closureChange !== undefined) {
+    out.push(`  ${CLOSURE_CHANGED}`);
+    for (const a of d.closureChange.added) out.push(...field("  +", a));
+    for (const r of d.closureChange.removed) out.push(...field("  -", r));
+  }
   return out;
+}
+
+/** A hook line's words, or the line as one word when it can't be split. */
+function hookWords(command: string): string[] {
+  try {
+    return shellSpans(command).map((w) => w.text);
+  } catch {
+    return [command];
+  }
 }
 
 /**
@@ -166,9 +202,9 @@ function depLines(d: DepRecord): string[] {
  * multi-line head (a hook command with a newline) goes under `label` with
  * every line quoted.
  */
-function withDeps(label: string, head: string, owner: string, deps: DepRecord[], notes: string[] = []): string {
+function withDeps(label: string, head: string, owner: string, deps: DepRecord[], words: string[], notes: string[] = []): string {
   const lines = head.includes("\n") ? [label, ...quoted(head)] : [head];
-  for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
+  for (const d of deps) if (d.owner === owner) lines.push(...depLines(d, words));
   for (const n of notes) lines.push(...field("note:", n));
   return lines.join("\n");
 }
@@ -182,7 +218,8 @@ function withDeps(label: string, head: string, owner: string, deps: DepRecord[],
  */
 function serverDetail(name: string, server: McpServerV2, owner: string, deps: DepRecord[]): string {
   const notes = server.transport === "stdio" ? commandNotes(server.command, server.args, server.cwd) : [];
-  return withDeps(`server: ${JSON.stringify(name)}`, pretty(server), owner, deps, notes);
+  const words = server.transport === "stdio" ? [server.command, ...server.args] : [];
+  return withDeps(`server: ${JSON.stringify(name)}`, pretty(server), owner, deps, words, notes);
 }
 
 /** Review items for everything in the stage that isn't in `stage.inactive`. */
@@ -215,7 +252,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
   m.hooks.forEach((h, i) => {
     const key = `hook:${stage.hookIds[i]}`;
-    push(make(key, "hook", "red", REASONS.hook, withDeps("hook:", formatHookV2(h), key, stage.deps), !h.optional));
+    push(make(key, "hook", "red", REASONS.hook, withDeps("hook:", formatHookV2(h), key, stage.deps, hookWords(h.command)), !h.optional));
   });
 
   for (const h of HARNESSES) {

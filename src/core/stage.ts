@@ -332,7 +332,14 @@ export async function stageSuit(
   src: StageSource,
   origin: Stage["origin"],
   resolver: IntegrityResolver,
-  opts: { allowYoungDeps?: boolean; now?: Date } = {},
+  opts: {
+    allowYoungDeps?: boolean;
+    now?: Date;
+    /** The lock entry's deps: a package keeps its recorded pin while its copy verifies (D2). */
+    previous?: DepRecord[];
+    /** --update: re-resolve floating packages. */
+    update?: boolean;
+  } = {},
 ): Promise<Stage> {
   // 1. The manifest.
   const loaded = loadSource(name, src);
@@ -417,6 +424,8 @@ export async function stageSuit(
     const resolveOpts: DepResolveOptions = { mode: "prefetch" };
     if (opts.allowYoungDeps !== undefined) resolveOpts.allowYoungDeps = opts.allowYoungDeps;
     if (opts.now !== undefined) resolveOpts.now = opts.now;
+    if (opts.previous !== undefined) resolveOpts.previous = opts.previous;
+    if (opts.update !== undefined) resolveOpts.update = opts.update;
     const deps: DepRecord[] = [];
     for (const o of owners) {
       if (o.records.length === 0) continue;

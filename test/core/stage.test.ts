@@ -159,7 +159,7 @@ describe("stageSuit", () => {
   });
 
   it("unpinned or unknown-form deps inactivate only their owner", async () => {
-    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [gh-mcp]}\n  b: {command: node, args: [--version]}\n");
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [gh-mcp@next]}\n  b: {command: node, args: [--version]}\n");
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.inactive.map((i) => i.key)).toEqual(["mcp:a"]);
     expect(st.inactive[0].reason).toContain("gh-mcp");
@@ -318,7 +318,7 @@ describe("stageSuit", () => {
   it("hooks made inactive by an unpinned dependency keep required true or false", async () => {
     writeSuit(
       "t",
-      "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: npx other-hook, optional: true}\n",
+      "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook@next}\n  - {event: stop, command: npx other-hook@next, optional: true}\n",
     );
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.inactive).toEqual([

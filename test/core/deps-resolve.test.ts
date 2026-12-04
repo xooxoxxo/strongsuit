@@ -16,6 +16,7 @@ import {
 } from "../../src/core/deps/resolve.js";
 import { depsDir, libraryDir } from "../../src/core/home.js";
 import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
+import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
 
 const home = useTempHome();
 const now = new Date("2026-12-03T00:00:00Z"), old = "2026-11-01T00:00:00Z", young = "2026-12-01T00:00:00Z";
@@ -502,9 +503,9 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       const py = fakePython();
       const calls: string[][] = [];
       const r = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({}), pathEnv: path.dirname(py) });
-      const [main, extra] = await resolve(r, "uvx", ["--with", "extra", "cowsay==6.1"]);
-      expect(main).toMatchObject({ status: "unpinned", reason: "shares an environment with 'extra', which is not pinned" });
-      expect(extra).toMatchObject({ status: "unpinned", reason: "no exact version (got 'extra')" });
+      const [main, extra] = await resolve(r, "uvx", ["--with", "extra@next", "cowsay==6.1"]);
+      expect(main).toMatchObject({ status: "unpinned", reason: "shares an environment with 'extra@next', which is not pinned" });
+      expect(extra).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
       expect(calls).toEqual([]);
     });
 
@@ -645,13 +646,139 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     const img = `img@sha256:${"a".repeat(64)}`;
     for (const mode of ["prefetch", "check"] as const) {
       expect(await resolve(r, "docker", ["run", img], { mode })).toEqual(detectDeps("mcp:s", "docker", ["run", img]));
-      expect(await resolve(r, "npx", ["foo@latest"], { mode })).toEqual(detectDeps("mcp:s", "npx", ["foo@latest"]));
+      expect(await resolve(r, "npx", ["foo@next"], { mode })).toEqual(detectDeps("mcp:s", "npx", ["foo@next"]));
       expect(await resolve(r, "./rel", [], { mode, previous: [] })).toEqual(detectDeps("mcp:s", "./rel", []));
     }
   });
 });
 
+describe("floating packages: the lock pins them (D2)", () => {
+  const NOW = now;
+  let reg: FakeRegistry;
+  const fakeNpm = (o: { installs: string; deps?: Record<string, string> }): FakeRegistry =>
+    (reg = fakeRegistry({ latest: { pkg: o.installs }, deps: o.deps ?? {} }));
+  const resolveWith = (r: FakeRegistry, deps: DepRecord[], opts: DepResolveOptions) =>
+    defaultResolver({ run: r.run, fetch: r.fetch, pathEnv: r.pythonDir }).resolve(deps, opts);
+  const floating = (kind: "npm" | "pypi", name: string): DepRecord =>
+    detectDeps("mcp:s", kind === "npm" ? "npx" : "uvx", kind === "npm" ? ["-y", name] : [name])[0];
+  const npmCalls = () => reg.calls.filter((c) => c[0] === "npm");
+  const lastNpmArgs = () => npmCalls()[npmCalls().length - 1];
+
+  it("a floating npm package is pinned to the newest release at least 5 days old (Review Focus 4)", async () => {
+    const [r] = await resolveWith(fakeNpm({ installs: "3.2.0" }), [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    expect(r).toMatchObject({ status: "pinned", version: "3.2.0", floating: true });
+    expect(lastNpmArgs()).toContain(`--before=${new Date(NOW.getTime() - 5 * 86_400_000).toISOString()}`);
+    const root = JSON.parse(fs.readFileSync(path.join(depsDir(), r.artifact!.id, "package.json"), "utf8"));
+    expect(root.dependencies).toEqual({ pkg: "latest" });
+    expect(r.closure).toEqual([expect.objectContaining({ name: "pkg", version: "3.2.0" })]);
+    expect(verifyDepArtifact(r)).toEqual({ ok: true });
+  });
+
+  it("a range installs the range; @latest installs latest", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [ranged] = await resolveWith(npm, detectDeps("mcp:s", "npx", ["pkg@^3"]), { mode: "prefetch", now: NOW });
+    expect(ranged).toMatchObject({ status: "pinned", version: "3.2.0", floating: true, spec: "pkg@^3" });
+    expect(JSON.parse(fs.readFileSync(path.join(depsDir(), ranged.artifact!.id, "package.json"), "utf8")).dependencies).toEqual({ pkg: "^3" });
+    const [tagged] = await resolveWith(npm, detectDeps("mcp:s", "npx", ["pkg@latest"]), { mode: "prefetch", now: NOW });
+    expect(tagged).toMatchObject({ status: "pinned", version: "3.2.0" });
+  });
+
+  it("a later review keeps the pin; --update moves it", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    npm.latest.pkg = "3.4.0";
+    npm.calls.length = 0;
+    const [kept] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(kept).toEqual(prev);
+    expect(npm.calls).toEqual([]);
+    const [moved] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev], update: true });
+    expect(moved).toMatchObject({ status: "pinned", version: "3.4.0", floating: true });
+    expect(npmCalls()).toHaveLength(1);
+    // Check mode reuses a floating record's pin too.
+    expect(await resolveWith(npm, [floating("npm", "pkg")], { mode: "check", previous: [moved] })).toEqual([moved]);
+  });
+
+  it("--update that finds the same release keeps the record as it was", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    const [same] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev], update: true });
+    expect(same).toEqual(prev);
+  });
+
+  it("--allow-young-deps installs a floating package without --before and records the override", async () => {
+    const npm = fakeNpm({ installs: "3.5.0" });
+    npm.published["pkg@3.5.0"] = young;
+    const [r] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, allowYoungDeps: true });
+    expect(r).toMatchObject({ status: "pinned", version: "3.5.0", floating: true, ageOverride: true });
+    expect(lastNpmArgs().some((a) => a.startsWith("--before"))).toBe(false);
+  });
+
+  it("no release old enough (ETARGET) names the package and the override", async () => {
+    const r = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "npm error code ETARGET" }), fetch: times({}) });
+    const [dep] = await r.resolve([floating("npm", "pkg")], { mode: "prefetch", now });
+    expect(dep).toMatchObject({ status: "unpinned", floating: true, reason: "no release of pkg is at least 5 days old; pass --allow-young-deps to use a newer one" });
+  });
+
+  it("a floating pypi package is pinned to the version uv chose under the cutoff", async () => {
+    const py = fakeRegistry({ latest: { pkg: "2.1" } });
+    const [r] = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW });
+    expect(r).toMatchObject({ status: "pinned", version: "2.1", floating: true, artifact: { entry: "venv/bin/pkg" } });
+    const compile = py.calls.find((c) => c[2] === "compile")!;
+    expect(compile).toContain(`--exclude-newer=${CUTOFF}`);
+    expect(fs.readFileSync(path.join(depsDir(), r.artifact!.id, "requirements.in"), "utf8")).toBe("pkg\n");
+    const [ranged] = await resolveWith(py, detectDeps("mcp:s", "uvx", ["pkg>=2,<3"]), { mode: "prefetch", now: NOW });
+    expect(fs.readFileSync(path.join(depsDir(), ranged.artifact!.id, "requirements.in"), "utf8")).toBe("pkg>=2,<3\n");
+    expect(ranged).toMatchObject({ status: "pinned", version: "2.1" });
+  });
+
+  it("a verified previous pypi environment is reused with its interpreter", async () => {
+    const py = fakeRegistry({ latest: { pkg: "2.1" } });
+    const first = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW });
+    py.latest.pkg = "2.2";
+    py.calls.length = 0;
+    const again = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW, previous: first });
+    expect(again).toEqual(first);
+    expect(py.calls).toEqual([]);
+  });
+
+  it("a missing copy is fetched again at the recorded version, --before its publish time plus one second", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    npm.published["pkg@3.2.0"] = "2026-10-01T00:00:00.000Z";
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    // A newer release, old enough now: the repair must not take it.
+    npm.latest.pkg = "3.4.0";
+    npm.published["pkg@3.4.0"] = "2026-11-20T00:00:00.000Z";
+    const [repaired] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(lastNpmArgs()).toContain("--before=2026-10-01T00:00:01.000Z");
+    // The same request and the same closure: the same copy, so the review detail doesn't change.
+    expect(repaired).toEqual(prev);
+    expect(verifyDepArtifact(repaired)).toEqual({ ok: true });
+  });
+
+  it("a repair with a different closure replaces the record and names what changed", async () => {
+    const npm = fakeNpm({ installs: "3.2.0", deps: { dep: "1.0.0", gone: "1.0.0" } });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    npm.deps = { dep: "1.0.1" };
+    const [repaired] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(repaired).toMatchObject({
+      status: "pinned",
+      version: "3.2.0",
+      closureChange: { added: ["dep@1.0.1"], removed: ["dep@1.0.0", "gone@1.0.0"] },
+    });
+    expect(repaired.closure!.map((c) => `${c.name}@${c.version}`)).toEqual(["dep@1.0.1", "pkg@3.2.0"]);
+  });
+});
+
 describe("fakeResolver (test helper)", () => {
+  it("pins a floating package to 0.0.0-test", async () => {
+    const [npm] = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["-y", "foo"]), { mode: "prefetch" });
+    expect(npm).toMatchObject({ status: "pinned", version: "0.0.0-test", floating: true, artifact: { entry: "bin.js" } });
+  });
+
   it("maps host programs, and any other bare command to /usr/bin/<name> (C9)", async () => {
     const out = await fakeResolver.resolve(
       [...detectDeps("mcp:a", "node", []), ...detectDeps("mcp:b", "jq", []), ...detectDeps("hook:x", "a", [])],

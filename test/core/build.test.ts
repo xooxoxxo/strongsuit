@@ -377,6 +377,21 @@ describe("launch (decision Q1)", () => {
     expect(launch[npxHook]).toEqual({ command: `${shq(copy(npxHook))} --q`, args: [] });
   });
 
+  it("a floating package (no version in the manifest) runs from its pinned copy too (D2)", async () => {
+    const yaml = "mcp:\n  fs:\n    command: npx\n    args: ['-y', 'pkg', '--x']\nhooks:\n  - event: stop\n    command: uvx tool --q\n";
+    const built = await builtFrom({ f: { yaml, skills: {} } }, "f");
+    const [hk] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
+    const copy = (owner: string): string => {
+      const d = built.deps.find((r) => r.owner === owner && r.addedFor === undefined);
+      if (d?.artifact === undefined) throw new Error(`${owner}: no copy`);
+      expect(d).toMatchObject({ status: "pinned", floating: true, version: "0.0.0-test" });
+      return path.join(depsDir(), d.artifact.id, d.artifact.entry);
+    };
+    const { launch } = inputFor(built);
+    expect(launch["mcp:fs"]).toEqual({ command: copy("mcp:fs"), args: ["--x"] });
+    expect(launch[hk]).toEqual({ command: `${shq(copy(hk))} --q`, args: [] });
+  });
+
   it("leaves out owners that are skipped or inactive (C21)", async () => {
     const built = await launchSuit();
     const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);

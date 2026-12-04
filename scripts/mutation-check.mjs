@@ -152,8 +152,8 @@ const MUTATIONS = [
   {
     file: "src/core/deps/prefetch.ts",
     what: "skip the closure age check (npm)",
-    find: "const young = ageGate(closure, ctx);\n      const entry = npmEntry(tmp, dep);",
-    replace: "const young = false;\n      const entry = npmEntry(tmp, dep);",
+    find: "const young = ageGate(closure, ctx);\n      const entry = npmEntry(tmp, { ...dep, version });",
+    replace: "const young = false;\n      const entry = npmEntry(tmp, { ...dep, version });",
     testFile: "test/core/deps-resolve.test.ts",
     test: "a young transitive dependency refuses…",
   },
@@ -164,6 +164,22 @@ const MUTATIONS = [
     replace: 'const state = fs.existsSync(path.join(depsDir(), a.id)) ? "ok" : "missing";',
     testFile: "test/core/deps-resolve.test.ts",
     test: "verifyDepArtifact catches a changed and a missing copy",
+  },
+  {
+    file: "src/core/deps/prefetch.ts",
+    what: "a floating install without `--before`",
+    find: "if (limit !== undefined) args.push(`--before=${limit.toISOString()}`);",
+    replace: "if (limit !== undefined && dep.version !== undefined) args.push(`--before=${limit.toISOString()}`);",
+    testFile: "test/core/deps-resolve.test.ts",
+    test: "a floating npm package is pinned to the newest release at least 5 days old…",
+  },
+  {
+    file: "src/core/deps/resolve.ts",
+    what: "a repair that ignores a changed closure",
+    find: "if (change === undefined && fresh.slice(0, n).every((r, i) => r.version === prev[i].version)) {",
+    replace: "if (fresh.slice(0, n).every((r, i) => r.version === prev[i].version)) {",
+    testFile: "test/core/review-suit.test.ts",
+    test: "npm repair at the same top-level version with a new transitive needs review…",
   },
   {
     file: "src/core/prepare.ts",

@@ -84,7 +84,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const VIAS: readonly Via[] = ["prompt", "yes", "local-origin", "refused-noninteractive"];
 // D5 removed milestone 1's "script" kind: a lock that still has one is unreadable (ruling R17).
 const DEP_KINDS: readonly DepKind[] = ["npm", "pypi", "oci", "host"];
-const DEP_STATUSES: readonly DepRecord["status"][] = ["pinned", "unpinned", "unknown-form"];
+const DEP_STATUSES: readonly DepRecord["status"][] = ["pinned", "floating", "unpinned", "unknown-form"];
 
 function fail(at: string, msg: string): never {
   throw new Invalid(`${at}: ${msg}`);
@@ -172,6 +172,15 @@ function validateDep(v: unknown, at: string): void {
     });
   }
   if (d.ageOverride !== undefined && typeof d.ageOverride !== "boolean") fail(`${at}.ageOverride`, "must be a boolean");
+  if (d.floating !== undefined && d.floating !== true) fail(`${at}.floating`, "must be true when present");
+  if (d.closureChange !== undefined) {
+    const c = obj(d.closureChange, `${at}.closureChange`);
+    for (const k of ["added", "removed"]) {
+      const list = c[k];
+      if (!Array.isArray(list)) fail(`${at}.closureChange.${k}`, "must be a list");
+      list.forEach((v, i) => str(v, `${at}.closureChange.${k}[${i}]`));
+    }
+  }
 }
 
 function validateSnapshot(v: unknown, at: string): void {

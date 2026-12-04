@@ -157,7 +157,10 @@ export const fakeResolver: IntegrityResolver = {
     });
     const out: DepRecord[] = [];
     for (const dep of deps) {
-      if (dep.status !== "pinned") out.push(dep);
+      // A floating package is pinned to 0.0.0-test at prefetch.
+      if (dep.status === "floating" && (dep.kind === "npm" || dep.kind === "pypi") && opts.mode === "prefetch") {
+        out.push(fakeCopy({ ...dep, status: "pinned", version: "0.0.0-test" }));
+      } else if (dep.status !== "pinned" && dep.status !== "floating") out.push(dep);
       // C9: an explicit path goes to the real lookup (on disk: "not found", in a suit tree, inside the home).
       else if (dep.kind === "host" && !/[\\/]/.test(dep.spec)) out.push(fakeHost(dep));
       // A path the fake handed out, looked up again in check mode: still there, unchanged.

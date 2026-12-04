@@ -96,15 +96,26 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(got.map((r) => [r.spec, r.status, r.bin])).toEqual([
         ["a@1.0.0", "pinned", "tool"],
         ["@s/b@2.0.0-rc.1", "pinned", "tool"],
-        ["c@3", "unpinned", "tool"],
+        ["c@3", "floating", "tool"],
       ]);
-      expect(got[2].reason).toBe("no exact version (got '3')");
     });
 
-    it("a package without a version is unpinned", () => {
+    it("a package without a version, @latest or a range is floating; review pins it (D2)", () => {
       expect(d("npx", "-y", "foo")).toEqual([
-        { key: "dep:mcp:s:npm:foo", owner: "mcp:s", kind: "npm", spec: "foo", name: "foo", status: "unpinned", reason: "no exact version (got 'foo')" },
+        { key: "dep:mcp:s:npm:foo", owner: "mcp:s", kind: "npm", spec: "foo", name: "foo", status: "floating", floating: true },
       ]);
+      expect(d("npx", "foo@latest")).toEqual([
+        { key: "dep:mcp:s:npm:foo@latest", owner: "mcp:s", kind: "npm", spec: "foo@latest", name: "foo", status: "floating", floating: true },
+      ]);
+      for (const range of ["^1", "~1.2.0", ">=1.0.0 <2", "1.x", "*", "1 - 2"]) {
+        expect(d("npx", `@s/foo@${range}`)[0], range).toMatchObject({ name: "@s/foo", status: "floating", floating: true });
+      }
+    });
+
+    it("another tag stays unpinned; an exact version stays pinned", () => {
+      expect(d("npx", "foo@next")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
+      expect(d("npx", "foo@1.2.3")[0]).toMatchObject({ status: "pinned", version: "1.2.3" });
+      expect(d("npx", "foo@1.2.3")[0].floating).toBeUndefined();
     });
 
     it("tokens after the package belong to the program, not to npx", () => {
@@ -143,10 +154,21 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(d("pipx", "run", "--spec", "pkg==2.0", "tool")[0]).toMatchObject({ spec: "pkg==2.0", bin: "tool", status: "pinned" });
     });
 
-    it("a range, latest or no version is unpinned", () => {
-      expect(d("uvx", "pkg>=1.0")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got '>=1.0')" });
-      expect(d("uvx", "pkg@latest")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'latest')" });
-      expect(d("uvx", "pkg")[0]).toMatchObject({ status: "unpinned" });
+    it("a range, latest or no version is floating; review pins it (D2)", () => {
+      expect(d("uvx", "pkg")).toEqual([
+        { key: "dep:mcp:s:pypi:pkg", owner: "mcp:s", kind: "pypi", spec: "pkg", name: "pkg", status: "floating", floating: true },
+      ]);
+      expect(d("uvx", "pkg@latest")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg>=1.0")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg[x]>=1.0,<2")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg==1.*")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "--from", "pkg", "tool")[0]).toMatchObject({ spec: "pkg", bin: "tool", status: "floating", floating: true });
+    });
+
+    it("another @ word, or a specifier that isn't one, stays unpinned", () => {
+      expect(d("uvx", "pkg@next")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
+      expect(d("uvx", "pkg>=1\n--index-url=https://evil")[0].status).not.toBe("floating");
+      expect(d("uvx", "pkg>=1 --pre")[0].status).not.toBe("floating");
     });
 
     it("a --with after the command name belongs to the command and is not a dependency", () => {
@@ -161,7 +183,7 @@ describe("dependency detection (D5: the exact command)", () => {
         ["srv==3", "pinned", "mcp:s"],
         ["a==1", "pinned", "mcp:s"],
         ["b==2", "pinned", "mcp:s"],
-        ["c", "unpinned", "mcp:s"],
+        ["c", "floating", "mcp:s"],
       ]);
     });
 
@@ -183,7 +205,12 @@ describe("dependency detection (D5: the exact command)", () => {
 
     it("a tag alone is unpinned; a registry port is not a tag", () => {
       expect(d("docker", "run", "localhost:5000/img")[0]).toMatchObject({ name: "localhost:5000/img", status: "unpinned" });
-      expect(d("docker", "run", "img:1")[0]).toMatchObject({ name: "img", version: "1", status: "unpinned", reason: expect.stringContaining("sha256") });
+      expect(d("docker", "run", "img:1")[0]).toMatchObject({
+        name: "img",
+        version: "1",
+        status: "unpinned",
+        reason: "pin the image by digest (image@sha256:…); tag resolution comes later",
+      });
     });
 
     it("no image, or an option the parser doesn't know, is unknown-form", () => {
@@ -279,8 +306,8 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(many).toHaveLength(2);
     });
 
-    it("records that aren't pinned always carry a reason", () => {
-      for (const r of representative().filter((x) => x.status !== "pinned")) expect(r.reason).toMatch(/\S/);
+    it("records that are neither pinned nor floating always carry a reason", () => {
+      for (const r of representative().filter((x) => x.status !== "pinned" && x.status !== "floating")) expect(r.reason).toMatch(/\S/);
     });
   });
 });

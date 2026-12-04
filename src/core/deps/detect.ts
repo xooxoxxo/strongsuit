@@ -37,7 +37,14 @@ export interface DepRecord {
   digest?: string;
   /** npm/pypi: the executable named on the command line, if any. */
   bin?: string;
-  status: "pinned" | "unpinned" | "unknown-form";
+  /**
+   * `floating`: the manifest names no exact version (none, `@latest` or a
+   * range); review resolves it (D2). After prefetch it is `pinned` with
+   * `version` set and `floating` kept.
+   */
+  status: "pinned" | "floating" | "unpinned" | "unknown-form";
+  /** The manifest named no exact version: review may move the pin (`--update`). */
+  floating?: true;
   reason?: string;
   // Filled by Task 12:
   /** Prefetched copy at depsDir()/<id>; entry = executable path inside it. */
@@ -46,6 +53,12 @@ export interface DepRecord {
   closure?: { name: string; version: string; integrity: string; publishedAt: string }[];
   /** Reviewed with --allow-young-deps. */
   ageOverride?: boolean;
+  /**
+   * A repair fetched the recorded version again and got a different
+   * dependency set: `name@version` lines added and removed. Shown in the
+   * review detail, so the change needs a confirmation.
+   */
+  closureChange?: { added: string[]; removed: string[] };
   /** host: realpath. The approval key of a host program (Q2). */
   resolvedPath?: string;
   /**
@@ -82,6 +95,11 @@ const EXACT_PEP440 = /^\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?$/;
 const NPM_SPEC = /^((?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*)(?:@(.*))?$/i;
 const PYPI_SPEC = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[A-Za-z0-9._,\s-]*\])?(.*)$/;
 const OCI_DIGEST = /^sha256:[0-9a-f]{64}$/;
+/** An npm range: digits, `x`/`*` wildcards, comparators, `||` and hyphen ranges (spaces only, no other whitespace). */
+const NPM_RANGE = /^[0-9xX*^~<>=|. -]+$/;
+/** One PEP 440 version clause, e.g. `>=1.0` or `==1.*`. */
+const PEP440_CLAUSE = /^ *(~=|===?|!=|<=|>=|<|>) *[A-Za-z0-9.*+!]+ *$/;
+export const OCI_TAG_ONLY = "pin the image by digest (image@sha256:…); tag resolution comes later";
 
 const CANT_SEE = "can't see what this runs";
 const RELATIVE_COMMAND = "relative command path; set cwd or use an absolute path";
@@ -91,6 +109,7 @@ type Extra = Partial<Pick<DepRecord, "name" | "version" | "digest" | "bin" | "re
 
 function record(owner: string, kind: DepKind, spec: string, status: DepRecord["status"], extra: Extra = {}): DepRecord {
   const r: DepRecord = { key: `dep:${owner}:${kind}:${spec}`, owner, kind, spec, status };
+  if (status === "floating") r.floating = true;
   // C16: absent optionals are omitted, never set to undefined.
   if (extra.name !== undefined) r.name = extra.name;
   if (extra.version !== undefined) r.version = extra.version;
@@ -125,6 +144,9 @@ function npmRecord(owner: string, spec: string, bin?: string): DepRecord {
   }
   const [, name, version] = m;
   if (version !== undefined && EXACT_SEMVER.test(version)) return record(owner, "npm", spec, "pinned", { name, version, bin });
+  if (version === undefined || version === "latest" || (NPM_RANGE.test(version) && /[0-9xX*]/.test(version))) {
+    return record(owner, "npm", spec, "floating", { name, bin });
+  }
   return record(owner, "npm", spec, "unpinned", { name, bin, reason: `no exact version (got '${version ?? spec}')` });
 }
 
@@ -192,12 +214,17 @@ function pypiRecord(owner: string, spec: string, bin?: string): DepRecord {
   const name = m[1];
   const rest = m[3].trim();
   let version: string;
-  if (rest === "") return record(owner, "pypi", spec, "unpinned", { name, bin, reason: `no exact version (got '${spec}')` });
-  if (rest.startsWith("==")) version = rest.slice(2);
+  const floating = () => record(owner, "pypi", spec, "floating", { name, bin });
+  if (rest === "") return floating();
+  if (rest.startsWith("==") && EXACT_PEP440.test(rest.slice(2).trim())) version = rest.slice(2);
   else if (rest.startsWith("@")) version = rest.slice(1);
-  else if (/^[<>=!~]/.test(rest)) return record(owner, "pypi", spec, "unpinned", { name, bin, reason: `no exact version (got '${rest}')` });
-  else return notRegistry();
+  else if (/^[<>=!~]/.test(rest)) {
+    if (/[:/]/.test(rest)) return notRegistry();
+    if (rest.split(",").every((c) => PEP440_CLAUSE.test(c))) return floating();
+    return record(owner, "pypi", spec, "unpinned", { name, bin, reason: `no exact version (got '${rest}')` });
+  } else return notRegistry();
   version = version.trim();
+  if (version === "latest") return floating();
   if (/[:/]/.test(version)) return notRegistry();
   if (EXACT_PEP440.test(version)) return record(owner, "pypi", spec, "pinned", { name, version, bin });
   return record(owner, "pypi", spec, "unpinned", { name, bin, reason: `no exact version (got '${version}')` });
@@ -253,11 +280,7 @@ function ociRecord(owner: string, image: string): DepRecord {
   const version = hasTag ? ref.slice(colon + 1) : undefined;
   if (name === "") return record(owner, "oci", image, "unknown-form", { reason: `'${image}' names no image` });
   if (digest !== undefined && OCI_DIGEST.test(digest)) return record(owner, "oci", image, "pinned", { name, version, digest });
-  return record(owner, "oci", image, "unpinned", {
-    name,
-    version,
-    reason: `no digest (got '${image}'); pin it as <image>@sha256:<digest>`,
-  });
+  return record(owner, "oci", image, "unpinned", { name, version, reason: OCI_TAG_ONLY });
 }
 
 function containerRun(owner: string, runner: string, args: string[]): DepRecord[] {

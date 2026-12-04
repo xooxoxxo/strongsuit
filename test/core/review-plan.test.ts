@@ -265,7 +265,7 @@ describe("buildPlan", () => {
   });
 
   it("a hook held inactive by a dependency problem is left out", async () => {
-    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: jq .}\n");
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook@next}\n  - {event: stop, command: jq .}\n");
     const st = await stage();
     expect(st.inactive.map((i) => i.key)).toEqual([`hook:${st.hookIds[0]}`]);
     expect(buildPlan(st).map((i) => i.key)).toEqual([`hook:${st.hookIds[1]}`]);
@@ -280,7 +280,7 @@ describe("buildPlan", () => {
   });
 
   it("omits inactive owners and leaves the stage's inactive list intact", async () => {
-    writeSuit("t", "version: 2\nname: t\nskills: [missing]\nmcp:\n  bad: {command: npx, args: [gh-mcp]}\n");
+    writeSuit("t", "version: 2\nname: t\nskills: [missing]\nmcp:\n  bad: {command: npx, args: [gh-mcp@next]}\n");
     const st = await stage();
     const before = JSON.stringify(st.inactive);
     expect(buildPlan(st)).toEqual([]);
