@@ -55,10 +55,15 @@ const TAKES_VALUE = new Set([
   "--session-id",
 ]);
 
-/** Refused flags that take any number of values (commander `<values...>`). */
-const VARIADIC = new Set(["--mcp-config", "--plugin-dir"]);
-/** Short aliases that take a value: in a `-X…` token the rest of it is that value (commander). */
-const SHORT_TAKES_VALUE = new Set(["-r", "-d"]);
+/** Refused flags that take any number of values (commander `<values...>`): only `--mcp-config <configs...>`. */
+const VARIADIC = new Set(["--mcp-config"]);
+/**
+ * Short aliases that take a value, required or optional: in a `-X…` token
+ * the rest of it is that value (commander). From 2.1.337 `--help`:
+ * `-d, --debug [filter]`, `-n, --name <name>`, `-r, --resume [value]`,
+ * `-w, --worktree [name]`.
+ */
+export const CLAUDE_SHORT_VALUE_ALIASES: ReadonlySet<string> = new Set(["-d", "-n", "-r", "-w"]);
 
 /**
  * A single-dash token (`-p`, `-pc`, `-r<id>`, `-pr<id>`, `-r=<id>`), read the
@@ -74,7 +79,7 @@ function readShort(token: string): { refused: string[]; headless: boolean; wants
     const alias = `-${token[k]}`;
     if (Object.hasOwn(CLAUDE_REFUSED_ARGS, alias)) refused.push(alias);
     if (alias === "-p") headless = true;
-    if (SHORT_TAKES_VALUE.has(alias)) return { refused, headless, wantsValue: k === token.length - 1 };
+    if (CLAUDE_SHORT_VALUE_ALIASES.has(alias)) return { refused, headless, wantsValue: k === token.length - 1 };
   }
   return { refused, headless, wantsValue: false };
 }

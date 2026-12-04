@@ -1,13 +1,14 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { CapabilityTable, SessionContext } from "../../../src/core/adapter.js";
-import { CLAUDE_REFUSED_ARGS, claudeInvocation, parseClaudeArgs } from "../../../src/core/adapters/claude/args.js";
+import { CLAUDE_REFUSED_ARGS, CLAUDE_SHORT_VALUE_ALIASES, claudeInvocation, parseClaudeArgs } from "../../../src/core/adapters/claude/args.js";
 import { claudeAdapter } from "../../../src/core/adapters/claude/index.js";
 import { probeClaude } from "../../../src/core/adapters/claude/probe.js";
-import { setBinaryResolver, setToolRunner } from "../../../src/core/adapters/run-tool.js";
+import { runTool, setBinaryResolver, setToolRunner } from "../../../src/core/adapters/run-tool.js";
 import type { CompileInput } from "../../../src/core/build.js";
-import { compiledFor, fakeClaude, inputFor, outsideDir, useTempHome, type LayerFixture } from "../helpers.js";
+import { claudeRunnable, compiledFor, fakeClaude, inputFor, outsideDir, useTempHome, type LayerFixture } from "../helpers.js";
 
 useTempHome();
 
@@ -115,6 +116,40 @@ describe("claude arguments", () => {
     expect(parseClaudeArgs(["-dc"])).toEqual({ refused: [], kept: ["-dc"], headless: false });
     // A kept cluster with -p before a value-taking alias still runs headless.
     expect(parseClaudeArgs(["-pdapi"])).toEqual({ refused: [], kept: ["-pdapi"], headless: true });
+    // -n and -w take values too: the letters after them are the value, not aliases.
+    expect(parseClaudeArgs(["-nprod"])).toEqual({ refused: [], kept: ["-nprod"], headless: false });
+    expect(parseClaudeArgs(["-wc"])).toEqual({ refused: [], kept: ["-wc"], headless: false });
+    expect(parseClaudeArgs(["-wfix-c"])).toEqual({ refused: [], kept: ["-wfix-c"], headless: false });
+    expect(parseClaudeArgs(["-np"]).headless).toBe(false);
+  });
+
+  it("--plugin-dir takes one value: a later positional is kept", () => {
+    expect(parseClaudeArgs(["--plugin-dir", "d", "hello"])).toEqual({ refused: [{ arg: "--plugin-dir", message: CLAUDE_REFUSED_ARGS["--plugin-dir"] }], kept: ["hello"], headless: false });
+  });
+
+  it.skipIf(!claudeRunnable)("the real claude --help: value-taking short aliases match, and a refused flag's short alias is refused", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-claude-help-"));
+    let help: string;
+    try {
+      const r = runTool("claude", ["--help"], { env: { ...process.env, HOME: home }, timeoutMs: 30_000 });
+      expect(r.status).toBe(0);
+      help = r.stdout;
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+    const valued = new Set<string>();
+    const shortOf = new Map<string, string>();
+    for (const line of help.split("\n")) {
+      const m = /^ {0,4}(-[A-Za-z]), (--[A-Za-z0-9-]+)(?: +([<[])[^>\]]*[>\]])?/.exec(line);
+      if (m === null) continue;
+      shortOf.set(m[2], m[1]);
+      if (m[3] !== undefined) valued.add(m[1]);
+    }
+    expect(shortOf.size).toBeGreaterThan(0);
+    expect([...valued].sort()).toEqual([...CLAUDE_SHORT_VALUE_ALIASES].sort());
+    for (const [long, short] of shortOf) {
+      if (Object.hasOwn(CLAUDE_REFUSED_ARGS, long)) expect(Object.hasOwn(CLAUDE_REFUSED_ARGS, short), `${short} (${long})`).toBe(true);
+    }
   });
 
   it("a refused message never carries the value (inline settings may hold a secret)", () => {
