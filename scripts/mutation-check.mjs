@@ -142,18 +142,18 @@ const MUTATIONS = [
   },
   {
     file: "src/core/build.ts",
-    what: "sort `launchArgs` in the cache key",
+    what: "leave the probe's `caps` out of the cache key",
     find: "return digestOf({ ...input, suit: { ...suitRest, trees: rootless } });",
-    replace: "return digestOf({ ...input, launchArgs: [...input.launchArgs].sort(), suit: { ...suitRest, trees: rootless } });",
+    replace: "const { caps: _caps, ...noCaps } = input;\n  return digestOf({ ...noCaps, suit: { ...suitRest, trees: rootless } });",
     testFile: "test/core/compile.test.ts",
-    test: "reversed repeated overrides…",
+    test: "a probe that found other flags or hiding mechanisms gives a different key…",
   },
   {
     file: "src/core/prepare.ts",
     what: "compile before `classifySupport`",
     find: "  const support = classifySupport(assessment, launching,",
     replace:
-      "  compile(makeCompileInput({ suit, harness: adapter.harness, harnessVersion: probe.version, adapterVersion: adapter.adapterVersion, entryPoint: p.entryPoint, skipped: [...assessment.skipped], ambient, launchArgs: [...p.launchArgs] }), adapter);\n  const support = classifySupport(assessment, launching,",
+      "  compile(makeCompileInput({ suit, harness: adapter.harness, harnessBinary: probe.binary, harnessVersion: probe.version, adapterVersion: adapter.adapterVersion, entryPoint, skipped: [...assessment.skipped], ambient, caps }), adapter);\n  const support = classifySupport(assessment, launching,",
     testFile: "test/core/prepare.test.ts",
     test: "blocks before compiling…",
   },

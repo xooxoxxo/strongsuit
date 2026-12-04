@@ -14,6 +14,7 @@ import {
   type EntryPoint,
   type EnvValue,
   type LoadProfile,
+  type ParsedArgs,
   type SurfaceKind,
   type ValidationResult,
 } from "../../../src/core/adapter.js";
@@ -29,7 +30,11 @@ export type DeepPartial<T> = T extends readonly unknown[] ? T : T extends object
 const SURFACES: readonly SurfaceKind[] = ["skills", "commands", "agents", "rules", "mcp", "hooks"];
 const ENTRY_POINTS: readonly EntryPoint[] = ["interactive", "resume", "headless"];
 
-/** Full support: every surface exclusive and live, rules append, every permission value, every portable hook event. */
+/**
+ * Full support: every surface exclusive and live, rules append, every
+ * permission value, every portable hook event, every hiding mechanism. Native
+ * hooks are off, so an `x-<harness>` hooks block stays a loss; no flags.
+ */
 function fullSupport(): CapabilityTable {
   const surfaces = {} as CapabilityTable["surfaces"];
   for (const s of SURFACES) surfaces[s] = { supported: true, visibility: "exclusive", swap: "live" };
@@ -44,6 +49,9 @@ function fullSupport(): CapabilityTable {
       tool_deny: ["*"],
     },
     hookEvents: [...PORTABLE_HOOK_EVENTS],
+    hide: { skillOverrides: true, enabledPlugins: true, strictMcp: true },
+    nativeHooks: false,
+    flags: [],
   };
 }
 
@@ -81,6 +89,12 @@ export interface FakeAdapterOptions {
   /** What `probe()` reports as the validator; defaults to `validation.kind`, else `native`. */
   validator?: ValidationResult["kind"];
   profile?: LoadProfile;
+  /** What `parseArgs` returns; defaults to keeping every argument. */
+  parsed?: ParsedArgs;
+  /** The script `invocation` runs with `node -e`; defaults to `process.exit(0)`. */
+  script?: string;
+  /** Called with each compile input. */
+  onCompile?: (input: CompileInput) => void;
 }
 
 export type FakeAdapter = Adapter & { calls: { compile: number; validate: number; assess: number } };
@@ -126,6 +140,7 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
     },
     compile(input: CompileInput, io) {
       calls.compile++;
+      over.onCompile?.(input);
       fs.mkdirSync(io.writeDir, { recursive: true });
       fs.writeFileSync(path.join(io.writeDir, "suit.json"), canonicalJson(input.suit.resolved.manifest));
       for (const t of Object.values(input.suit.trees)) copyTree(t.root, path.join(io.writeDir, t.kind, t.name));
@@ -142,7 +157,7 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
           env[k] = refs.length > 0 ? { template: v, refs } : { literal: v };
         }
       }
-      const args = ["--suit-dir", io.finalDir, ...input.launchArgs];
+      const args = ["--suit-dir", io.finalDir];
       if (over.leak?.into === "file") fs.writeFileSync(path.join(io.writeDir, "leak.txt"), over.leak.token);
       if (over.leak?.into === "arg") args.push(over.leak.token);
       if (over.leak?.into === "env") env.LEAK = { literal: over.leak.token };
@@ -163,6 +178,12 @@ export function makeFakeAdapter(over: FakeAdapterOptions = {}): FakeAdapter {
           commands: "description",
         }
       );
+    },
+    parseArgs(args) {
+      return over.parsed ?? { refused: [], kept: args, headless: false };
+    },
+    invocation(_compiled, _input, ctx, parsed) {
+      return { bin: process.execPath, args: ["-e", over.script ?? "process.exit(0)", ...parsed.kept], env: {}, cwd: ctx.cwd };
     },
   };
 }

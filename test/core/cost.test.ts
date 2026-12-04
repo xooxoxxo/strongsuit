@@ -6,7 +6,7 @@ import { makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/c
 import { estimateCost, formatTokens } from "../../src/core/cost.js";
 import { digestOf } from "../../src/core/hash.js";
 import { libraryDir } from "../../src/core/home.js";
-import { builtFrom, useTempHome, writeLibraryFile } from "./helpers.js";
+import { builtFrom, fakeCaps, useTempHome, writeLibraryFile } from "./helpers.js";
 
 useTempHome();
 
@@ -26,12 +26,13 @@ function inputOf(suit: BuiltSuit, skipped: CompileInput["skipped"] = []): Compil
   return makeCompileInput({
     suit,
     harness: "claude",
+    harnessBinary: "claude",
     harnessVersion: "1",
     adapterVersion: "1.0.0",
     entryPoint: "interactive",
     skipped,
     ambient: { items: [], hash: digestOf([]) },
-    launchArgs: [],
+    caps: fakeCaps(),
   });
 }
 

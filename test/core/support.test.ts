@@ -12,7 +12,7 @@ beforeEach(async () => {
 });
 
 const loss = (m: string, waivable = true): Loss => ({ code: "permission-unenforced", message: m, waivable });
-const none = (): Assessment => ({ losses: [], skipped: [], additive: [], builtin: [] });
+const none = (): Assessment => ({ losses: [], skipped: [], additive: [], builtin: [], ownConfig: [] });
 const amb = (surface: AmbientItem["surface"], name: string, extra: Partial<AmbientItem> = {}): AmbientItem => ({
   surface,
   name,
@@ -52,7 +52,7 @@ describe("lossDigest", () => {
 
 describe("classifySupport", () => {
   it("waivable losses block unless consent matches their exact digest", () => {
-    const a = { losses: [loss("filesystem=read-only can't be enforced on agy")], skipped: [], additive: [], builtin: [] };
+    const a = { losses: [loss("filesystem=read-only can't be enforced on agy")], skipped: [], additive: [], builtin: [], ownConfig: [] };
     expect(classifySupport(a, built, "agy", {}).blocked).toHaveLength(1);
     expect(classifySupport(a, built, "agy", { degradedConsent: "wrong" }).blocked).toHaveLength(1);
     const ok = classifySupport(a, built, "agy", { degradedConsent: lossDigest(a.losses)! });
@@ -62,7 +62,7 @@ describe("classifySupport", () => {
   });
 
   it("non-waivable losses ignore consent", () => {
-    const a = { losses: [loss("rules", false)], skipped: [], additive: [], builtin: [] };
+    const a = { losses: [loss("rules", false)], skipped: [], additive: [], builtin: [], ownConfig: [] };
     const r = classifySupport(a, built, "agy", { degradedConsent: lossDigest(a.losses)! });
     expect(r.blocked).toEqual([{ code: "permission-unenforced", message: "rules" }]);
     expect(r.degraded).toEqual([]);
@@ -87,7 +87,7 @@ describe("classifySupport", () => {
   });
 
   it("strict turns conveniences into blocks; consent doesn't cover them", () => {
-    const a = { losses: [], skipped: [{ key: "agents:x", reason: "agents unsupported" }], additive: [], builtin: [] };
+    const a = { losses: [], skipped: [{ key: "agents:x", reason: "agents unsupported" }], additive: [], builtin: [], ownConfig: [] };
     expect(classifySupport(a, built, "pi", {}).warnings).toHaveLength(1);
     expect(classifySupport(a, built, "pi", {}).blocked).toEqual([]);
     const strict = classifySupport(a, built, "pi", { strict: true, degradedConsent: "x" });
@@ -148,22 +148,23 @@ describe("classifySupport", () => {
   });
 
   it("a suit with nothing to report is clean", () => {
-    expect(classifySupport(none(), built, "claude", { strict: true })).toEqual({ blocked: [], degraded: [], warnings: [], builtins: [], lossDigest: null });
+    expect(classifySupport(none(), built, "claude", { strict: true })).toEqual({ blocked: [], degraded: [], warnings: [], builtins: [], listed: [], lossDigest: null });
   });
 
-  it("a built-in executable item is listed, never a loss; a non-built-in one is a loss (correction 14)", () => {
+  it("a built-in executable item is a built-in, never a loss; a non-built-in one is own config, listed and never a loss (correction 14, D8)", () => {
     const exec = (name: string, builtin: boolean): AmbientItem => ({ surface: "skills", name, source: builtin ? "<agy builtin>" : "~/.agents/skills", executable: true, hideable: false, builtin });
     const caps = fakeCaps({ surfaces: { skills: { supported: true, visibility: "cannot-hide", swap: "resume" } } });
     const a = assessFromCaps(built, caps, { items: [exec("swarm", true), exec("ambskill", false)], hash: "h" }, "agy");
-    expect(a.losses).toEqual([expect.objectContaining({ code: "ambient-executable", message: expect.stringContaining("ambskill") })]);
+    expect(a.losses).toEqual([]);
     expect(a.additive.map((i) => i.name)).toEqual(["ambskill"]);
+    expect(a.ownConfig.map((i) => i.name)).toEqual(["ambskill"]);
     expect(a.builtin.map((i) => i.name)).toEqual(["swarm"]);
     const r = classifySupport(a, built, "agy", { strict: true });
-    expect(r.blocked.map((f) => f.message).join("\n")).toContain("ambskill");
-    expect(all(r)).not.toContain("swarm");
+    expect(r.blocked).toEqual([]);
+    expect(all(r)).toBe("");
+    expect(r.listed).toEqual([{ code: "own-config", message: "also active from your agy config: skills: 'ambskill'" }]);
     expect(r.builtins).toEqual([expect.objectContaining({ code: "builtin-items", message: expect.stringContaining("swarm") })]);
-    // The built-in never enters the digest: consenting to the non-built-in loss is enough.
-    expect(r.lossDigest).toBe(lossDigest(a.losses));
+    expect(r.lossDigest).toBeNull();
   });
 
   it("built-ins: one finding per surface, the same with or without strict, never in the digest", () => {

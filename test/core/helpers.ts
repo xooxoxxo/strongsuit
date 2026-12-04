@@ -12,7 +12,11 @@ import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import type { HookV2, ManifestV2, McpServerV2 } from "../../src/core/manifest/types.js";
 import { reviewSuit, type ReviewOutcome, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
-import { buildSuit, type BuiltSuit } from "../../src/core/build.js";
+import { buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { prepare, type PrepareInput, type PrepareResult } from "../../src/core/prepare.js";
+import type { Adapter } from "../../src/core/adapter.js";
+import { digestOf } from "../../src/core/hash.js";
+import { fakeCaps } from "./fixtures/fake-adapter.js";
 import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 
@@ -243,4 +247,43 @@ export async function builtFrom(layers: Record<string, LayerFixture>, spec: stri
 export async function builtWithPermissions(permissions: Record<string, unknown>): Promise<BuiltSuit> {
   // JSON is valid YAML flow syntax, so the block is written as given.
   return builtFrom({ p: { yaml: `permissions: ${JSON.stringify(permissions)}\n`, skills: {} } }, "p");
+}
+
+/**
+ * A CompileInput for `suit`, with `over` laid over the defaults: harness and
+ * binary `claude`, versions `1`, entry `interactive`, nothing skipped, an
+ * empty ambient inventory, `fakeCaps()`.
+ */
+export function inputOf(suit: BuiltSuit, over: Partial<Omit<CompileInput, "hash" | "launch">> = {}): CompileInput {
+  return makeCompileInput({
+    suit,
+    harness: "claude",
+    harnessBinary: "claude",
+    harnessVersion: "1",
+    adapterVersion: "1",
+    entryPoint: "interactive",
+    skipped: [],
+    ambient: { items: [], hash: digestOf([]) },
+    caps: fakeCaps(),
+    ...over,
+  });
+}
+
+/** `builtFrom(layers, spec)`, then `inputOf`. */
+export async function inputFor(
+  layers: Record<string, LayerFixture>,
+  spec: string,
+  over: Partial<Omit<CompileInput, "hash" | "launch">> = {},
+): Promise<CompileInput> {
+  return inputOf(await builtFrom(layers, spec), over);
+}
+
+/**
+ * Reviews `layers` (`reviewedLayers`), then runs the public `prepare()` on
+ * `spec` with a fresh temp cwd, no args, not resuming, no flags and
+ * `fakeResolver`, `over` laid over that.
+ */
+export async function preparedWith(adapter: Adapter, layers: Record<string, LayerFixture>, spec: string, over: Partial<PrepareInput> = {}): Promise<PrepareResult> {
+  await reviewedLayers(layers);
+  return prepare({ spec, adapter, cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver, ...over });
 }

@@ -3,10 +3,12 @@
  *
  * `buildSuit` joins a resolved suit with its layers' reviewed snapshots:
  * every tree comes from the snapshot of the layer it resolved to, never from
- * the live library. `makeCompileInput` adds what one launch needs (harness,
- * entry point, model, what the assessment skipped, the ambient inventory,
- * launch arguments) plus `launch`, the command each active consumer runs,
- * and hashes it all as the compile cache key.
+ * the live library. `makeCompileInput` adds what one launch needs (harness
+ * and its binary, entry point, model, what the assessment skipped, the
+ * ambient inventory, the probe's capability table) plus `launch`, the
+ * command each active consumer runs, and hashes it all as the compile cache
+ * key. The caller's arguments are not part of it: they reach the harness
+ * only through `Adapter.invocation`, so a new prompt reuses the artifact.
  *
  * Launch (decision Q1, D5): a prefetched package runs from its copy in the
  * dependency store, a program, path or working directory inside a suit tree
@@ -16,7 +18,7 @@
  */
 
 import path from "node:path";
-import type { AmbientInventory, EntryPoint } from "./adapter.js";
+import type { AmbientInventory, CapabilityTable, EntryPoint } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
 import { depsDir } from "./home.js";
@@ -78,17 +80,19 @@ export interface LaunchEntry {
 export interface CompileInput {
   suit: BuiltSuit;
   harness: Harness;
+  /** The harness program the probe ran; `Adapter.invocation` launches it. */
+  harnessBinary: string;
   harnessVersion: string;
   adapterVersion: string;
   entryPoint: EntryPoint;
   model?: string;
   skipped: { key: string; reason: string }[];
   ambient: AmbientInventory;
-  /** Passed through to the harness, in order. */
-  launchArgs: string[];
+  /** The probe's table for `entryPoint`: compile and validate see exactly what assessment saw. */
+  caps: CapabilityTable;
   /** Owner → what to run; may contain `${STRONGSUIT_ARTIFACT}`. */
   launch: Record<string, LaunchEntry>;
-  /** Every field except the suit's tree roots, `launchArgs` in order. */
+  /** Every field except the suit's tree roots; a probe change rebuilds. */
   hash: string;
 }
 

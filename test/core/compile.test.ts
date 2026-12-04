@@ -12,7 +12,8 @@ import { pruneCache } from "../../src/core/prune.js";
 import { cacheDir, depsDir, strongsuitCache, strongsuitHome } from "../../src/core/home.js";
 import { setReadOnlyModes } from "../../src/core/publish.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
-import { builtFrom, makeFakeAdapter, makeWritableRecursive, useTempHome } from "./helpers.js";
+import type { CapabilityTable } from "../../src/core/adapter.js";
+import { builtFrom, fakeCaps, makeFakeAdapter, makeWritableRecursive, useTempHome } from "./helpers.js";
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "compile-worker.ts");
 const TOKEN = "ghp_supersecretvalue0123456789abcd";
@@ -20,7 +21,7 @@ const KEY_RE = /^[0-9a-f]{64}$/;
 
 interface SampleOver {
   mcp?: string;
-  launchArgs?: string[];
+  caps?: CapabilityTable;
   model?: string;
 }
 
@@ -28,12 +29,13 @@ function inputOf(suit: BuiltSuit, over: SampleOver = {}): CompileInput {
   return makeCompileInput({
     suit,
     harness: "claude",
+    harnessBinary: "claude",
     harnessVersion: "1",
     adapterVersion: "1.0.0",
     entryPoint: "interactive",
     skipped: [],
     ambient: { items: [], hash: digestOf([]) },
-    launchArgs: over.launchArgs ?? [],
+    caps: over.caps ?? fakeCaps(),
     ...(over.model === undefined ? {} : { model: over.model }),
   });
 }
@@ -189,21 +191,23 @@ describe("compile", () => {
     expect(badNames().length).toBe(2);
   });
 
-  it("reversed repeated overrides give different keys; the effective model reaches the artifact", async () => {
+  it("a probe that found other flags or hiding mechanisms gives a different key; the effective model reaches the artifact", async () => {
     const a = makeFakeAdapter();
     const built = await builtFrom({ sample: { yaml: "skills: [s]\n", skills: { s: "a sample skill\n" } } }, "sample");
-    const forward = inputOf(built, { launchArgs: ["-c", "a=1", "-c", "a=2"], model: "fake-fast" });
-    const reversed = inputOf(built, { launchArgs: ["-c", "a=2", "-c", "a=1"], model: "fake-fast" });
-    const rf = compile(forward, a);
-    const rr = compile(reversed, a);
+    const before = inputOf(built, { model: "fake-fast" });
+    const after = inputOf(built, { model: "fake-fast", caps: fakeCaps({ hide: { strictMcp: false } }) });
+    const flagged = inputOf(built, { model: "fake-fast", caps: fakeCaps({ flags: ["--strict-mcp-config"] }) });
+    const rf = compile(before, a);
+    const rr = compile(after, a);
+    const rg = compile(flagged, a);
+    expect(rg.key).not.toBe(rf.key);
+    expect(rg.key).not.toBe(rr.key);
     expect(rf.key).not.toBe(rr.key);
     expect(rf.artifactDir).not.toBe(rr.artifactDir);
     expect(rf.reused).toBe(false);
     expect(rr.reused).toBe(false);
-    expect(rf.args.slice(-4)).toEqual(["-c", "a=1", "-c", "a=2"]);
-    expect(rr.args.slice(-4)).toEqual(["-c", "a=2", "-c", "a=1"]);
     expect(fs.readFileSync(path.join(rf.artifactDir, "model.txt"), "utf8")).toBe("fake-fast");
-    expect(keyNames().sort()).toEqual([rf.key, rr.key].sort());
+    expect(keyNames().sort()).toEqual([rf.key, rr.key, rg.key].sort());
   });
 
   it("keeps resolved secrets out of every file (Review Focus 3)", async () => {
@@ -220,7 +224,7 @@ describe("compile", () => {
     const input = await sampleInput();
     const err = caught(() => compile(input, makeFakeAdapter({ leak: { into: via, token: TOKEN } })));
     expect(err).toBeInstanceOf(SecretInOutputError);
-    // The fake adapter's args are ["--suit-dir", finalDir, ...launchArgs, token].
+    // The fake adapter's args are ["--suit-dir", finalDir, token].
     expect((err as SecretInOutputError).where).toBe({ file: "file leak.txt", arg: "arg 2", env: "env LEAK" }[via]);
     expect((err as Error).message).not.toContain("ghp_super");
     expect(tmpNames()).toEqual([]);
@@ -232,7 +236,7 @@ describe("compile", () => {
     const session = path.join(strongsuitHome(), "sessions", "abc");
     const cases: { adapter: Adapter; where: string }[] = [
       { adapter: editedAdapter((o) => o.notes.push({ level: "info", code: "c", message: `see ${TOKEN}` })), where: "note 0" },
-      { adapter: editedAdapter((o) => o.args.push(`--log=${session}/log`)), where: `arg ${2 + input.launchArgs.length}` },
+      { adapter: editedAdapter((o) => o.args.push(`--log=${session}/log`)), where: "arg 2" },
       { adapter: editedAdapter((o) => (o.env.HOME_DIR = { literal: session })), where: "env HOME_DIR" },
     ];
     const binary: Adapter = {
@@ -298,7 +302,7 @@ describe("compile", () => {
   it("refuses an input whose hash doesn't match its fields, and an adapter for another harness or version (L301)", async () => {
     const input = await sampleInput();
     fs.mkdirSync(cacheDir(), { recursive: true });
-    const stale = { ...input, launchArgs: ["--changed"] };
+    const stale = { ...input, harnessBinary: "other-claude" };
     expect(() => compile(stale, makeFakeAdapter())).toThrow("the input hash doesn't match its fields");
     expect(() => compile(input, makeFakeAdapter({ harness: "codex" }))).toThrow("adapter is for codex, but the input is for claude");
     expect(() => compile(input, { ...makeFakeAdapter(), adapterVersion: "2.0.0" })).toThrow("adapter version 2.0.0 differs from the input's 1.0.0");
