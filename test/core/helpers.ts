@@ -22,6 +22,7 @@ import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 
 export { makeWritableRecursive };
 export { fakeCaps, makeFakeAdapter, type DeepPartial, type FakeAdapter, type FakeAdapterOptions } from "./fixtures/fake-adapter.js";
+export { claudeRunnable, fakeClaude, syntheticClaudeHome } from "./fixtures/fake-claude.js";
 
 /**
  * Points STRONGSUIT_HOME at a fresh temp dir and STRONGSUIT_CACHE at

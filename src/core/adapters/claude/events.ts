@@ -1,3 +1,5 @@
+import { versionRow } from "../versions.js";
+
 /**
  * Claude Code's native hook events, checked separately from the six portable
  * events (`PORTABLE_HOOK_EVENTS`).
@@ -43,5 +45,5 @@ export const CLAUDE_NATIVE_EVENTS: readonly string[] = [
   "SessionEnd",
 ];
 
-/** The Claude version the list was checked against. */
-export const CLAUDE_EVENTS_VERSION = "2.1.336";
+/** The Claude version the list was checked against: the `claude` row in versions.ts. */
+export const CLAUDE_EVENTS_VERSION = versionRow("claude").version;
