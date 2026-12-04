@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../../src/core/hash.js";
 import { libraryDir } from "../../src/core/home.js";
 import { readComponent } from "../../src/core/library.js";
@@ -136,6 +136,33 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
     execFileSync("mkfifo", [path.join(root, "pipe")]);
     expect(() => walkTree(root)).toThrow(expect.objectContaining({ path: "pipe" }));
     expect(() => walkTree(root)).toThrow(/special/);
+  });
+
+  it.skipIf(process.platform === "win32")("a FIFO in a skill is refused, not waited on", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "swap.md": "y" });
+    const swap = path.join(root, "swap.md");
+    // Swap the file for a FIFO right after the walk's lstat sees a regular file.
+    const realLstat = fs.lstatSync;
+    let swapped = false;
+    const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, o?: fs.StatSyncOptions) => {
+      const st = realLstat(p, o);
+      if (!swapped && path.basename(String(p)) === "swap.md") {
+        swapped = true;
+        fs.unlinkSync(p);
+        execFileSync("mkfifo", [String(p)]);
+      }
+      return st;
+    }) as typeof fs.lstatSync);
+    // Safety writer: a blocking open would wait for it, so the test ends either way.
+    const writer = spawn("sh", ["-c", 'sleep 3; printf z > "$0"', swap], { stdio: "ignore" });
+    try {
+      const started = Date.now();
+      expect(() => walkTree(root)).toThrow(expect.objectContaining({ path: "swap.md" }));
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      spy.mockRestore();
+      writer.kill("SIGKILL");
+    }
   });
 
   it("keeps a safe inner link", () => {

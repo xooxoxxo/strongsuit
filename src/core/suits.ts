@@ -26,7 +26,7 @@ export interface SuitDoc {
   manifest: ManifestV2;
   readOnly: boolean;
   warnings: string[];
-  /** sha256 hex of the file bytes. */
+  /** sha256 hex of the file bytes; pass it to `saveSuitV2` to refuse a concurrent edit. */
   rawHash: string;
 }
 
@@ -47,7 +47,10 @@ function isValidName(name: string): boolean {
   }
 }
 
-/** Sorted names of the dirs under `suits/` that have a valid name and a `suit.yaml` file. */
+/**
+ * Sorted names of the dirs under `suits/` that have a valid name and a
+ * `suit.yaml` file. A link to a dir counts (it loads read-only).
+ */
 export function listSuitNames(): string[] {
   let entries: fs.Dirent[];
   try {
@@ -57,7 +60,7 @@ export function listSuitNames(): string[] {
     throw err;
   }
   return entries
-    .filter((e) => e.isDirectory() && isValidName(e.name))
+    .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && isValidName(e.name))
     .filter((e) => {
       try {
         return fs.statSync(path.join(suitsDir(), e.name, MANIFEST)).isFile();
@@ -137,7 +140,9 @@ function loadFile(name: string, file: string): SuitDoc {
   if (manifest.name !== name) {
     throw new ManifestError(file, "name", `manifest name '${manifest.name}' must match its directory '${name}'`);
   }
-  return { name, file, version, manifest, readOnly: version === 1, warnings, rawHash };
+  // saveSuitV2 refuses a linked suit dir or suit.yaml, so either is read-only.
+  const linked = isLink(path.dirname(file)) || isLink(file);
+  return { name, file, version, manifest, readOnly: version === 1 || linked, warnings, rawHash };
 }
 
 /** Loads and validates `suits/<name>/suit.yaml`. Throws `ManifestError` with the YAML line on a syntax error. */
@@ -150,8 +155,12 @@ export function loadSuitDoc(name: string): SuitDoc {
  * file's lock. Refuses, leaving the file untouched, when the existing file is
  * v1 or fails to parse, or when `suit.yaml` or the suit directory is a symlink:
  * the rename would replace the user's link, not update its target.
+ *
+ * With `expectedRawHash` (a `SuitDoc.rawHash`), also refuses when the file's
+ * bytes no longer hash to it, or the file is gone: someone else saved it since
+ * it was read.
  */
-export function saveSuitV2(m: ManifestV2): void {
+export function saveSuitV2(m: ManifestV2, expectedRawHash?: string): void {
   const file = suitFile(m.name);
   const doc = serializeManifestV2(m);
   // Refuse an in-memory manifest that would not load back.
@@ -159,13 +168,14 @@ export function saveSuitV2(m: ManifestV2): void {
   const text = stringify(doc, { aliasDuplicateObjects: false });
 
   const dir = path.dirname(file);
-  if (lstatOrNull(dir)?.isSymbolicLink()) {
-    throw new ManifestError(file, "", `suit directory ${dir} is a symlink; edit its target`);
+  if (isLink(dir)) {
+    throw new ManifestError(file, "", `suit '${m.name}' is a link; edit its target`);
   }
   refuseLinkedFile(file);
   fs.mkdirSync(dir, { recursive: true });
   withFileLock(file, () => {
     refuseLinkedFile(file);
+    if (expectedRawHash !== undefined) refuseConcurrentEdit(m.name, file, expectedRawHash);
     // lstat, so a dir in the way also counts as an existing file.
     if (lstatOrNull(file) !== null) {
       let existing: SuitDoc;
@@ -193,8 +203,28 @@ export function saveSuitV2(m: ManifestV2): void {
   });
 }
 
+function isLink(p: string): boolean {
+  return lstatOrNull(p)?.isSymbolicLink() === true;
+}
+
+/** Compare-and-set: the file's current bytes must hash to what the caller read. */
+function refuseConcurrentEdit(name: string, file: string, expectedRawHash: string): void {
+  let current: string | null;
+  try {
+    current = sha256Hex(fs.readFileSync(file));
+  } catch (err) {
+    // Gone, or a dir in the way: either way not the file the caller read.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "EISDIR") throw err;
+    current = null;
+  }
+  if (current !== expectedRawHash) {
+    throw new ManifestError(file, "", `suit '${name}' changed since it was read; load it again and redo the edit`);
+  }
+}
+
 function refuseLinkedFile(file: string): void {
-  if (lstatOrNull(file)?.isSymbolicLink()) {
+  if (isLink(file)) {
     throw new ManifestError(file, "", `${MANIFEST} is a symlink; edit its target`);
   }
 }
