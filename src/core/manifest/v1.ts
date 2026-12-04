@@ -4,12 +4,13 @@
  * `parseManifestV2`, so it obeys every v2 rule.
  */
 
+import { groupV1Hooks } from "../native-hooks.js";
 import { parseManifestV2 } from "./parse.js";
 import { ManifestError, type ManifestV2 } from "./types.js";
 
 export const V1_TOP_KEYS: readonly string[] = ["version", "name", "description", "components"];
 const COMPONENT_KEYS = new Set(["skills", "commands", "agents", "rules", "claudemd", "mcp", "plugins", "hooks"]);
-/** Claude-only in v1; carried as-is in `x-claude`. */
+/** Claude-only in v1; carried in `x-claude` (hooks grouped into Claude's settings shape). */
 const CLAUDE_ONLY = ["hooks", "plugins", "claudemd"] as const;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -89,7 +90,7 @@ export function convertV1ToV2(v1: unknown, file: string): { manifest: ManifestV2
     const claude: Record<string, unknown> = {};
     for (const key of CLAUDE_ONLY) {
       if (!has(comps, key) || comps[key] === null) continue;
-      claude[key] = comps[key];
+      claude[key] = key === "hooks" ? groupV1Hooks(comps[key], file) : comps[key];
       warnings.push(`${key} is Claude-only in v1; moved to x-claude`);
     }
     if (Object.keys(claude).length > 0) doc["x-claude"] = claude;

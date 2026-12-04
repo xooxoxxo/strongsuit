@@ -88,7 +88,7 @@ describe("reviewSuit", () => {
     const before = lockBytes();
     writeSuit("n", "version: 2\nname: n\nx-codex:\n  hooks: [{command: one}, {command: two}]\n");
     const asked: string[] = [];
-    const answers: Record<string, boolean> = { "xhook:codex:0": true, "xhook:codex:1": false };
+    const answers: Record<string, boolean> = { "xhook:codex:n.0": true, "xhook:codex:n.1": false };
     const err = await reviewSuit("n", {
       ...quiet,
       interactive: true,
@@ -97,9 +97,9 @@ describe("reviewSuit", () => {
         return answers[p.item.key];
       },
     }).catch((e: unknown) => e);
-    expect(asked).toEqual(["xhook:codex:0", "xhook:codex:1"]);
+    expect(asked).toEqual(["xhook:codex:n.0", "xhook:codex:n.1"]);
     expect(err).toBeInstanceOf(RejectedRestrictionError);
-    expect((err as RejectedRestrictionError).keys).toEqual(["xhook:codex:1"]);
+    expect((err as RejectedRestrictionError).keys).toEqual(["xhook:codex:n.1"]);
     expect(lockBytes().equals(before)).toBe(true);
 
     writeSuit("n", "version: 2\nname: n\ninherit: ambient\n");
@@ -705,10 +705,10 @@ describe("refusals and content-only review (Task 7a)", () => {
     expect(body.deps.map((d) => d.owner)).toEqual([`hook:${body.hookIds[0]}`]);
     const now = entry("cx").items;
     for (const k of Object.keys(pins)) if (k !== "skills:s") expect(now[k]).toEqual(pins[k]);
-    expect(now["xhook:codex:1"]).toBeUndefined();
+    expect(now["xhook:codex:cx.1"]).toBeUndefined();
     const insp = await inspectSuit("cx", fakeResolver);
     expect(insp.needsConfirm.map((p) => `${p.state} ${p.item.key}`).sort()).toEqual(
-      ["changed xhook:codex:0", "new xhook:codex:1", `removed hook:${body.hookIds[0]}`].sort(),
+      ["changed xhook:codex:cx.0", "new xhook:codex:cx.1", `removed hook:${body.hookIds[0]}`].sort(),
     );
   });
 

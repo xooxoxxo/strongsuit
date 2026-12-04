@@ -39,6 +39,7 @@ import {
   type Span,
 } from "./launch-rules.js";
 import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
+import { layerOfNativeId, nativeHookElements, readNativeHooks, type NativeHookCommand } from "./native-hooks.js";
 import { escapeText } from "./review/plan.js";
 import type { Snapshot } from "./snapshot-types.js";
 
@@ -59,7 +60,7 @@ export interface BuiltSuit {
   trees: Record<string, { kind: FileKind; name: string; root: string; hash: string; layer: string }>;
   deps: DepRecord[];
   inactive: { key: string; reason: string }[];
-  /** `digestOf({ manifest, trees: key → hash, deps, hookOrigins })`. */
+  /** `digestOf({ manifest, trees: key → hash, deps, hookOrigins, xHookIds })`. */
   hash: string;
   clashes: string[];
 }
@@ -141,6 +142,8 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
   };
   let m = resolved.manifest;
   refuseReserved(m);
+  nativeBlockers(resolved, snapshots);
+  for (const c of nativeCommands(resolved)) refuseReservedIn(c.owner, { hook: c.command });
 
   // Trees, from each key's origin layer.
   const trees: BuiltSuit["trees"] = Object.create(null);
@@ -171,6 +174,12 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     if (owner.startsWith("mcp:")) {
       const shown = mcpShown[owner.slice("mcp:".length).toLowerCase()];
       return shown === undefined ? undefined : resolved.origins[`mcp:${shown}`];
+    }
+    if (owner.startsWith("xhook:")) {
+      // `xhook:<harness>:<layer>.<n>:<k>`: the id names its layer.
+      const [, harness = "", id = ""] = owner.split(":");
+      const ids = Object.hasOwn(resolved.xHookIds, harness) ? resolved.xHookIds[harness as Harness] : undefined;
+      return ids?.includes(id) === true ? layerOfNativeId(id) : undefined;
     }
     const at = resolved.hookOrigins.findIndex((h) => `hook:${h.id}` === owner);
     return at === -1 ? undefined : resolved.hookOrigins[at].layer;
@@ -242,6 +251,8 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     const owner = `hook:${resolved.hookOrigins[i].id}`;
     checkOwner(owner, !h.optional, () => pathsInTrees(owner, { hook: h.command }));
   });
+  // Native hooks are restrictions: one that uses another layer's tree refuses the suit.
+  for (const c of nativeCommands(resolved)) checkOwner(c.owner, true, () => pathsInTrees(c.owner, { hook: c.command }));
   if (turnedOff.size > 0) {
     const mcp: typeof m.mcp = Object.create(null);
     for (const n of Object.keys(m.mcp)) if (!turnedOff.has(`mcp:${n}`)) mcp[n] = m.mcp[n];
@@ -282,7 +293,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
 
   const treeHashes: Record<string, string> = Object.create(null);
   for (const key of Object.keys(trees)) treeHashes[key] = trees[key].hash;
-  const hash = digestOf({ manifest: m, trees: treeHashes, deps, hookOrigins: resolved.hookOrigins });
+  const hash = digestOf({ manifest: m, trees: treeHashes, deps, hookOrigins: resolved.hookOrigins, xHookIds: resolved.xHookIds });
   return { resolved, trees, deps, inactive: [...inactiveByKey.values()], hash, clashes };
 }
 
@@ -402,7 +413,57 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
   return out;
 }
 
-/** One entry per active stdio MCP server and hook; owners in `off` are left out (C21). */
+/**
+ * Native hooks are restrictions (C10), so they fail closed here too, not only
+ * at stage: a layer whose snapshot has native hooks but no stored ids (it
+ * predates hook ids, so its commands never had dependency review), and any
+ * native hook the merged suit can't honour (`readNativeHooks` refused), throw
+ * `NativeHookBlockedError`.
+ */
+function nativeBlockers(resolved: ResolvedSuit, snapshots: Record<string, Snapshot>): void {
+  const lines: string[] = [];
+  for (const layer of resolved.layers) {
+    if (!has(snapshots, layer)) continue;
+    const body = snapshots[layer].body;
+    for (const h of Object.keys(body.manifest.x) as Harness[]) {
+      const block = body.manifest.x[h];
+      if (block === undefined || nativeHookElements(block.hooks).length === 0) continue;
+      if (body.xHookIds?.[h] === undefined) {
+        lines.push(`review suit '${escapeText(layer)}' again: its native hooks predate hook ids`);
+        break;
+      }
+    }
+  }
+  if (lines.length === 0) {
+    for (const h of Object.keys(resolved.xHookIds) as Harness[]) {
+      const block = resolved.manifest.x[h];
+      if (block === undefined) continue;
+      for (const r of readNativeHooks(h, block.hooks, resolved.xHookIds[h]!).refused) lines.push(`${escapeText(r.item)}: ${escapeText(r.reason)}`);
+    }
+  }
+  if (lines.length > 0) throw new NativeHookBlockedError(lines);
+}
+
+/** A native hook the launch can't honour; `lines` are escaped, ready to print. */
+export class NativeHookBlockedError extends Error {
+  constructor(public lines: string[]) {
+    super(lines.join("\n"));
+    this.name = "NativeHookBlockedError";
+  }
+}
+
+/** Every runnable command of the merged suit's native hooks (only Claude's block has any). */
+export function nativeCommands(resolved: ResolvedSuit): NativeHookCommand[] {
+  const out: NativeHookCommand[] = [];
+  for (const h of Object.keys(resolved.xHookIds) as Harness[]) {
+    const block = resolved.manifest.x[h];
+    if (block === undefined) continue;
+    out.push(...readNativeHooks(h, block.hooks, resolved.xHookIds[h]!).commands);
+  }
+  return out;
+}
+
+/** One entry per active stdio MCP server, hook and native command; owners in `off` are left out (C21). */
 function launchOf(suit: BuiltSuit, off: Set<string>): CompileInput["launch"] {
   const m = suit.resolved.manifest;
   const depsOf = (owner: string): DepRecord[] => {
@@ -421,6 +482,11 @@ function launchOf(suit: BuiltSuit, off: Set<string>): CompileInput["launch"] {
     if (off.has(key)) return;
     launch[key] = { command: launchShell(key, suit.trees, h.command, depsOf(key)), args: [] };
   });
+  // Native commands (`xhook:claude:<layer>.<n>:<k>`), rewritten as portable hooks are.
+  for (const c of nativeCommands(suit.resolved)) {
+    if (off.has(c.owner) || off.has(c.item)) continue;
+    launch[c.owner] = { command: launchShell(c.owner, suit.trees, c.command, depsOf(c.owner)), args: [] };
+  }
   return launch;
 }
 

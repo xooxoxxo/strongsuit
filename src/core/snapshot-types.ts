@@ -1,5 +1,5 @@
 import type { DepRecord } from "./deps/detect.js";
-import type { FileKind, ManifestV2 } from "./manifest/types.js";
+import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
 
 /** Points at a reviewed snapshot: `snapshots/<suit>/<id>`, whose content digest is `digest` (64 hex). */
 export interface SnapshotRef {
@@ -16,6 +16,12 @@ export interface SnapshotRef {
 export interface SnapshotBody {
   manifest: ManifestV2;
   hookIds: string[];
+  /**
+   * Per harness, parallel to `nativeHookElements(manifest.x[h].hooks)`:
+   * each native hook's `<layer>.<n>` id, from the stage (or carried with
+   * its approved block), never recomputed.
+   */
+  xHookIds: Partial<Record<Harness, string[]>>;
   deps: DepRecord[];
   inactive: { key: string; reason: string; required?: boolean }[];
   sourceManifestHash: string;

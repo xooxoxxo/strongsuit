@@ -8,12 +8,18 @@
 import { canonicalJson } from "./hash.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
 import { mergePermissions } from "./manifest/permissions.js";
+import { nativeHookElements, nativeHookIds } from "./native-hooks.js";
 import { checkName, type Harness, type HookV2, type ManifestV2, type McpServerV2 } from "./manifest/types.js";
 
-/** What a loader returns for one layer. `hookIds`, when given, is parallel to `manifest.hooks` and used verbatim. */
+/**
+ * What a loader returns for one layer. `hookIds`, when given, is parallel to
+ * `manifest.hooks`, and `xHookIds[h]` to the native hooks of `x-<h>`
+ * (`nativeHookElements`); both are used verbatim.
+ */
 export interface LoadedLayer {
   manifest: ManifestV2;
   hookIds?: string[];
+  xHookIds?: Partial<Record<Harness, string[]>>;
 }
 export type LayerLoader = (name: string) => LoadedLayer;
 
@@ -34,6 +40,8 @@ export interface ResolvedSuit {
   alsoIn: Record<string, string[]>;
   /** Parallel to `manifest.hooks`. */
   hookOrigins: { layer: string; id: string }[];
+  /** Per harness, parallel to the merged `x-<h>.hooks` elements: each one's `<layer>.<n>` id, from the layer that set it. */
+  xHookIds: Partial<Record<Harness, string[]>>;
   warnings: string[];
 }
 
@@ -190,6 +198,8 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
   const hooks: HookV2[] = [];
   const hookOrigins: { layer: string; id: string }[] = [];
   const x: Partial<Record<Harness, Record<string, unknown>>> = Object.create(null);
+  /** Per harness: each event's ids (map form), or the list's ids (list form), from the first layer that set it. */
+  const nativeIds: Partial<Record<Harness, { events: Record<string, string[]>; list?: string[] }>> = Object.create(null);
   let permissions: ManifestV2["permissions"] = {};
   const scalars: Partial<Record<ScalarField, { value: unknown; layer: string }>> = {};
   const visibility: { inherit?: string; auto_swap?: string } = {};
@@ -287,8 +297,36 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
       if (!isPlainObject(block)) throw new XMergeConflictError(at, `${at}: not a mapping`);
       const into = (x[harness] ??= Object.create(null) as Record<string, unknown>);
       mergeX(into, block, at, layer);
+      if (!Object.prototype.hasOwnProperty.call(block, "hooks")) continue;
+      // The merge above refused a different list at the same key, so a kept id names the same hook.
+      const own = loaded.xHookIds?.[harness] ?? nativeHookIds(layer, block.hooks);
+      const elements = nativeHookElements(block.hooks);
+      if (own.length !== elements.length) {
+        throw new Error(`${layer}: xHookIds has ${own.length} entries for ${elements.length} x-${harness} hooks`);
+      }
+      const ids = (nativeIds[harness] ??= { events: Object.create(null) as Record<string, string[]> });
+      if (Array.isArray(block.hooks)) ids.list ??= own;
+      const byEvent: Record<string, string[]> = Object.create(null);
+      elements.forEach((e, i) => {
+        if (e.event !== undefined) (byEvent[e.event] ??= []).push(own[i]);
+      });
+      for (const event of Object.keys(byEvent)) ids.events[event] ??= byEvent[event];
     }
   });
+
+  const xHookIds: Partial<Record<Harness, string[]>> = Object.create(null);
+  for (const harness of Object.keys(nativeIds) as Harness[]) {
+    const ids = nativeIds[harness]!;
+    const hooks = x[harness]?.hooks;
+    const next: Record<string, number> = Object.create(null);
+    let inList = 0;
+    xHookIds[harness] = nativeHookElements(hooks).map((e) => {
+      if (e.event === undefined) return ids.list![inList++];
+      const at = next[e.event] ?? 0;
+      next[e.event] = at + 1;
+      return ids.events[e.event][at];
+    });
+  }
 
   const manifest: ManifestV2 = {
     version: 2,
@@ -311,5 +349,5 @@ export function resolveLayers(names: string[], load: LayerLoader, opts: ResolveO
   if (visibility.inherit === "ambient") manifest.inherit = "ambient";
   if (visibility.auto_swap !== undefined) manifest.auto_swap = visibility.auto_swap as "allow" | "deny";
 
-  return { id, layers, manifest, origins, alsoIn, hookOrigins, warnings };
+  return { id, layers, manifest, origins, alsoIn, hookOrigins, xHookIds, warnings };
 }

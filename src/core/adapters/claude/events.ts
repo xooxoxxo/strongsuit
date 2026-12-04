@@ -1,0 +1,47 @@
+/**
+ * Claude Code's native hook events, checked separately from the six portable
+ * events (`PORTABLE_HOOK_EVENTS`).
+ *
+ * Copied from the lifecycle table of the Claude Code hooks reference,
+ * https://code.claude.com/docs/en/hooks, read 2026-12-04 for Claude Code
+ * 2.1.336, in the order the page lists them.
+ */
+export const CLAUDE_NATIVE_EVENTS: readonly string[] = [
+  "SessionStart",
+  "Setup",
+  "UserPromptSubmit",
+  "UserPromptExpansion",
+  "PreSkillShellCommand",
+  "PreToolUse",
+  "PermissionRequest",
+  "PermissionDenied",
+  "PostToolUse",
+  "PostToolUseFailure",
+  "PostToolBatch",
+  "Notification",
+  "MessageDisplay",
+  "SubagentStart",
+  "SubagentStop",
+  "TaskCreated",
+  "TaskCompleted",
+  "Stop",
+  "StopFailure",
+  "TeammateIdle",
+  "InstructionsLoaded",
+  "ConfigChange",
+  "CwdChanged",
+  "DirectoryAdded",
+  "FileChanged",
+  "WorktreeCreate",
+  "WorktreeRemove",
+  "PreCompact",
+  "PostCompact",
+  "PreModelSwitch",
+  "PostModelSwitch",
+  "Elicitation",
+  "ElicitationResult",
+  "SessionEnd",
+];
+
+/** The Claude version the list was checked against. */
+export const CLAUDE_EVENTS_VERSION = "2.1.336";

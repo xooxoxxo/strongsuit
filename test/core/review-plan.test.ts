@@ -75,7 +75,7 @@ describe("buildPlan", () => {
     const keys = items.map((i) => i.key);
     expect(keys.filter((k) => k.startsWith("hook:"))).toHaveLength(2);
     expect(new Set(keys).size).toBe(keys.length);
-    expect(keys).toEqual(expect.arrayContaining(["xhook:codex:0", "xhook:codex:1", "x:codex"]));
+    expect(keys).toEqual(expect.arrayContaining(["xhook:codex:t.0", "xhook:codex:t.1", "x:codex"]));
     for (const i of items) expect(i).toMatchObject({ risk: "red", restriction: true });
     const hookItem = items.find((i) => i.key.startsWith("hook:"))!;
     expect(hookItem.type).toBe("hook");
@@ -84,24 +84,26 @@ describe("buildPlan", () => {
     const x = items.find((i) => i.key === "x:codex")!;
     expect(x.detail).toContain("profile");
     expect(x.detail).not.toContain("one");
-    expect(items.find((i) => i.key === "xhook:codex:1")!.detail).toContain("two");
+    expect(items.find((i) => i.key === "xhook:codex:t.1")!.detail).toContain("two");
+    expect(items.find((i) => i.key === "xhook:codex:t.1")!.reason).toBe("can't run yet: the codex adapter isn't built");
   });
 
   it("native hooks under event keys are numbered across events in sorted key order; an optional hook is not a restriction", async () => {
     writeSuit(
       "t",
       "version: 2\nname: t\nhooks: [{event: stop, command: a, optional: true}]\n" +
-        "x-claude:\n  hooks:\n    Stop: [{command: one}]\n    PreToolUse: [{command: two}, {command: three}]\n",
+        "x-claude:\n  hooks:\n    Stop: [{hooks: [{type: command, command: one}]}]\n" +
+        "    PreToolUse: [{hooks: [{type: command, command: two}]}, {hooks: [{type: command, command: three}]}]\n",
     );
     const items = buildPlan(await stage());
     expect(items.map((i) => i.key).filter((k) => k.startsWith("xhook:"))).toEqual([
-      "xhook:claude:0",
-      "xhook:claude:1",
-      "xhook:claude:2",
+      "xhook:claude:t.0",
+      "xhook:claude:t.1",
+      "xhook:claude:t.2",
     ]);
-    expect(items.find((i) => i.key === "xhook:claude:0")!.detail).toMatch(/PreToolUse[\s\S]*two/);
-    expect(items.find((i) => i.key === "xhook:claude:1")!.detail).toMatch(/PreToolUse[\s\S]*three/);
-    expect(items.find((i) => i.key === "xhook:claude:2")!.detail).toMatch(/Stop[\s\S]*one/);
+    expect(items.find((i) => i.key === "xhook:claude:t.0")!.detail).toMatch(/PreToolUse[\s\S]*two[\s\S]*\/usr\/bin\/two/);
+    expect(items.find((i) => i.key === "xhook:claude:t.1")!.detail).toMatch(/PreToolUse[\s\S]*three/);
+    expect(items.find((i) => i.key === "xhook:claude:t.2")!.detail).toMatch(/Stop[\s\S]*one/);
     // Nothing but hooks in the block: no x:claude item.
     expect(items.some((i) => i.key === "x:claude")).toBe(false);
     expect(items.find((i) => i.key.startsWith("hook:"))).toMatchObject({ risk: "red", restriction: false });

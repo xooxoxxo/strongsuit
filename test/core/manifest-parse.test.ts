@@ -3,6 +3,7 @@ import { canonicalJson } from "../../src/core/hash.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
 import { serializeManifestV2 } from "../../src/core/manifest/serialize.js";
 import { checkName, checkNameList, HARNESSES, ManifestError } from "../../src/core/manifest/types.js";
+import { convertV1ToV2 } from "../../src/core/manifest/v1.js";
 import { v2 } from "./helpers.js";
 
 const parse = (d: object) => parseManifestV2(d, "suit.yaml");
@@ -187,5 +188,33 @@ describe("v2 helper", () => {
     expect(m.version).toBe(2);
     expect(m.skills).toEqual(["git"]);
     expect(m.rules).toEqual([]);
+  });
+});
+
+describe("convertV1ToV2 hooks", () => {
+  it("groups the flat v1 hook list into x-claude's settings shape", () => {
+    const { manifest, warnings } = convertV1ToV2(
+      { name: "o", components: { hooks: [{ event: "PreToolUse", matcher: "Bash", command: "echo hi", timeout: 5 }, { event: "Stop", command: "jq ." }] } },
+      "f",
+    );
+    expect(manifest.x.claude).toEqual({
+      hooks: {
+        PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "echo hi", timeout: 5 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "jq ." }] }],
+      },
+    });
+    expect(warnings).toEqual(["hooks is Claude-only in v1; moved to x-claude"]);
+  });
+
+  it("a malformed entry is a ManifestError naming its index", () => {
+    const bad = (hooks: unknown) => () => convertV1ToV2({ name: "o", components: { hooks } }, "f");
+    expect(bad([{ event: "Stop", command: "a" }, "x"])).toThrow(ManifestError);
+    expect(bad([{ event: "Stop", command: "a" }, "x"])).toThrow(/components\.hooks\[1\] must be a mapping/);
+    expect(bad([{ command: "a" }])).toThrow(/components\.hooks\[0\]: 'event'/);
+    expect(bad([{ event: "Stop", command: "a", timeout: -1 }])).toThrow(/components\.hooks\[0\]: 'timeout'/);
+  });
+
+  it("claudemd stays in x-claude for stage to refuse", () => {
+    expect(convertV1ToV2({ name: "o", components: { claudemd: ["c"] } }, "f").manifest.x.claude).toEqual({ claudemd: ["c"] });
   });
 });

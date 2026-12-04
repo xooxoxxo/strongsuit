@@ -31,6 +31,7 @@ import { formatHookV2 } from "../manifest/hooks.js";
 import { narrowsOrEqual, newlyGrants, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
 import { HARNESSES, type McpServerV2 } from "../manifest/types.js";
+import { foreignReason, nativeHookElements, nativeHookIds, nativeItem, readNativeHooks } from "../native-hooks.js";
 import type { Snapshot } from "../snapshot-types.js";
 import type { Stage, StagedTree } from "../stage.js";
 import { walkTree } from "../tree.js";
@@ -261,24 +262,25 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
     if (block === undefined) continue;
     const rest: Record<string, unknown> = {};
     for (const k of Object.keys(block)) if (k !== "hooks") rest[k] = block[k];
-    let n = 0;
-    const native = (detail: string): void => {
-      push(make(`xhook:${h}:${n}`, "xhook", "red", REASONS.xhook, detail, true));
-      n++;
-    };
     const hooks = Object.prototype.hasOwnProperty.call(block, "hooks") ? block.hooks : undefined;
-    if (Array.isArray(hooks)) {
-      for (const el of hooks) native(pretty(el));
-    } else if (isPlainObject(hooks)) {
-      const left: Record<string, unknown> = {};
-      // Sorted, so the numbering doesn't depend on the order keys were written in.
-      for (const event of Object.keys(hooks).sort()) {
-        const list = hooks[event];
-        if (Array.isArray(list)) for (const el of list) native(`event: ${JSON.stringify(event)}\n${pretty(el)}`);
-        else left[event] = list;
+    // Each native hook: its element as written, then each command's records (owner `<item>:<k>`).
+    const ids = stage.xHookIds[h] ?? nativeHookIds(stage.suit, hooks);
+    const { commands } = readNativeHooks(h, hooks, ids);
+    nativeHookElements(hooks).forEach(({ event, el }, n) => {
+      const key = nativeItem(h, ids[n]);
+      const lines = [event === undefined ? pretty(el) : `event: ${JSON.stringify(event)}\n${pretty(el)}`];
+      for (const c of commands) {
+        if (c.item !== key) continue;
+        for (const d of stage.deps) if (d.owner === c.owner) lines.push(...depLines(d, hookWords(c.command)));
       }
+      push(make(key, "xhook", "red", h === "claude" ? REASONS.xhook : foreignReason(h), lines.join("\n"), true));
+    });
+    if (isPlainObject(hooks)) {
+      // An event whose value isn't a list has no native hooks: it stays passthrough settings.
+      const left: Record<string, unknown> = {};
+      for (const event of Object.keys(hooks).sort()) if (!Array.isArray(hooks[event])) left[event] = hooks[event];
       if (Object.keys(left).length > 0) rest.hooks = left;
-    } else if (hooks !== undefined) {
+    } else if (hooks !== undefined && !Array.isArray(hooks)) {
       rest.hooks = hooks;
     }
     if (Object.keys(rest).length > 0) push(make(`x:${h}`, "x", "red", REASONS.x, pretty(rest), true));
@@ -321,6 +323,8 @@ export function planOfSnapshot(snap: Snapshot): ReviewItemV2[] {
     trees[key] = { kind: t.kind, name: t.name, root: t.root, entries, hash: t.hash };
   }
   const { manifest, hookIds, deps, inactive, sourceManifestHash } = snap.body;
+  // A snapshot from before native hook ids has none stored: they are the suit's own, `<suit>.<n>`.
+  const xHookIds = snap.body.xHookIds ?? {};
   const stage: Stage = {
     dir: "",
     suit: snap.ref.suit,
@@ -329,6 +333,7 @@ export function planOfSnapshot(snap: Snapshot): ReviewItemV2[] {
     sourceManifestHash,
     trees,
     hookIds,
+    xHookIds,
     deps,
     inactive: inactive.map((i) => ({ ...i })),
     warnings: [],
