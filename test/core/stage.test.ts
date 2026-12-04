@@ -186,6 +186,17 @@ describe("stageSuit", () => {
     expect(st.inactive).toEqual([]);
   });
 
+  it.each(["${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh", "jq . ${VAR:-x}", "curl -H ${API_TOKEN} x"])(
+    "a ${NAME} or shell ${…} form in a required hook is shell text: active and approved as text (R19): %s",
+    async (line) => {
+      const { outcome } = await reviewedLocal("h", `hooks:\n  - {event: stop, command: ${JSON.stringify(line)}}\n`, {});
+      expect(outcome.inactive).toEqual([]);
+      const st = await stageSuit("h", { kind: "library" }, "local", fakeResolver);
+      expect(st.manifest.hooks[0].command).toBe(line);
+      expect(st.inactive).toEqual([]);
+    },
+  );
+
   it("a secret reference in args makes the server inactive", async () => {
     const { outcome } = await reviewedLocal("s", "mcp:\n  a:\n    command: srv\n    args: ['--token', '${API_TOKEN}']\n", {});
     expect(outcome.inactive).toEqual([{ key: "mcp:a", reason: SECRET_IN_COMMAND }]);
@@ -203,11 +214,11 @@ describe("stageSuit", () => {
     ]);
   });
 
-  it("a hook line with a secret reference refuses the suit when required, and is inactive when optional (C10)", async () => {
-    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${API_TOKEN} x'}\n");
-    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(`a required hook can't be left out`);
+  it("a hook line with a keychain reference refuses the suit when required, and is inactive when optional (C10, R19)", async () => {
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${keychain:svc} x'}\n");
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(`${SECRET_IN_HOOK}; a required hook can't be left out`);
     expect(staged()).toEqual([]);
-    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${API_TOKEN} x', optional: true}\n");
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${keychain:svc} x', optional: true}\n");
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.inactive).toEqual([{ key: `hook:${st.hookIds[0]}`, reason: SECRET_IN_HOOK, required: false }]);
   });

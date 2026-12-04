@@ -14,8 +14,9 @@
  * - at most one npm package, and a `--` after the package only where the
  *   runner's handling of it is known;
  * - no secret reference (`${ENV}`, `${keychain:…}`) in a server's command,
- *   args or cwd, or in a hook line: a secret is delivered only through a
- *   server's env (pending question 1).
+ *   args or cwd, and no `${keychain:…}` in a hook line: a secret is
+ *   delivered only through a server's env (pending question 1). Any other
+ *   `${…}` in a hook line is the shell's own expansion (ruling R19).
  *
  * At review a failing MCP server or optional hook is held inactive with the
  * reason; a failing required hook refuses the stage (principle 7).
@@ -243,9 +244,17 @@ function holdsSecretRef(value: string): boolean {
   }
 }
 
-/** Why `target` can't carry its secret references, or undefined. An MCP server's env and a remote server's headers and url may. */
+/** A `${keychain:…}` reference, well-formed or not: strongsuit can't deliver it into a hook line. */
+const KEYCHAIN_REF = /\$\{keychain:/;
+
+/**
+ * Why `target` can't carry its secret references, or undefined. An MCP
+ * server's env and a remote server's headers and url may. In a hook line
+ * only `${keychain:…}` counts: `${NAME}` and `${VAR:-x}` are shell text the
+ * shell expands from the session env (ruling R19).
+ */
 function secretProblem(target: LaunchTarget): string | undefined {
-  if ("hook" in target) return holdsSecretRef(target.hook) ? SECRET_IN_HOOK : undefined;
+  if ("hook" in target) return KEYCHAIN_REF.test(target.hook) ? SECRET_IN_HOOK : undefined;
   const s = target.server;
   if (s.transport !== "stdio") return undefined;
   const values = [s.command, ...s.args, ...(s.cwd === undefined ? [] : [s.cwd])];
