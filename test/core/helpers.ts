@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, onTestFinished } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
-import { depsDir, libraryDir, suitsDir } from "../../src/core/home.js";
+import { depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
 import { recordLocalOrigin } from "../../src/core/lock.js";
 import { makeWritableRecursive, publishDir } from "../../src/core/publish.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
@@ -15,7 +15,8 @@ import { reviewSuit, type ReviewOutcome, type ReviewSuitOptions } from "../../sr
 import { buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { prepare, type PrepareInput, type PrepareResult } from "../../src/core/prepare.js";
 import type { Adapter } from "../../src/core/adapter.js";
-import { digestOf } from "../../src/core/hash.js";
+import { digestOf, sha256Hex } from "../../src/core/hash.js";
+import { compile, type CompileResult } from "../../src/core/compile.js";
 import { fakeCaps } from "./fixtures/fake-adapter.js";
 import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
@@ -288,4 +289,66 @@ export async function inputFor(
 export async function preparedWith(adapter: Adapter, layers: Record<string, LayerFixture>, spec: string, over: Partial<PrepareInput> = {}): Promise<PrepareResult> {
   await reviewedLayers(layers);
   return prepare({ spec, adapter, cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver, ...over });
+}
+
+/**
+ * `compile(input, adapter)`; with `cache`, under `STRONGSUIT_CACHE=<cache>`
+ * for this call only (an independent build in another cache).
+ */
+export function compiledFor(adapter: Adapter, input: CompileInput, over: { cache?: string } = {}): CompileResult {
+  if (over.cache === undefined) return compile(input, adapter);
+  const prev = process.env.STRONGSUIT_CACHE;
+  process.env.STRONGSUIT_CACHE = over.cache;
+  try {
+    return compile(input, adapter);
+  } finally {
+    if (prev === undefined) delete process.env.STRONGSUIT_CACHE;
+    else process.env.STRONGSUIT_CACHE = prev;
+  }
+}
+
+/**
+ * Every file and link under `dir` (a compiled artifact dir,
+ * `<cache>/artifacts/<key>/artifact`), keyed by POSIX path: a link's target,
+ * or a file's mode and the sha256 of its bytes after the entry dir becomes
+ * `<CACHE>/artifacts/<KEY>`, the cache root `<CACHE>` and the strongsuit home
+ * `<HOME>` (longest first). The key is the input hash, which holds the temp
+ * home, so it is normalized too. Directories aren't listed.
+ */
+export function treeOf(dir: string): Record<string, { mode: number; sha256: string } | { link: string }> {
+  const entry = path.dirname(dir);
+  const cache = path.dirname(path.dirname(entry));
+  const home = strongsuitHome();
+  const swaps: [string, string][] = [];
+  for (const [from, to] of [
+    [entry, "<CACHE>/artifacts/<KEY>"],
+    [cache, "<CACHE>"],
+    [home, "<HOME>"],
+  ] as const) {
+    swaps.push([from, to]);
+    try {
+      const real = fs.realpathSync(from);
+      if (real !== from) swaps.push([real, to]);
+    } catch {
+      // Not there: only the given spelling.
+    }
+  }
+  swaps.sort((a, b) => b[0].length - a[0].length);
+  const out: Record<string, { mode: number; sha256: string } | { link: string }> = {};
+  const visit = (abs: string, rel: string): void => {
+    for (const name of fs.readdirSync(abs).sort()) {
+      const p = path.join(abs, name);
+      const r = rel === "" ? name : `${rel}/${name}`;
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink()) out[r] = { link: fs.readlinkSync(p) };
+      else if (st.isDirectory()) visit(p, r);
+      else {
+        let text = fs.readFileSync(p).toString("latin1");
+        for (const [from, to] of swaps) text = text.split(from).join(to);
+        out[r] = { mode: st.mode & 0o777, sha256: sha256Hex(Buffer.from(text, "latin1")) };
+      }
+    }
+  };
+  visit(dir, "");
+  return out;
 }

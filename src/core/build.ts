@@ -21,7 +21,7 @@ import path from "node:path";
 import type { AmbientInventory, CapabilityTable, EntryPoint } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
-import { depsDir } from "./home.js";
+import { depsDir, strongsuitHome } from "./home.js";
 import type { ResolvedSuit } from "./layers.js";
 import {
   foldedKey,
@@ -94,6 +94,12 @@ export interface CompileInput {
   caps: CapabilityTable;
   /** Owner → what to run; may contain `${STRONGSUIT_ARTIFACT}`. */
   launch: Record<string, LaunchEntry>;
+  /**
+   * The strongsuit home the D3 guard keeps the agent from editing
+   * (`strongsuitHome()`), or "" on Windows, where the guard is left out. In
+   * the input (and its hash) so compile reads nothing else (ruling R35).
+   */
+  guardHome: string;
   /** Every field except the suit's tree roots; a probe change rebuilds. */
   hash: string;
 }
@@ -490,16 +496,22 @@ function launchOf(suit: BuiltSuit, off: Set<string>): CompileInput["launch"] {
   return launch;
 }
 
+/** The D3 guard's home: `strongsuitHome()`, or "" on Windows (no guard there). */
+export function defaultGuardHome(platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? "" : strongsuitHome();
+}
+
 /**
  * Computes `launch`, leaving out every owner in `fields.skipped` or
- * `suit.inactive`, then the hash of all fields except the suit's tree roots.
- * An absent `model` is left out, never hashed as undefined (C16).
+ * `suit.inactive`, and `guardHome` unless given (`defaultGuardHome()`), then
+ * the hash of all fields except the suit's tree roots. An absent `model` is
+ * left out, never hashed as undefined (C16).
  */
-export function makeCompileInput(fields: Omit<CompileInput, "hash" | "launch">): CompileInput {
+export function makeCompileInput(fields: Omit<CompileInput, "hash" | "launch" | "guardHome"> & { guardHome?: string }): CompileInput {
   const off = new Set([...fields.skipped.map((s) => s.key), ...fields.suit.inactive.map((i) => i.key)]);
   const launch = launchOf(fields.suit, off);
-  const { model, ...rest } = fields;
-  const input: Omit<CompileInput, "hash"> = model === undefined ? { ...rest, launch } : { ...rest, model, launch };
+  const { model, guardHome = defaultGuardHome(), ...rest } = fields;
+  const input: Omit<CompileInput, "hash"> = model === undefined ? { ...rest, guardHome, launch } : { ...rest, model, guardHome, launch };
   return { ...input, hash: compileInputHash(input) };
 }
 

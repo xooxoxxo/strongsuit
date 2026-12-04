@@ -1,4 +1,15 @@
+import type { PortableHookEvent } from "../../manifest/hooks.js";
 import { versionRow } from "../versions.js";
+
+/** Each portable hook event under the Claude event it compiles to. */
+export const CLAUDE_EVENTS: Record<PortableHookEvent, string> = {
+  session_start: "SessionStart",
+  prompt_submit: "UserPromptSubmit",
+  pre_tool_use: "PreToolUse",
+  post_tool_use: "PostToolUse",
+  stop: "Stop",
+  session_end: "SessionEnd",
+};
 
 /**
  * Claude Code's native hook events, checked separately from the six portable

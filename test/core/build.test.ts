@@ -301,8 +301,8 @@ describe("makeCompileInput", () => {
     built = await builtFrom({ e: { yaml: "skills: [s]\n", skills: { s: "x" } } }, "e");
   });
 
-  it("makeCompileInput hash depends on the model, the caps and the binary", () => {
-    const base: Omit<CompileInput, "hash" | "launch"> = {
+  it("makeCompileInput hash depends on the model, the caps, the binary and the guard home", () => {
+    const base: Parameters<typeof makeCompileInput>[0] = {
       suit: built,
       harness: "claude",
       harnessBinary: "claude",
@@ -317,6 +317,8 @@ describe("makeCompileInput", () => {
     expect(makeCompileInput({ ...base, caps: fakeCaps({ hide: { strictMcp: false } }) }).hash).not.toBe(makeCompileInput(base).hash);
     expect(makeCompileInput({ ...base, harnessBinary: "/opt/claude" }).hash).not.toBe(makeCompileInput(base).hash);
     expect("launchArgs" in makeCompileInput(base)).toBe(false);
+    expect(makeCompileInput(base).guardHome).toBe(process.platform === "win32" ? "" : strongsuitHome());
+    expect(makeCompileInput({ ...base, guardHome: "" }).hash).not.toBe(makeCompileInput(base).hash);
   });
 
   it("the hash leaves out tree roots and an absent model, and covers the ambient inventory", () => {

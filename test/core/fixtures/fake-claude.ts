@@ -1,7 +1,8 @@
 /**
  * Claude test doubles (plan Task 10): a stubbed `claude` for the probe, a
  * synthetic `HOME` for the inventory, and whether the real `claude` runs.
- * The stub answers only `--version`, `--help` and `plugin validate --help`.
+ * The stub answers only `--version`, `--help`, `plugin validate --help` and
+ * `plugin validate <dir>`.
  */
 
 import fs from "node:fs";
@@ -32,10 +33,11 @@ function helpText(without: readonly string[]): string {
 /**
  * Stubs the tool runner and the binary lookup with a fake `claude` at
  * `/fake/claude`: `version` (default the checked one), `--help` without
- * `helpWithout`, and `plugin validate --help` exiting `validateExit`
- * (default 0). Returns restore.
+ * `helpWithout`, `plugin validate --help` exiting `validateExit` (default
+ * 0), and `plugin validate <dir>` exiting 0, or 1 with `validateErrors` as
+ * its stderr lines when given. Returns restore.
  */
-export function fakeClaude(over: { version?: string; helpWithout?: string[]; validateExit?: number } = {}): () => void {
+export function fakeClaude(over: { version?: string; helpWithout?: string[]; validateExit?: number; validateErrors?: string[] } = {}): () => void {
   const version = over.version ?? VERSIONS.find((r) => r.harness === "claude")!.version;
   setBinaryResolver((name) => (name === "claude" ? FAKE_BINARY : undefined));
   setToolRunner((bin, args): ToolResult => {
@@ -46,6 +48,10 @@ export function fakeClaude(over: { version?: string; helpWithout?: string[]; val
     if (a === "plugin validate --help") {
       const status = over.validateExit ?? 0;
       return { status, stdout: status === 0 ? "Usage: claude plugin validate <path>\n" : "", stderr: status === 0 ? "" : "unknown command\n" };
+    }
+    if (args.length === 3 && args[0] === "plugin" && args[1] === "validate") {
+      const errors = over.validateErrors ?? [];
+      return errors.length === 0 ? { status: 0, stdout: "✔ Validation passed\n", stderr: "" } : { status: 1, stdout: "", stderr: errors.join("\n") + "\n" };
     }
     return { status: 1, stdout: "", stderr: `fakeClaude: unexpected args ${a}\n` };
   });
