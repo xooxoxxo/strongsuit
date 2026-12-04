@@ -93,7 +93,8 @@ const RUN_BOOL_FLAGS: ReadonlySet<string> = new Set([
 const EXACT_SEMVER = /^\d+\.\d+\.\d+(-[\w.]+)?(\+[\w.]+)?$/;
 const EXACT_PEP440 = /^\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?$/;
 const NPM_SPEC = /^((?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*)(?:@(.*))?$/i;
-const PYPI_SPEC = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[A-Za-z0-9._,\s-]*\])?(.*)$/;
+// Extras allow a plain space only: a newline would start another line of requirements.in.
+const PYPI_SPEC = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(\[[A-Za-z0-9._, -]*\])?(.*)$/;
 const OCI_DIGEST = /^sha256:[0-9a-f]{64}$/;
 /** An npm range: digits, `x`/`*` wildcards, comparators, `||` and hyphen ranges (spaces only, no other whitespace). */
 const NPM_RANGE = /^[0-9xX*^~<>=|. -]+$/;

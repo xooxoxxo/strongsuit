@@ -165,6 +165,13 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(d("uvx", "--from", "pkg", "tool")[0]).toMatchObject({ spec: "pkg", bin: "tool", status: "floating", floating: true });
     });
 
+    it("extras with a newline or tab are not a registry package (no line reaches requirements.in)", () => {
+      for (const spec of ["pkg[a\n-f ..\n]", "pkg[a\n-f ..\n]==1.0", "pkg[a\tb]"]) {
+        expect(d("uvx", spec)[0], JSON.stringify(spec)).toMatchObject({ kind: "pypi", status: "unknown-form" });
+      }
+      expect(d("uvx", "pkg[a, b]")[0]).toMatchObject({ name: "pkg", status: "floating" });
+    });
+
     it("another @ word, or a specifier that isn't one, stays unpinned", () => {
       expect(d("uvx", "pkg@next")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
       expect(d("uvx", "pkg>=1\n--index-url=https://evil")[0].status).not.toBe("floating");

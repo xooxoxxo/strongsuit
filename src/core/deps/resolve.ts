@@ -54,6 +54,8 @@ export interface DepResolveOptions {
   previous?: DepRecord[];
   /** --update: re-resolve floating records instead of reusing previous ones. */
   update?: boolean;
+  /** Receives warnings (a failed --update that kept the recorded pin). */
+  warn?: (message: string) => void;
   /** --allow-young-deps */
   allowYoungDeps?: boolean;
   now?: Date;
@@ -194,8 +196,10 @@ function closureChange(before: Closure, after: Closure): DepRecord["closureChang
  * environment), as found in the recorded dependency set; the newest of the
  * whole set when one is not there.
  */
-function topPublishedAt(prev: DepRecord[]): number {
+function topPublishedAt(prev: DepRecord[]): number | undefined {
   const closure = prev[0].closure!;
+  // Nothing recorded to date the repair by: the caller fails closed.
+  if (closure.length === 0) return undefined;
   const norm = (d: DepRecord, n: string) => (d.kind === "pypi" ? pypiName(n) : n);
   const times = prev.map((p) => closure.find((c) => norm(p, c.name) === norm(p, p.name!) && c.version === p.version)?.publishedAt);
   const all = times.every((t) => t !== undefined) ? (times as string[]) : closure.map((c) => c.publishedAt);
@@ -214,6 +218,7 @@ async function prefetchGroup(
   update: boolean,
   fetch: (deps: DepRecord[], opts: PrefetchOptions) => Promise<DepRecord[]>,
   carried: (prev: DepRecord[]) => DepRecord[],
+  warn: (message: string) => void,
 ): Promise<DepRecord[]> {
   const found = group.map((d) => previous.get(d.key));
   const usable = found.every((p) => p !== undefined && p.status === "pinned" && p.artifact !== undefined && p.version !== undefined && p.closure !== undefined);
@@ -231,12 +236,19 @@ async function prefetchGroup(
   };
   if (update && group.some((d) => d.status === "floating")) {
     const fresh = await fetch(group, {});
+    // Principle 7: --update is a convenience. When it fails, the recorded pin stays, if its copy still verifies.
+    if (fresh.slice(0, n).some((r) => r.status !== "pinned") && verifyDepArtifact(prev[0]).ok) {
+      for (const p of prev) if (p.floating === true) warn(`--update couldn't resolve ${p.kind} '${p.name}'; keeping the reviewed pin ${p.version}`);
+      return [...prev, ...carried(prev)];
+    }
     // A moved pin is a new resolution: no change list. The same pin is settled like a repair.
     return fresh.slice(0, n).every((r, i) => r.version === prev[i].version) ? settle(fresh) : fresh;
   }
   if (verifyDepArtifact(prev[0]).ok) return [...prev, ...carried(prev)];
   // Repair: the same request, limited to what was published when the recorded version was.
-  return settle(await fetch(group, { before: new Date(topPublishedAt(prev) + 1000) }));
+  const top = topPublishedAt(prev);
+  if (top === undefined) return group.map((d) => unpin(d, "the lock records no dependency set for this package; its copy can't be repaired"));
+  return settle(await fetch(group, { before: new Date(top + 1000) }));
 }
 
 /** Check mode for a package: the lock's record for the same key, if its copy verifies. */
@@ -274,6 +286,7 @@ export function defaultResolver(
       const carried = (prev: DepRecord[]): DepRecord[] =>
         (o.previous ?? []).filter((p) => p.addedFor === prev[0].key).map((p) => (p.kind === "host" ? resolveHost(p, search) : p));
       const update = o.update === true;
+      const warn = o.warn ?? (() => {});
 
       for (let i = 0; i < deps.length; i++) {
         const dep = deps[i];
@@ -302,7 +315,7 @@ export function defaultResolver(
               // A carried-over host record (the interpreter) is looked up again: it must still be there.
               if (out[i] === previous.get(dep.key)) for (const p of carried([dep])) addOnce(p);
             } else {
-              [out[i]] = await prefetchGroup([dep], previous, update, async (g, po) => [await prefetchNpm(g[0], ctx, po)], () => []);
+              [out[i]] = await prefetchGroup([dep], previous, update, async (g, po) => [await prefetchNpm(g[0], ctx, po)], () => [], warn);
             }
             break;
         }
@@ -319,7 +332,7 @@ export function defaultResolver(
           }
           continue;
         }
-        const resolved = await prefetchGroup(group, previous, update, (g, po) => prefetchPypi(g, ctx, po), carried);
+        const resolved = await prefetchGroup(group, previous, update, (g, po) => prefetchPypi(g, ctx, po), carried, warn);
         idx.forEach((i, k) => (out[i] = resolved[k]));
         for (const extra of resolved.slice(group.length)) addOnce(extra);
       }

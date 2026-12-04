@@ -1,10 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
+import { depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
 import { CLOSURE_CHANGED, defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
-import { depsDir } from "../../src/core/home.js";
 import type { Pending } from "../../src/core/review/decide.js";
 import { LockConflictError, LockUnreadableError, readLockV2, type SuitLock } from "../../src/core/lock.js";
 import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
@@ -436,6 +435,20 @@ describe("reviewSuit", () => {
       expect(seen.map((p) => p.state)).toEqual(["changed"]);
       expect(seen[0].item.detail).toContain("npm pkg 3.4.0 (newest release");
       expect(entry("up").deps[0]).toMatchObject({ version: "3.4.0", floating: true });
+    });
+
+    it("a failed --update keeps the server on its approved pin and warns", async () => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" } });
+      await reviewedLocal("uf", SERVERS.npm, {}, asking(reg, []));
+      const before = entry("uf");
+      const broken: IntegrityResolver = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "" }), fetch: reg.fetch, pathEnv: reg.pythonDir });
+      const seen: Pending[] = [];
+      const out = await reviewSuit("uf", { ...asking(reg, seen), resolver: broken, update: true });
+      expect(out.state).toBe("current");
+      expect(out.inactive).toEqual([]);
+      expect(out.warnings).toEqual(["--update couldn't resolve npm 'pkg'; keeping the reviewed pin 3.2.0"]);
+      expect(seen).toEqual([]);
+      expect(entry("uf")).toEqual(before);
     });
 
     it.each(["npm", "pypi"] as const)("%s repair at the same top-level version with a new transitive needs review (Review Focus 4)", async (kind) => {

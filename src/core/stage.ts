@@ -426,6 +426,8 @@ export async function stageSuit(
     if (opts.now !== undefined) resolveOpts.now = opts.now;
     if (opts.previous !== undefined) resolveOpts.previous = opts.previous;
     if (opts.update !== undefined) resolveOpts.update = opts.update;
+    const depWarnings: string[] = [];
+    resolveOpts.warn = (m) => depWarnings.push(m);
     const deps: DepRecord[] = [];
     for (const o of owners) {
       if (o.records.length === 0) continue;
@@ -462,7 +464,7 @@ export async function stageSuit(
       hookIds: keptHookIds,
       deps,
       inactive,
-      warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings],
+      warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings, ...depWarnings],
     };
   } catch (err) {
     try {

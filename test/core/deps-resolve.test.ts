@@ -698,6 +698,34 @@ describe("floating packages: the lock pins them (D2)", () => {
     expect(await resolveWith(npm, [floating("npm", "pkg")], { mode: "check", previous: [moved] })).toEqual([moved]);
   });
 
+  it("a failed --update keeps the recorded pin with a warning while its copy verifies (principle 7)", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    const failing = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "" }), fetch: npm.fetch });
+    const warnings: string[] = [];
+    const opts: DepResolveOptions = { mode: "prefetch", now: NOW, previous: [prev], update: true, warn: (m) => warnings.push(m) };
+    expect(await failing.resolve([floating("npm", "pkg")], opts)).toEqual([prev]);
+    expect(warnings).toEqual(["--update couldn't resolve npm 'pkg'; keeping the reviewed pin 3.2.0"]);
+    // A copy that no longer verifies: the failure stands.
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    warnings.length = 0;
+    const [gone] = await failing.resolve([floating("npm", "pkg")], opts);
+    expect(gone).toMatchObject({ status: "unpinned", reason: "npm install failed (exit 1)" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("a repair with no recorded dependency set fails closed", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    npm.calls.length = 0;
+    const [r] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [{ ...prev, closure: [] }] });
+    expect(r).toMatchObject({ status: "unpinned", reason: "the lock records no dependency set for this package; its copy can't be repaired" });
+    expect(npm.calls).toEqual([]);
+  });
+
   it("--update that finds the same release keeps the record as it was", async () => {
     const npm = fakeNpm({ installs: "3.2.0" });
     const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
