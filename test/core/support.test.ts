@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { assessFromCaps, type AmbientItem, type Assessment, type Loss } from "../../src/core/adapter.js";
+import { assessFromCaps, type AmbientInventory, type AmbientItem, type Assessment, type Loss } from "../../src/core/adapter.js";
 import type { BuiltSuit } from "../../src/core/build.js";
+import { digestOf } from "../../src/core/hash.js";
 import { classifySupport, lossDigest } from "../../src/core/support.js";
 import { builtFrom, builtWithPermissions, fakeCaps, useTempHome } from "./helpers.js";
 
@@ -26,6 +27,7 @@ const withX = (x: BuiltSuit["resolved"]["manifest"]["x"]): BuiltSuit => ({
   ...built,
   resolved: { ...built.resolved, manifest: { ...built.resolved.manifest, x } },
 });
+const inv = (items: AmbientItem[]): AmbientInventory => ({ items, hash: digestOf(items) });
 const all = (r: { blocked: { message: string }[]; degraded: { message: string }[]; warnings: { message: string }[] }): string =>
   [...r.blocked, ...r.degraded, ...r.warnings].map((f) => f.message).join("\n");
 
@@ -50,7 +52,7 @@ describe("lossDigest", () => {
 
 describe("classifySupport", () => {
   it("waivable losses block unless consent matches their exact digest", () => {
-    const a = { losses: [loss("filesystem=read-only can't be enforced for mcp on agy")], skipped: [], additive: [], builtin: [] };
+    const a = { losses: [loss("filesystem=read-only can't be enforced on agy")], skipped: [], additive: [], builtin: [] };
     expect(classifySupport(a, built, "agy", {}).blocked).toHaveLength(1);
     expect(classifySupport(a, built, "agy", { degradedConsent: "wrong" }).blocked).toHaveLength(1);
     const ok = classifySupport(a, built, "agy", { degradedConsent: lossDigest(a.losses)! });
@@ -69,7 +71,7 @@ describe("classifySupport", () => {
   });
 
   it("consent binds to the waivable losses only; the non-waivable one still blocks", () => {
-    const w = loss("network=deny can't be enforced for mcp on agy");
+    const w = loss("network=deny can't be enforced on agy");
     const a = { ...none(), losses: [loss("rules", false), w] };
     const r = classifySupport(a, built, "agy", { degradedConsent: lossDigest([w])! });
     expect(r.lossDigest).toBe(lossDigest([w]));
@@ -175,12 +177,27 @@ describe("classifySupport", () => {
   });
 
   it("a built-in item doesn't exempt permissions (correction 14)", async () => {
-    const caps = fakeCaps({ permissions: { network: { agent: ["allow"] } } }); // network: deny can't be enforced for agent
+    const caps = fakeCaps({ permissions: { network: ["allow"] } }); // network: deny can't be enforced
     const item: AmbientItem = { surface: "skills", name: "swarm", source: "<agy builtin>", executable: true, hideable: false, builtin: true };
     const a = assessFromCaps(await builtWithPermissions({ network: "deny" }), caps, { items: [item], hash: "h" }, "agy");
     expect(a.losses).toEqual([expect.objectContaining({ code: "permission-unenforced", message: expect.stringContaining("network=deny") })]);
     const r = classifySupport(a, built, "agy", {});
     expect(r.blocked).toEqual([{ code: "permission-unenforced", message: a.losses[0].message }]);
     expect(r.lossDigest).toBe(lossDigest(a.losses));
+  });
+});
+
+describe("assessFromCaps: permissions", () => {
+  it("one loss per value the table lacks, none for '*'", async () => {
+    const built = await builtWithPermissions({ shell: "deny", tool_deny: ["X"], network: "deny" });
+    const a = assessFromCaps(built, fakeCaps({ permissions: { network: ["allow"], shell: ["deny"], tool_deny: ["*"] } }), inv([]), "claude");
+    expect(a.losses.map((l) => l.message)).toEqual(["network=deny can't be enforced on claude"]);
+    expect(a.losses[0]).toEqual({ code: "permission-unenforced", message: "network=deny can't be enforced on claude", waivable: true });
+  });
+
+  it("a listed tool_deny set enforces only its names, one loss each", async () => {
+    const built = await builtWithPermissions({ tool_deny: ["Bash", "Write", "WebFetch"] });
+    const a = assessFromCaps(built, fakeCaps({ permissions: { tool_deny: ["Bash"] } }), inv([]), "agy");
+    expect(a.losses.map((l) => l.message)).toEqual(["tool_deny=WebFetch can't be enforced on agy", "tool_deny=Write can't be enforced on agy"]);
   });
 });

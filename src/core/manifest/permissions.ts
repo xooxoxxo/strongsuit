@@ -1,21 +1,18 @@
 /**
- * Portable permissions of a v2 manifest. Each axis holds a value per governed
- * scope; merging is per axis and per scope, and a restriction is never widened
- * silently (principle 7: restrictions fail closed).
+ * Portable permissions of a v2 manifest. They apply to the agent and its
+ * subagents (design §3.1, D4); each axis holds one value. Merging is per
+ * axis, and a restriction is never widened silently (principle 7:
+ * restrictions fail closed).
  */
 
 import { ManifestError } from "./types.js";
 
-export type PermissionScope = "agent" | "subagents" | "mcp" | "hooks";
-export const ALL_SCOPES: readonly PermissionScope[] = ["agent", "subagents", "mcp", "hooks"];
-export type Scoped<V> = Partial<Record<PermissionScope, V>>;
-
 export interface Permissions {
-  filesystem?: Scoped<"read-only" | "workspace-write" | "full">;
-  network?: Scoped<"deny" | "allow">;
-  shell?: Scoped<"deny" | "prompt" | "allow">;
-  /** Each list is sorted and deduped. */
-  tool_deny?: Scoped<string[]>;
+  filesystem?: "read-only" | "workspace-write" | "full";
+  network?: "deny" | "allow";
+  shell?: "deny" | "prompt" | "allow";
+  /** Sorted and deduped. */
+  tool_deny?: string[];
 }
 export type PermissionAxis = keyof Permissions;
 type RankedAxis = Exclude<PermissionAxis, "tool_deny">;
@@ -26,6 +23,7 @@ const RANKS: Record<RankedAxis, readonly string[]> = {
   network: ["deny", "allow"],
   shell: ["deny", "prompt", "allow"],
 };
+const RANKED: readonly RankedAxis[] = ["filesystem", "network", "shell"];
 const AXES: readonly PermissionAxis[] = ["filesystem", "network", "shell", "tool_deny"];
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -54,11 +52,10 @@ function sortedUnique(list: string[]): string[] {
 }
 
 /**
- * Validates and normalizes the `permissions` mapping. Per axis it accepts a
- * scalar (all scopes), `{value, governs}`, or a list of those whose scopes may
- * not overlap. For `tool_deny` the scalar is a list of tool names, so a list
- * is the scalar form when its elements are strings and the scoped form when
- * they are objects. `null` (the whole mapping or one axis) means absent.
+ * Validates and normalizes the `permissions` mapping. A ranked axis takes one
+ * of its values; `tool_deny` takes a list of tool names. The removed scoped
+ * form (`{value, governs}` or a list of those) is refused with a pointer to
+ * the scalar form. `null` (the whole mapping or one axis) means absent.
  */
 export function parsePermissions(doc: unknown, file: string): Permissions {
   const out: Permissions = {};
@@ -71,75 +68,19 @@ export function parsePermissions(doc: unknown, file: string): Permissions {
     const raw = doc[key];
     if (raw === null || raw === undefined) continue;
     const field = `permissions.${key}`;
-    const scoped = parseAxis(key, raw, field, file);
-    if (scoped !== null) (out as Record<string, unknown>)[key] = scoped;
-  }
-  return out;
-}
-
-function parseAxis(axis: PermissionAxis, raw: unknown, field: string, file: string): Scoped<unknown> | null {
-  const isScalar =
-    axis === "tool_deny" ? Array.isArray(raw) && raw.every((e) => typeof e === "string") : typeof raw === "string";
-  if (isScalar) {
-    const value = parseValue(axis, raw, field, file);
-    const all: Scoped<unknown> = {};
-    for (const scope of ALL_SCOPES) all[scope] = cloneValue(value);
-    return all;
-  }
-  if (isPlainObject(raw)) return parseEntries(axis, [raw], field, file);
-  if (Array.isArray(raw)) {
-    if (raw.length === 0) return null;
-    if (!raw.every(isPlainObject)) {
+    if (isPlainObject(raw) || (Array.isArray(raw) && raw.some(isPlainObject))) {
       throw new ManifestError(
         file,
         field,
-        `${field}: a list must hold only {value, governs} entries${axis === "tool_deny" ? " or only tool names" : ""}`,
+        `permissions apply to the agent and its subagents; write '${key}: <value>' (scopes were removed, see the design §3.1)`,
       );
     }
-    return parseEntries(axis, raw, field, file);
+    (out as Record<string, unknown>)[key] = parseValue(key, raw, field, file);
   }
-  throw new ManifestError(file, field, `${field} must be ${describeScalar(axis)}, {value, governs}, or a list of {value, governs}`);
-}
-
-function parseEntries(
-  axis: PermissionAxis,
-  entries: Record<string, unknown>[],
-  field: string,
-  file: string,
-): Scoped<unknown> {
-  const out: Scoped<unknown> = {};
-  entries.forEach((entry, i) => {
-    const at = entries.length > 1 ? `${field}[${i}]` : field;
-    for (const key of Object.keys(entry)) {
-      if (key !== "value" && key !== "governs") {
-        throw new ManifestError(file, at, `${at}: unknown field '${key}' (expected value, governs)`);
-      }
-    }
-    const value = parseValue(axis, entry.value, `${at}.value`, file);
-    const governs = entry.governs;
-    if (!Array.isArray(governs) || governs.length === 0) {
-      throw new ManifestError(file, `${at}.governs`, `${at}.governs must be a non-empty list of scopes (${ALL_SCOPES.join(", ")})`);
-    }
-    const seen = new Set<string>();
-    for (const scope of governs) {
-      if (typeof scope !== "string" || !(ALL_SCOPES as readonly string[]).includes(scope)) {
-        throw new ManifestError(file, `${at}.governs`, `${at}.governs: unknown scope '${String(scope)}' (known: ${ALL_SCOPES.join(", ")})`);
-      }
-      if (seen.has(scope)) {
-        throw new ManifestError(file, `${at}.governs`, `${at}.governs: duplicate scope '${scope}'`);
-      }
-      seen.add(scope);
-      const s = scope as PermissionScope;
-      if (Object.prototype.hasOwnProperty.call(out, s)) {
-        throw new ManifestError(file, field, `${field}: entries overlap on scope '${s}'`);
-      }
-      out[s] = cloneValue(value);
-    }
-  });
   return out;
 }
 
-function parseValue(axis: PermissionAxis, v: unknown, field: string, file: string): unknown {
+function parseValue(axis: PermissionAxis, v: unknown, field: string, file: string): string | string[] {
   if (axis === "tool_deny") {
     if (!Array.isArray(v) || !v.every((t) => typeof t === "string" && t.trim() !== "")) {
       throw new ManifestError(file, field, `${field} must be a list of non-empty tool names`);
@@ -157,19 +98,26 @@ function parseValue(axis: PermissionAxis, v: unknown, field: string, file: strin
   return v;
 }
 
-function describeScalar(axis: PermissionAxis): string {
-  return axis === "tool_deny" ? "a list of tool names" : `one of ${RANKS[axis].join(", ")}`;
-}
-
-function cloneValue<V>(v: V): V {
-  return (Array.isArray(v) ? [...v] : v) as V;
+/**
+ * True when `next` grants nothing `prev` doesn't. Per ranked axis,
+ * rank(next) <= rank(prev), where an absent axis has the widest rank; for
+ * `tool_deny`, next ⊇ prev (absent is empty). So removing an axis or a
+ * `tool_deny` name widens, and `narrowsOrEqual({}, p)` is true for every `p`.
+ */
+export function narrowsOrEqual(prev: Permissions, next: Permissions): boolean {
+  const rankOf = (axis: RankedAxis, v: string | undefined): number => (v === undefined ? RANKS[axis].length - 1 : rank(axis, v));
+  for (const axis of RANKED) {
+    if (rankOf(axis, next[axis]) > rankOf(axis, prev[axis])) return false;
+  }
+  const denied = new Set(next.tool_deny ?? []);
+  return (prev.tool_deny ?? []).every((t) => denied.has(t));
 }
 
 /**
- * Merges `next` (a later layer) over `base`, per axis and per scope. An unset
- * side takes the other. A wider `next` value is kept only with
- * `allowWidening`; otherwise `base` stays and a warning names the attempt.
- * `tool_deny` takes the union per scope and never shrinks. Inputs are not mutated.
+ * Merges `next` (a later layer) over `base`, per axis. An unset side takes
+ * the other. A wider `next` value is kept only with `allowWidening`;
+ * otherwise `base` stays and a warning names the attempt. `tool_deny` takes
+ * the union and never shrinks. Inputs are not mutated.
  */
 export function mergePermissions(
   base: Permissions,
@@ -178,26 +126,21 @@ export function mergePermissions(
 ): { permissions: Permissions; warnings: string[] } {
   const out: Permissions = {};
   const warnings: string[] = [];
-  for (const axis of AXES) {
-    const a = base[axis] as Scoped<string | string[]> | undefined;
-    const b = next[axis] as Scoped<string | string[]> | undefined;
-    if (a === undefined && b === undefined) continue;
-    const merged: Scoped<string | string[]> = {};
-    for (const scope of ALL_SCOPES) {
-      const av = a?.[scope];
-      const bv = b?.[scope];
-      if (av === undefined && bv === undefined) continue;
-      if (av === undefined) merged[scope] = cloneValue(bv!);
-      else if (bv === undefined) merged[scope] = cloneValue(av);
-      else if (axis === "tool_deny") merged[scope] = sortedUnique([...(av as string[]), ...(bv as string[])]);
-      else if (!ctx.allowWidening && isWider(axis, av as string, bv as string)) {
-        merged[scope] = av;
-        warnings.push(
-          `${ctx.layer} tried to widen ${axis} for ${scope} from ${av} to ${bv}; kept ${av} (pass --allow-permission-widening)`,
-        );
-      } else merged[scope] = bv;
-    }
+  for (const axis of RANKED) {
+    const av = base[axis];
+    const bv = next[axis];
+    if (av === undefined && bv === undefined) continue;
+    let merged: string;
+    if (av === undefined) merged = bv!;
+    else if (bv === undefined) merged = av;
+    else if (!ctx.allowWidening && isWider(axis, av, bv)) {
+      merged = av;
+      warnings.push(`${ctx.layer} tried to widen ${axis} from ${av} to ${bv}; kept ${av} (pass --allow-permission-widening)`);
+    } else merged = bv;
     (out as Record<string, unknown>)[axis] = merged;
+  }
+  if (base.tool_deny !== undefined || next.tool_deny !== undefined) {
+    out.tool_deny = sortedUnique([...(base.tool_deny ?? []), ...(next.tool_deny ?? [])]);
   }
   return { permissions: out, warnings };
 }

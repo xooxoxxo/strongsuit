@@ -179,7 +179,7 @@ describe("prepare", () => {
 
   it("blocks before compiling; consent with the returned digest proceeds", async () => {
     await reviewedLocal("ro", "permissions: {filesystem: read-only}\n", {}, { interactive: true, confirm: async () => true });
-    const adapter = makeFakeAdapter({ caps: { interactive: { permissions: { filesystem: { mcp: [] } } } } });
+    const adapter = makeFakeAdapter({ caps: { interactive: { permissions: { filesystem: [] } } } });
     const blocked = await prepare({ ...base(), adapter, spec: "ro" });
     expect(blocked).toMatchObject({ ok: false, reason: "blocked" });
     expect(adapter.calls.compile).toBe(0);
@@ -423,7 +423,7 @@ describe("prepare", () => {
   it("assessment and consent cover only what launches; a dependency block returns no digest", async () => {
     // A waivable loss plus a server whose copy fails: the digest is the loss's alone, and consent proceeds.
     await reviewedLocal("cm", "permissions: {filesystem: read-only}\nmcp:\n  a: {command: npx, args: [foo@1.2.3]}\n", {});
-    const caps = { interactive: { permissions: { filesystem: { mcp: [] } } } };
+    const caps = { interactive: { permissions: { filesystem: [] } } };
     const clean = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cm" });
     const digest = (clean as { lossDigest: string }).lossDigest;
     expect(typeof digest).toBe("string");

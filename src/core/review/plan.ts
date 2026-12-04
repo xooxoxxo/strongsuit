@@ -26,6 +26,7 @@ import chalk from "chalk";
 import type { DepRecord } from "../deps/detect.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { formatHookV2 } from "../manifest/hooks.js";
+import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
 import { HARNESSES } from "../manifest/types.js";
 import type { Stage, StagedTree } from "../stage.js";
@@ -57,7 +58,8 @@ const REASONS = {
   hook: "runs an arbitrary command on your machine",
   xhook: "a native hook: runs a command on your machine",
   x: "harness-native settings, passed through as written",
-  permissions: "grants tool access without prompting",
+  permissionsLimit: "limits what the agent and its subagents may do",
+  permissionsChange: "changes what the agent and its subagents may do",
   settings: "changes what the session can see, reach or swap to",
   manifest: "pulls in other suits or sets the model",
 } as const;
@@ -66,6 +68,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
+}
+
+/** "limits" only when the value grants nothing an empty one doesn't and holds no `allow` or `full`. */
+function permissionsReason(p: Permissions): string {
+  const grants = p.filesystem === "full" || p.network === "allow" || p.shell === "allow";
+  return narrowsOrEqual({}, p) && !grants ? REASONS.permissionsLimit : REASONS.permissionsChange;
 }
 
 /** Indented JSON with keys sorted at every depth. */
@@ -226,7 +234,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
 
   if (Object.keys(m.permissions).length > 0) {
-    push(make("permissions", "permissions", "red", REASONS.permissions, pretty(m.permissions), true));
+    push(make("permissions", "permissions", "red", permissionsReason(m.permissions), pretty(m.permissions), true));
   }
 
   const settings: string[] = [];

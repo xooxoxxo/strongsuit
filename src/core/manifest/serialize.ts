@@ -6,7 +6,7 @@
 import type { HookV2 } from "./hooks.js";
 import type { McpServerV2 } from "./mcp.js";
 import type { ModelSpec } from "./model.js";
-import { ALL_SCOPES, type PermissionAxis, type Permissions, type Scoped } from "./permissions.js";
+import type { PermissionAxis, Permissions } from "./permissions.js";
 import { HARNESSES, type ManifestV2 } from "./types.js";
 
 const TIERS: readonly string[] = ["fast", "balanced", "reasoning"];
@@ -63,38 +63,19 @@ function serializeModel(spec: ModelSpec): string | Record<string, string> {
   return out;
 }
 
-/** Scalar when all four scopes share one value; otherwise `{value, governs}` groups in scope order. */
-function serializeAxis(scoped: Scoped<string | string[]>): unknown {
-  const groups: { key: string; value: string | string[]; governs: string[] }[] = [];
-  for (const scope of ALL_SCOPES) {
-    const value = own(scoped, scope);
-    if (value === undefined) continue;
-    const key = JSON.stringify(value);
-    const group = groups.find((g) => g.key === key);
-    if (group) group.governs.push(scope);
-    else groups.push({ key, value, governs: [scope] });
-  }
-  if (groups.length === 0) return undefined;
-  const copy = (v: string | string[]) => (Array.isArray(v) ? [...v] : v);
-  if (groups.length === 1 && groups[0].governs.length === ALL_SCOPES.length) return copy(groups[0].value);
-  const entries = groups.map((g) => ({ value: copy(g.value), governs: g.governs }));
-  return entries.length === 1 ? entries[0] : entries;
-}
-
 function serializePermissions(p: Permissions): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const axis of AXES) {
-    const scoped = p[axis] as Scoped<string | string[]> | undefined;
-    if (scoped === undefined) continue;
-    const value = serializeAxis(scoped);
-    if (value !== undefined) out[axis] = value;
+    const value = p[axis];
+    if (value === undefined) continue;
+    out[axis] = Array.isArray(value) ? [...value] : value;
   }
   return out;
 }
 
 /**
  * The YAML-ready document for a v2 manifest: `x` → `x-<harness>`, transport →
- * `type`, ModelSpec → string or map, scoped permissions → compact form, and
+ * `type`, ModelSpec → string or map, permissions as scalars, and
  * empty defaults omitted. Every map in the result has the plain prototype.
  */
 export function serializeManifestV2(m: ManifestV2): Record<string, unknown> {

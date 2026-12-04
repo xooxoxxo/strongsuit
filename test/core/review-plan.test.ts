@@ -152,6 +152,13 @@ describe("buildPlan", () => {
     const items = buildPlan(await stage());
     expect(items.map((i) => [i.key, i.type, i.risk, i.restriction])).toEqual([["permissions", "permissions", "red", true]]);
     expect(items[0].detail).toContain("deny");
+    expect(items[0].reason).toBe("limits what the agent and its subagents may do");
+    for (const wide of ["{shell: allow}", "{filesystem: full}", "{network: allow, tool_deny: [Bash]}"]) {
+      writeSuit("t", `version: 2\nname: t\npermissions: ${wide}\n`);
+      expect(buildPlan(await stage())[0].reason, wide).toBe("changes what the agent and its subagents may do");
+    }
+    writeSuit("t", "version: 2\nname: t\npermissions: {tool_deny: [Bash], filesystem: workspace-write}\n");
+    expect(buildPlan(await stage())[0].reason).toBe("limits what the agent and its subagents may do");
     writeSuit("t", "version: 2\nname: t\n");
     expect(buildPlan(await stage())).toEqual([]);
   });

@@ -18,7 +18,7 @@ describe("suit store", () => {
     const full = parseManifestV2({ version: 2, name: "full", description: "d", tags: ["git"], extends: ["base"], inherit: "ambient",
       skills: ["s"], rules: ["r"], mcp: { a: { type: "stdio", command: "node", args: ["x"], env: { T: "${T}" } }, b: { type: "http", url: "https://h", headers: {} } },
       hooks: [{ event: "stop", command: "x", optional: true }], model: { claude: "claude-opus-5-5" },
-      permissions: { network: [{ value: "deny", governs: ["mcp"] }], tool_deny: ["Bash"] }, "x-claude": { plugins: ["p@m"] } }, "f");
+      permissions: { network: "deny", tool_deny: ["Bash"] }, "x-claude": { plugins: ["p@m"] } }, "f");
     saveSuitV2(full);
     expect(loadSuitDoc("full").manifest).toEqual(full);
     expect(fs.readFileSync(suitFile("full"), "utf8")).toMatch(/x-claude:/);
@@ -171,18 +171,12 @@ describe("version recognition", () => {
 });
 
 describe("serializeManifestV2", () => {
-  it("omits empty defaults and writes the compact permission form", () => {
-    const m = parseManifestV2(
-      { version: 2, name: "s", permissions: { shell: "deny", filesystem: [{ value: "read-only", governs: ["agent", "subagents"] }, { value: "full", governs: ["mcp", "hooks"] }] } },
-      "f",
-    );
+  it("omits empty defaults and writes scalar permissions", () => {
+    const m = parseManifestV2({ version: 2, name: "s", permissions: { shell: "deny", filesystem: "read-only" } }, "f");
     expect(serializeManifestV2(m)).toEqual({
       version: 2,
       name: "s",
-      permissions: {
-        filesystem: [{ value: "read-only", governs: ["agent", "subagents"] }, { value: "full", governs: ["mcp", "hooks"] }],
-        shell: "deny",
-      },
+      permissions: { filesystem: "read-only", shell: "deny" },
     });
     expect(serializeManifestV2(v2("e"))).toEqual({ version: 2, name: "e" });
   });

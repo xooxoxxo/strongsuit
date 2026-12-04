@@ -218,14 +218,14 @@ describe("assessFromCaps", () => {
     ]);
     const caps = fakeCaps({
       surfaces: { skills: { supported: true, visibility: "cannot-hide", swap: "resume" } },
-      permissions: { network: { mcp: ["allow"] } },
+      permissions: { network: ["allow"] },
     });
     const a = assessFromCaps(built, caps, ambient, "agy");
     expect(a.builtin.map((i) => i.name)).toEqual(["harness-own"]);
     expect(a.additive.map((i) => i.name)).toEqual(["user-tool"]);
     // Suit permissions still govern built-ins: the permission loss stays.
     expect(a.losses).toEqual([
-      { code: "permission-unenforced", message: "network=deny can't be enforced for mcp on agy", waivable: true },
+      { code: "permission-unenforced", message: "network=deny can't be enforced on agy", waivable: true },
       expect.objectContaining({ code: "ambient-executable", waivable: true }),
     ]);
     expect(a.losses[1].message).toContain("user-tool");
@@ -276,9 +276,9 @@ describe("assessFromCaps", () => {
   it("'*' makes every value of an axis enforceable; a listed set enforces only its values", async () => {
     const built = await builtFrom({ e: { yaml: "permissions:\n  tool_deny: [Bash, Write]\n", skills: {} } }, "e");
     expect(assessFromCaps(built, fakeCaps(), inventory([]), "agy").losses).toEqual([]);
-    const caps = fakeCaps({ permissions: { tool_deny: { agent: ["Bash"] } } });
+    const caps = fakeCaps({ permissions: { tool_deny: ["Bash"] } });
     expect(assessFromCaps(built, caps, inventory([]), "agy").losses).toEqual([
-      { code: "permission-unenforced", message: "tool_deny=Write can't be enforced for agent on agy", waivable: true },
+      { code: "permission-unenforced", message: "tool_deny=Write can't be enforced on agy", waivable: true },
     ]);
   });
 

@@ -11,7 +11,7 @@
 import type { BuiltSuit, CompileInput } from "./build.js";
 import type { PortableHookEvent } from "./manifest/hooks.js";
 import type { ModelTier } from "./manifest/model.js";
-import { ALL_SCOPES, type PermissionAxis, type Scoped } from "./manifest/permissions.js";
+import type { PermissionAxis } from "./manifest/permissions.js";
 import type { SecretRef } from "./manifest/secrets.js";
 import type { FileKind, Harness } from "./manifest/types.js";
 
@@ -44,11 +44,12 @@ export interface CapabilityTable {
   surfaces: Record<SurfaceKind, { supported: boolean; visibility: Visibility; swap: SwapClass }>;
   rulesMode: "append" | "replace" | "unsupported";
   /**
-   * Per scope, the values the adapter can enforce. `"*"` means every value of
-   * this axis is enforceable by the harness (needed for `tool_deny`, whose
-   * values are tool names no list can enumerate).
+   * Per axis, the values the adapter can enforce for the agent and its
+   * subagents. `"*"` means every value of this axis is enforceable by the
+   * harness (needed for `tool_deny`, whose values are tool names no list can
+   * enumerate).
    */
-  permissions: { [A in PermissionAxis]: Scoped<readonly string[]> };
+  permissions: { [A in PermissionAxis]: readonly string[] };
   hookEvents: PortableHookEvent[];
 }
 
@@ -151,7 +152,7 @@ function isEmpty(v: unknown): boolean {
 /**
  * The default assessment of `suit` on `harness`, from its capability table and
  * ambient inventory:
- * - a waivable loss per permission value (axis, scope) the table can't enforce;
+ * - a waivable loss per permission value the table can't enforce;
  * - a waivable loss per required hook whose event is unsupported, and a
  *   `skipped` entry per such optional hook;
  * - a loss that can't be waived when rules replace the harness's own: suit
@@ -166,7 +167,7 @@ function isEmpty(v: unknown): boolean {
  * - `skipped` for each used item on an unsupported surface.
  *
  * A non-hideable built-in item is listed in `builtin` only: never a loss and
- * never additive. It exempts no permission axis or scope (spec correction 14).
+ * never additive. It exempts no permission axis (spec correction 14).
  */
 export function assessFromCaps(suit: BuiltSuit, caps: CapabilityTable, ambient: AmbientInventory, harness: Harness): Assessment {
   const m = suit.resolved.manifest;
@@ -176,17 +177,13 @@ export function assessFromCaps(suit: BuiltSuit, caps: CapabilityTable, ambient: 
   const builtin: AmbientItem[] = [];
 
   for (const axis of Object.keys(m.permissions) as PermissionAxis[]) {
-    const scoped = m.permissions[axis];
-    if (scoped === undefined) continue;
-    for (const scope of ALL_SCOPES) {
-      const value = scoped[scope];
-      if (value === undefined) continue;
-      const can = caps.permissions[axis]?.[scope] ?? [];
-      if (can.includes("*")) continue;
-      for (const v of Array.isArray(value) ? value : [value]) {
-        if (!can.includes(v)) {
-          losses.push({ code: "permission-unenforced", message: `${axis}=${v} can't be enforced for ${scope} on ${harness}`, waivable: true });
-        }
+    const value = m.permissions[axis];
+    if (value === undefined) continue;
+    const can = caps.permissions[axis] ?? [];
+    if (can.includes("*")) continue;
+    for (const v of Array.isArray(value) ? value : [value]) {
+      if (!can.includes(v)) {
+        losses.push({ code: "permission-unenforced", message: `${axis}=${v} can't be enforced on ${harness}`, waivable: true });
       }
     }
   }

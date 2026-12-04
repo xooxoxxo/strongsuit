@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../../src/core/hash.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
+import { serializeManifestV2 } from "../../src/core/manifest/serialize.js";
 import { checkName, checkNameList, HARNESSES, ManifestError } from "../../src/core/manifest/types.js";
 import { v2 } from "./helpers.js";
 
@@ -142,9 +143,17 @@ describe("parseManifestV2", () => {
     expect(() => parse({ version: 2, name: "r", hooks: {} })).toThrow(/hooks/);
     expect(() => parse({ version: 2, name: "r", mcp: { s: { command: "" } } })).toThrow(/mcp/);
     expect(() => parse({ version: 2, name: "r", hooks: [{ command: "x" }] })).toThrow(/hooks/);
-    expect(parse({ version: 2, name: "r", permissions: { shell: "deny" } }).permissions.shell?.agent).toBe("deny");
+    expect(parse({ version: 2, name: "r", permissions: { shell: "deny" } }).permissions.shell).toBe("deny");
     expect(() => parse({ version: 2, name: "r", permissions: { shell: "maybe" } })).toThrow(/permissions/);
     expect(() => parse({ version: 2, name: "r", model: 5 })).toThrow(/model/);
+  });
+
+  it("serialize round-trips scalar permissions", () => {
+    const permissions = { filesystem: "workspace-write", network: "deny", shell: "prompt", tool_deny: ["WebFetch", "Bash"] };
+    const m = parse({ version: 2, name: "r", permissions });
+    const doc = serializeManifestV2(m);
+    expect(doc.permissions).toEqual({ filesystem: "workspace-write", network: "deny", shell: "prompt", tool_deny: ["Bash", "WebFetch"] });
+    expect(parse(doc)).toEqual(m);
   });
 });
 

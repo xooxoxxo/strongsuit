@@ -78,7 +78,7 @@ const MUTATIONS = [
   {
     file: "src/core/manifest/permissions.ts",
     what: "always take `next`",
-    find: "else if (!ctx.allowWidening && isWider(axis, av as string, bv as string)) {",
+    find: "else if (!ctx.allowWidening && isWider(axis, av, bv)) {",
     replace: "else if (false) {",
     testFile: "test/core/permissions.test.ts",
     test: "a deny survives…",
