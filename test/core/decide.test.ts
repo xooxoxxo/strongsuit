@@ -198,6 +198,9 @@ describe("decide: local suits (D6)", () => {
     [{ shell: "deny" }, { shell: "prompt" }],
     [{ tool_deny: ["A", "B"] }, { tool_deny: ["A"] }],
     [{ network: "deny" }, {}],
+    [{}, { shell: "allow" }],
+    [{}, { filesystem: "full" }],
+    [{}, { network: "allow", tool_deny: ["A"] }],
   ])("%j → %j is a widening: one batch", async (prev, next) => {
     const confirmBatch = vi.fn(async () => true);
     const d = await decide([pend("permissions", "permissions", "red", "changed", next, prev)], {
@@ -215,6 +218,8 @@ describe("decide: local suits (D6)", () => {
     [{ shell: "prompt" }, { shell: "deny" }],
     [{ tool_deny: ["A"] }, { tool_deny: ["A", "B"] }],
     [{ shell: "deny" }, { shell: "deny" }],
+    [{ shell: "allow" }, { shell: "allow", tool_deny: ["A"] }],
+    [{ shell: "allow" }, { shell: "prompt" }],
   ])("%j → %j narrows: no prompt", async (prev, next) => {
     const confirmBatch = vi.fn(async () => true);
     const d = await decide([pend("permissions", "permissions", "red", "changed", next, prev)], {
@@ -270,6 +275,10 @@ describe("decide: local suits (D6)", () => {
       [false, "refused-noninteractive"],
     ]);
     expect(log.join("\n")).toMatch(/interactive terminal/);
+    expect(log.join("\n")).toContain("Refused 2 changes to suit 's'");
+    const one: string[] = [];
+    await decide([pend("mcp:fs", "mcp", "orange", "new")], { name: "s", origin: "local", interactive: false, print: (l) => one.push(l) });
+    expect(one.join("\n")).toContain("Refused 1 change to suit 's'");
   });
 
   it("the batch answered no refuses every item in it; content stays approved", async () => {

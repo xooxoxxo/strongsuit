@@ -28,7 +28,7 @@ import { CLOSURE_CHANGED, MIN_RELEASE_AGE_DAYS } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { commandNotes, shellSpans } from "../launch-rules.js";
 import { formatHookV2 } from "../manifest/hooks.js";
-import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
+import { narrowsOrEqual, newlyGrants, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
 import { HARNESSES, type McpServerV2 } from "../manifest/types.js";
 import type { Stage, StagedTree } from "../stage.js";
@@ -74,8 +74,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 /** "limits" only when the value grants nothing an empty one doesn't and holds no `allow` or `full`. */
 function permissionsReason(p: Permissions): string {
-  const grants = p.filesystem === "full" || p.network === "allow" || p.shell === "allow";
-  return narrowsOrEqual({}, p) && !grants ? REASONS.permissionsLimit : REASONS.permissionsChange;
+  return narrowsOrEqual({}, p) && !newlyGrants({}, p) ? REASONS.permissionsLimit : REASONS.permissionsChange;
 }
 
 /** Indented JSON with keys sorted at every depth. */

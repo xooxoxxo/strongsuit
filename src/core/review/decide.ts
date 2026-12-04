@@ -13,7 +13,8 @@
  * - A `file` item (new or changed) is approved, `via: "local-origin"`, and
  *   printed as one line (`added skills:x`, `updated skills:x`).
  * - A `permissions` item that grants nothing the previous verified snapshot's
- *   permissions didn't (`narrowsOrEqual`) is approved, `via: "restrict-only"`.
+ *   permissions didn't (`narrowsOrEqual`) and newly holds no explicit `allow`
+ *   or `full` (`newlyGrants`, ruling R24) is approved, `via: "restrict-only"`.
  *   A removed one, or one without a known previous value, is a widening.
  * - Everything else (MCP servers, hooks, native hooks, `x:`, `settings`,
  *   `manifest`, widening permissions, removed restrictions) goes into one
@@ -32,7 +33,7 @@
  */
 
 import chalk from "chalk";
-import { narrowsOrEqual, parsePermissions, type Permissions } from "../manifest/permissions.js";
+import { narrowsOrEqual, newlyGrants, parsePermissions, type Permissions } from "../manifest/permissions.js";
 import { escapeText, renderItem, type ReviewItemV2 } from "./plan.js";
 
 export type ItemState = "new" | "changed" | "removed";
@@ -112,13 +113,14 @@ function autoVia(p: Pending, opts: DecideOptions): Via | undefined {
 
 /**
  * True when a live `permissions` item grants nothing its previous value
- * didn't. The detail is the approved value as JSON; one that doesn't parse
+ * didn't, and holds no explicit `allow`/`full` the previous value didn't. The detail is the approved value as JSON; one that doesn't parse
  * back, or an unknown previous value, is not narrowing (fail closed).
  */
 function narrows(p: Pending): boolean {
   if (p.previousPermissions === undefined) return false;
   try {
-    return narrowsOrEqual(p.previousPermissions, parsePermissions(JSON.parse(p.item.detail), "review"));
+    const next = parsePermissions(JSON.parse(p.item.detail), "review");
+    return narrowsOrEqual(p.previousPermissions, next) && !newlyGrants(p.previousPermissions, next);
   } catch {
     return false;
   }
@@ -160,8 +162,11 @@ async function decideLocal(pending: Pending[], opts: DecideOptions, print: (l: s
   if (!interactive) {
     print(
       chalk.red(
-        `Refused ${items.length} changes to suit '${suit}': they start processes or widen permissions, and there is no interactive terminal. ` +
-          "--yes doesn't approve them. Run this again in an interactive terminal to review them.",
+        (items.length === 1
+          ? `Refused 1 change to suit '${suit}': it starts processes or widens permissions, and there is no interactive terminal. ` +
+            "--yes doesn't approve it. Run this again in an interactive terminal to review it."
+          : `Refused ${items.length} changes to suit '${suit}': they start processes or widen permissions, and there is no interactive terminal. ` +
+            "--yes doesn't approve them. Run this again in an interactive terminal to review them."),
       ),
     );
     via = "refused-noninteractive";

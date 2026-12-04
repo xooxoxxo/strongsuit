@@ -114,6 +114,19 @@ export function narrowsOrEqual(prev: Permissions, next: Permissions): boolean {
 }
 
 /**
+ * True when some ranked axis of `next` explicitly holds its widest value
+ * (`filesystem: full`, `network: allow`, `shell: allow`) and `prev` didn't
+ * hold that same value explicitly. `narrowsOrEqual` ranks an unset axis as
+ * the widest, so it can't tell an explicit grant from "not said" (ruling R24).
+ */
+export function newlyGrants(prev: Permissions, next: Permissions): boolean {
+  return RANKED.some((axis) => {
+    const widest = RANKS[axis][RANKS[axis].length - 1];
+    return next[axis] === widest && prev[axis] !== widest;
+  });
+}
+
+/**
  * Merges `next` (a later layer) over `base`, per axis. An unset side takes
  * the other. A wider `next` value is kept only with `allowWidening`;
  * otherwise `base` stays and a warning names the attempt. `tool_deny` takes

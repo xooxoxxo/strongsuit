@@ -68,6 +68,14 @@ const MUTATIONS = [
     test: '{"tool_deny":["A","B"]} → {"tool_deny":["A"]} is a widening…',
   },
   {
+    file: "src/core/review/decide.ts",
+    what: "explicit allow from {} approved restrict-only",
+    find: "return narrowsOrEqual(p.previousPermissions, next) && !newlyGrants(p.previousPermissions, next);",
+    replace: "return narrowsOrEqual(p.previousPermissions, next);",
+    testFile: "test/core/decide.test.ts",
+    test: '{} → {"shell":"allow"} is a widening…',
+  },
+  {
     file: "src/core/lock.ts",
     what: "return an empty `ok` lock on a parse error",
     find: "return { state: \"unreadable\", error: `not valid JSON: ${(err as Error).message}` };",

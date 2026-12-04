@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { canonicalJson } from "../../src/core/hash.js";
 import { resolveLayers, type LayerLoader } from "../../src/core/layers.js";
 import { parseManifestV2 } from "../../src/core/manifest/parse.js";
-import { isWider, mergePermissions, narrowsOrEqual, parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
+import { isWider, mergePermissions, narrowsOrEqual, newlyGrants, parsePermissions, type Permissions } from "../../src/core/manifest/permissions.js";
 import { ManifestError } from "../../src/core/manifest/types.js";
 import { perms, v2 } from "./helpers.js";
 
@@ -75,6 +75,22 @@ describe("isWider", () => {
     expect(isWider("shell", "deny", "prompt")).toBe(true);
     expect(isWider("shell", "allow", "prompt")).toBe(false);
     expect(() => isWider("shell", "deny", "maybe")).toThrow(/shell/);
+  });
+});
+
+describe("newlyGrants", () => {
+  it.each<[Permissions, Permissions, boolean]>([
+    [{}, { shell: "allow" }, true],
+    [{}, { filesystem: "full" }, true],
+    [{}, { network: "allow" }, true],
+    [{ shell: "prompt" }, { shell: "allow" }, true],
+    [{ shell: "allow" }, { shell: "allow", filesystem: "full" }, true],
+    [{ shell: "allow" }, { shell: "allow" }, false],
+    [{ shell: "allow" }, { shell: "prompt" }, false],
+    [{}, { shell: "prompt", filesystem: "workspace-write", network: "deny", tool_deny: ["A"] }, false],
+    [{ shell: "allow" }, {}, false],
+  ])("newlyGrants(%j, %j) is %s", (a, b, want) => {
+    expect(newlyGrants(a, b)).toBe(want);
   });
 });
 
