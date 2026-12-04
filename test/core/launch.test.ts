@@ -356,6 +356,83 @@ describe.skipIf(process.platform === "win32")("launchSuit", () => {
       expect(seen?.mode).toBe(0o600);
       expect(fs.existsSync(seen!.path)).toBe(false);
       expect(leftSecretFiles()).toEqual([]);
+      // A new session that never ran leaves no record and no home (R41).
+      expect(fs.readdirSync(path.join(strongsuitHome(), "sessions"))).toEqual([]);
+    },
+    T,
+  );
+
+  it(
+    "SIGTERM on the launcher reaches claude; then the secret file is gone and the handlers are off (R41)",
+    async () => {
+      syntheticClaudeHome({});
+      withFakeClaudeOnPath();
+      withEnv({ API_TOKEN: "t0k" });
+      await reviewedLocal("s", SECRET_SUIT, {});
+      const dir = outsideDir();
+      const ready = path.join(dir, "ready");
+      const got = path.join(dir, "got");
+      const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+      const before = signals.map((s) => process.listenerCount(s));
+      let secret: string | undefined;
+      let launcherPid: number | undefined;
+      const waits = ((_cmd: string, args: readonly string[], opts: SpawnOptions) => {
+        secret = args[args.lastIndexOf("--mcp-config") + 1];
+        launcherPid = sessionsFor(opts.cwd as string)[0]?.pid;
+        const script = [
+          'const fs = require("node:fs");',
+          `process.on("SIGTERM", () => { fs.writeFileSync(${JSON.stringify(got)}, "TERM"); process.exit(0); });`,
+          `fs.writeFileSync(${JSON.stringify(ready)}, "");`,
+          "setInterval(() => {}, 1000);",
+        ].join("\n");
+        return timedSpawn(process.execPath, ["-e", script], opts);
+      }) as unknown as typeof spawn;
+
+      const running = launch({ spec: "s", cwd: outsideDir() }, waits);
+      for (let i = 0; i < 200 && !fs.existsSync(ready); i++) await new Promise((r) => setTimeout(r, 50));
+      expect(fs.existsSync(ready)).toBe(true);
+      expect(signals.map((s) => process.listenerCount(s))).toEqual(before.map((n) => n + 1));
+      // The launcher's pid is in the record from its first write.
+      expect(launcherPid).toBe(process.pid);
+      expect(fs.existsSync(secret!)).toBe(true);
+
+      process.emit("SIGTERM", "SIGTERM");
+      expect(await running).toEqual({ kind: "exited", code: 0 });
+      expect(fs.readFileSync(got, "utf8")).toBe("TERM");
+      expect(fs.existsSync(secret!)).toBe(false);
+      expect(leftSecretFiles()).toEqual([]);
+      expect(signals.map((s) => process.listenerCount(s))).toEqual(before);
+    },
+    T,
+  );
+
+  it(
+    "a signal before the spawn stops the launch: nothing spawns, nothing stays (R41)",
+    async () => {
+      syntheticClaudeHome({});
+      withFakeClaudeOnPath();
+      withEnv({ API_TOKEN: "t0k" });
+      await reviewedLocal("s", SECRET_SUIT, {});
+      const before = process.listenerCount("SIGHUP");
+      let spawned = 0;
+      const counting = ((...a: Parameters<typeof spawn>) => {
+        spawned++;
+        return (timedSpawn as (...x: unknown[]) => ChildProcess)(...a);
+      }) as unknown as typeof spawn;
+      let sent = false;
+      // The banner is printed after the secret file is written, before the spawn.
+      const hangUp = (): void => {
+        if (sent) return;
+        sent = true;
+        expect(leftSecretFiles()).toHaveLength(1);
+        process.emit("SIGHUP", "SIGHUP");
+      };
+      const out = await launch({ spec: "s", cwd: outsideDir(), print: hangUp }, counting);
+      expect(out).toEqual({ kind: "exited", code: 128 + 1 });
+      expect(spawned).toBe(0);
+      expect(leftSecretFiles()).toEqual([]);
+      expect(fs.readdirSync(path.join(strongsuitHome(), "sessions"))).toEqual([]);
+      expect(process.listenerCount("SIGHUP")).toBe(before);
     },
     T,
   );

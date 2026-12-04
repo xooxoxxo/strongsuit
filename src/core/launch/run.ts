@@ -9,7 +9,7 @@
  * `finally` that covers a normal exit, a signal and a failed spawn.
  */
 
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -23,7 +23,7 @@ import { MissingSecretError } from "../manifest/secrets.js";
 import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
 import { InsecureUrlError, systemSecretReader, writeSecretFile } from "./secret-file.js";
-import { recordSession, sessionHome, type SessionRecord } from "./sessions.js";
+import { recordSession, removeSessionRecord, sessionHome, type SessionRecord } from "./sessions.js";
 
 export interface LaunchOptions {
   spec: string;
@@ -83,39 +83,74 @@ export function bannerLines(r: Prepared): string[] {
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+/** The signals the launcher handles: forwarded to claude while it runs, a clean stop before. */
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
 /**
- * Spawns `inv` in the foreground and resolves with its exit code (`128 + n`
- * for signal `n`); rejects when the spawn fails. SIGINT and SIGTERM sent to
- * this process are forwarded to the child while it runs.
+ * SIGINT, SIGTERM and SIGHUP handlers for one launch (ruling R41), installed
+ * before the secret file is written. Before the child exists a signal is
+ * only recorded (`caught`), and the launcher cleans up instead of spawning;
+ * while it runs, each is forwarded to it. Installing a handler also keeps
+ * the signal from killing this process before its `finally` removes the
+ * secret file. `remove()` takes them all off.
  */
-function runChild(inv: Invocation, spawnImpl: typeof spawn, onSpawn: (pid: number) => void): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const child = spawnImpl(inv.bin, inv.args, { cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: "inherit" });
-    let settled = false;
-    const forward = (sig: NodeJS.Signals) => () => {
+interface SignalGuard {
+  caught(): NodeJS.Signals | undefined;
+  attach(child: ChildProcess): void;
+  remove(): void;
+}
+
+function guardSignals(): SignalGuard {
+  let child: ChildProcess | undefined;
+  let first: NodeJS.Signals | undefined;
+  const handlers = SIGNALS.map((sig) => {
+    const h = (): void => {
+      if (child === undefined) {
+        first ??= sig;
+        return;
+      }
       try {
         child.kill(sig);
       } catch {
         // Already gone.
       }
     };
-    const onInt = forward("SIGINT");
-    const onTerm = forward("SIGTERM");
-    process.on("SIGINT", onInt);
-    process.on("SIGTERM", onTerm);
-    const settle = (): boolean => {
-      if (settled) return false;
-      settled = true;
-      process.off("SIGINT", onInt);
-      process.off("SIGTERM", onTerm);
-      return true;
-    };
+    process.on(sig, h);
+    return [sig, h] as const;
+  });
+  return {
+    caught: () => first,
+    attach: (c) => {
+      child = c;
+    },
+    remove: () => {
+      for (const [sig, h] of handlers) process.off(sig, h);
+    },
+  };
+}
+
+/** The exit code of a process ended by `sig`: `128 + n`. */
+const signalCode = (sig: NodeJS.Signals | null): number => 128 + (sig === null ? 0 : (os.constants.signals[sig] ?? 0));
+
+/**
+ * Spawns `inv` in the foreground and resolves with its exit code (`128 + n`
+ * for signal `n`); rejects when the spawn fails. A signal `guard` caught
+ * before the spawn is sent on as soon as the child exists.
+ */
+function runChild(inv: Invocation, spawnImpl: typeof spawn, guard: SignalGuard, onSpawn: (pid: number) => void): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(inv.bin, inv.args, { cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: "inherit" });
+    guard.attach(child);
+    let settled = false;
     child.once("error", (err) => {
-      if (settle()) reject(err);
+      if (settled) return;
+      settled = true;
+      reject(err);
     });
     child.once("exit", (code, signal) => {
-      if (!settle()) return;
-      resolve(code ?? 128 + (signal === null ? 0 : (os.constants.signals[signal] ?? 0)));
+      if (settled) return;
+      settled = true;
+      resolve(code ?? signalCode(signal));
     });
     if (child.pid !== undefined) {
       try {
@@ -132,7 +167,9 @@ function runChild(inv: Invocation, spawnImpl: typeof spawn, onSpawn: (pid: numbe
  * Returns `not-launched` when prepare doesn't give an artifact, Claude isn't
  * runnable, or a secret is missing or would go to an insecure URL; nothing
  * spawns then. Otherwise returns claude's exit code. A failed spawn throws,
- * after the secret file is removed.
+ * after the secret file is removed (and, for a new session, its record and
+ * home). A SIGINT, SIGTERM or SIGHUP that arrives before the spawn stops the
+ * launch the same way, and it exits `128 + n` without spawning.
  */
 export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spawn): Promise<LaunchOutcome> {
   const resume = o.resumeId !== undefined;
@@ -170,34 +207,70 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
   const existed = fs.existsSync(home);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if ((fs.statSync(home).mode & 0o777) !== 0o700) fs.chmodSync(home, 0o700);
+  // A new session's home holds nothing yet: on a stop before the spawn, nothing of it stays.
+  const dropNewHome = (): void => {
+    if (!existed) fs.rmSync(home, { recursive: true, force: true });
+  };
 
   const cwd = path.resolve(o.cwd);
-  const inv = adapter.invocation(r.compiled, r.input, { sessionId: id, sessionHome: home, cwd, nativeId: id, resume }, r.parsed);
-  const secretPath = inv.secretFile?.path;
-  if (inv.secretFile !== undefined) {
-    try {
-      writeSecretFile(inv.secretFile.path, inv.secretFile.json, systemSecretReader());
-    } catch (err) {
-      // A new session's home is still empty: nothing of it stays.
-      if (!existed) fs.rmSync(home, { recursive: true, force: true });
-      if (err instanceof MissingSecretError || err instanceof InsecureUrlError) return { kind: "not-launched", reason: "invalid", details: [err.message] };
-      throw err;
-    }
+  let inv: Invocation;
+  try {
+    inv = adapter.invocation(r.compiled, r.input, { sessionId: id, sessionHome: home, cwd, nativeId: id, resume }, r.parsed);
+  } catch (err) {
+    dropNewHome();
+    throw err;
   }
 
+  const guard = guardSignals();
+  const secretPath = inv.secretFile?.path;
   let record: SessionRecord | undefined;
-  let pidRecorded = false;
+  let spawned = false;
   try {
+    if (inv.secretFile !== undefined) {
+      try {
+        writeSecretFile(inv.secretFile.path, inv.secretFile.json, systemSecretReader());
+      } catch (err) {
+        dropNewHome();
+        if (err instanceof MissingSecretError || err instanceof InsecureUrlError) return { kind: "not-launched", reason: "invalid", details: [err.message] };
+        throw err;
+      }
+    }
+
+    // The launcher's pid from the first write, so prune keeps the artifact from now on.
     record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt: new Date().toISOString(), artifactKey: r.compiled.key };
-    recordSession(record);
+    recordSession({ ...record, pid: process.pid });
     for (const l of bannerLines(r)) o.print(l);
-    const code = await runChild(inv, spawnImpl, (pid) => {
-      recordSession({ ...record!, pid });
-      pidRecorded = true;
-    });
-    return { kind: "exited", code };
+
+    const early = guard.caught();
+    if (early !== undefined) {
+      if (!resume) forgetNewSession(id, dropNewHome);
+      record = undefined;
+      return { kind: "exited", code: signalCode(early) };
+    }
+    try {
+      const code = await runChild(inv, spawnImpl, guard, (pid) => {
+        spawned = true;
+        recordSession({ ...record!, pid });
+      });
+      return { kind: "exited", code };
+    } catch (err) {
+      // claude never ran: a new session leaves no record and no home.
+      if (!resume && !spawned) {
+        forgetNewSession(id, dropNewHome);
+        record = undefined;
+      }
+      throw err;
+    }
   } finally {
+    guard.remove();
     if (secretPath !== undefined) fs.rmSync(secretPath, { force: true });
-    if (record !== undefined && pidRecorded) recordSession(record);
+    // The pid is cleared once claude is gone.
+    if (record !== undefined) recordSession(record);
   }
+}
+
+/** Removes a new session's record and home: it never ran. */
+function forgetNewSession(id: string, dropNewHome: () => void): void {
+  removeSessionRecord(id);
+  dropNewHome();
 }

@@ -46,8 +46,8 @@ const MUTATIONS = [
   {
     file: "src/core/review/decide.ts",
     what: "let `yes` approve changed (remote)",
-    find: 'if (state !== "new") return undefined;',
-    replace: "if (false) return undefined;",
+    find: 'if (state !== "new" || p.refusedBefore === true) return undefined;',
+    replace: "if (p.refusedBefore === true) return undefined;",
     testFile: "test/core/decide.test.ts",
     test: "yes never approves red or changed…",
   },

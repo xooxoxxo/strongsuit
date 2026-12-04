@@ -54,6 +54,11 @@ export interface Pending {
    * didn't load): then no permissions change counts as narrowing.
    */
   previousPermissions?: Permissions;
+  /**
+   * The owner said no to these very bytes before (a `refused` pin), and
+   * `suit review` asks again (ruling R29). `--yes` never approves it.
+   */
+  refusedBefore?: boolean;
 }
 
 export interface DecisionV2 {
@@ -96,6 +101,7 @@ async function defaultConfirmBatch(items: Pending[]): Promise<boolean> {
 
 /** The item as the owner sees it before deciding: a diff when changed, a notice when removed. */
 function render(p: Pending): string {
+  if (p.refusedBefore === true) return `${renderItem(p.item)}\n  ${chalk.yellow("(you refused this before)")}`;
   if (p.state === "changed") {
     if (p.previousDetail === undefined) return `${renderItem(p.item)}\n  ${chalk.yellow("(previous detail unknown)")}`;
     return renderItem({ ...p.item, detail: lineDiff(p.previousDetail, p.item.detail) });
@@ -110,7 +116,7 @@ const REMOVING = "approved: removing an optional item";
 function autoVia(p: Pending, opts: DecideOptions): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
-  if (state !== "new") return undefined;
+  if (state !== "new" || p.refusedBefore === true) return undefined;
   if (opts.yes === true && item.risk !== "red") return "yes";
   return undefined;
 }

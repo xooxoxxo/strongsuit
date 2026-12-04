@@ -5,7 +5,8 @@
  * per-invocation secret files.
  *
  * A record names the suit, the harness, the cwd and the compiled artifact;
- * `pid` is set while the harness runs, so `prune` keeps that artifact.
+ * `pid` is set while the launch runs (the launcher's from the first write,
+ * then the harness's), so `prune` keeps that artifact.
  */
 
 import { randomBytes } from "node:crypto";
@@ -90,6 +91,12 @@ export function recordSession(r: SessionRecord): void {
     fs.rmSync(tmp, { force: true });
     throw err;
   }
+}
+
+/** Removes `<id>.json` (a session that never ran); a missing one is fine. */
+export function removeSessionRecord(id: string): void {
+  checkId(id);
+  fs.rmSync(path.join(sessionsDir(), `${id}.json`), { force: true });
 }
 
 export function sessionById(id: string): SessionRecord | undefined {

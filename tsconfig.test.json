@@ -4,5 +4,5 @@
     "noEmit": true,
     "rootDir": "."
   },
-  "include": ["src/**/*.ts", "test/core/**/*.ts"]
+  "include": ["src/**/*.ts", "test/core/**/*.ts", "test/commands/**/*.ts", "test/workflows.test.ts"]
 }

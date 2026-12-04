@@ -1,5 +1,6 @@
 import { loadSets } from "../sets.js";
 import { listLibrarySkills } from "../library.js";
+import { listSuitNames } from "../core/suits.js";
 
 /**
  * Generate and print shell completion scripts for bash or zsh.
@@ -12,6 +13,12 @@ export function runCompletion(shell: string, mode?: string): void {
     for (const setName of Object.keys(sets).sort()) {
       console.log(setName);
     }
+    return;
+  }
+
+  if (mode === "--list-suits") {
+    // Suit names (suits/<name>/suit.yaml) for run and review
+    for (const name of listSuitNames()) console.log(name);
     return;
   }
 
@@ -48,7 +55,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="init restore install sync list sets new use enable disable add remove import completion"
+  local commands="init restore install sync list sets new use enable disable add remove import run resume review completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -67,6 +74,11 @@ _suit_completion() {
       # Complete skill names
       local skills=\$(suit completion --list-skills 2>/dev/null)
       COMPREPLY=($(compgen -W "\$skills" -- "\$cur"))
+      ;;
+    run|review)
+      # Complete suit names
+      local suits=\$(suit completion --list-suits 2>/dev/null)
+      COMPREPLY=($(compgen -W "\$suits" -- "\$cur"))
       ;;
     add|remove)
       # Check position: after add/remove comes set, then skill
@@ -116,6 +128,9 @@ _suit_completion() {
     'add:Add a skill to a set'"'"'s definition'
     'remove:Remove a skill from a set'"'"'s definition'
     'import:Copy an external skill folder into the library'
+    'run:Launch one Claude session wearing a suit'
+    'resume:Resume a suit-launched session in its suit'
+    'review:Review a suit'"'"'s changes'
     'completion:Show shell completion script'
   )
 
@@ -142,6 +157,11 @@ _suit_completion() {
           # Complete with skill names
           local skills=\$(suit completion --list-skills 2>/dev/null)
           _values 'skills' \$(echo "\$skills" | tr '\n' ' ')
+          ;;
+        run|review)
+          # Complete with suit names
+          local suits=\$(suit completion --list-suits 2>/dev/null)
+          _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
           ;;
         add|remove)
           # Check position: second arg is set, third is skill
