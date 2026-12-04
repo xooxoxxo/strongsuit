@@ -4,11 +4,11 @@ import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import type { AmbientInventory, AmbientItem, CapabilityTable } from "../../../src/core/adapter.js";
 import { CLAUDE_EVENTS } from "../../../src/core/adapters/claude/events.js";
-import { pluginName, validateClaude } from "../../../src/core/adapters/claude/compile.js";
+import { pluginName, validateClaude, validatorMessages } from "../../../src/core/adapters/claude/compile.js";
 import { claudeAdapter } from "../../../src/core/adapters/claude/index.js";
 import { probeClaude } from "../../../src/core/adapters/claude/probe.js";
 import { resolveBinary, setBinaryResolver, setToolRunner } from "../../../src/core/adapters/run-tool.js";
-import type { CompileInput } from "../../../src/core/build.js";
+import { compileInputHash, type CompileInput } from "../../../src/core/build.js";
 import { digestOf } from "../../../src/core/hash.js";
 import { strongsuitHome } from "../../../src/core/home.js";
 import { classifySupport } from "../../../src/core/support.js";
@@ -153,7 +153,7 @@ describe("claude compile", () => {
       "--mcp-config",
       "<A>/mcp.json",
       "--agents",
-      "<A>/agents.json",
+      JSON.stringify(readJson(a.artifactDir, "agents.json")),
       "--strict-mcp-config",
       "--append-system-prompt-file",
       "<A>/rules.md",
@@ -415,7 +415,7 @@ describe("claude compile", () => {
     );
   });
 
-  it("the native validator's stderr lines become the messages; without it the kind is schema-probe", async () => {
+  it("the native validator's error lines (printed to stdout) become the messages; with the probe's schema-probe kind it isn't run", async () => {
     writeGoldenLibrary();
     let restore = fakeClaude({ validateErrors: ["plugin.json: bad name", "", "skills/x: missing SKILL.md"] });
     const input = await claudeInput(GOLDEN, "g", { caps: CLAUDE_CAPS, harnessBinary: resolveBinary("claude")! });
@@ -426,7 +426,75 @@ describe("claude compile", () => {
 
     restore = fakeClaude({ validateExit: 1, validateErrors: ["never run"] });
     onTestFinished(restore);
-    expect(await validateClaude(r.artifactDir, out, input)).toEqual({ kind: "schema-probe", ok: true, messages: [] });
+    expect(await validateClaude(r.artifactDir, out, { ...input, validator: "schema-probe" })).toEqual({ kind: "schema-probe", ok: true, messages: [] });
+  });
+
+  it("validatorMessages: stderr first, else the error items of the stdout report, never the directory checks", () => {
+    const report = [
+      "Validating plugin manifest: <dir>/.claude-plugin/plugin.json",
+      "",
+      "✘ Found 1 error:",
+      "",
+      "  ❯ name: Plugin name cannot contain spaces. Use kebab-case (e.g., \"my-plugin\")",
+      "",
+      "Plugin directory checks for <dir>.",
+      "",
+      "✘ Found 2 problems the plugin directory refuses a submission for:",
+      "",
+      "  ❯ README.md: README missing (README_MISSING).",
+      "    Fix: Add a README.md.",
+      "  ❯ LICENSE: License missing (LICENSE_MISSING).",
+      "",
+      "⚠ Found 1 plugin directory warning:",
+      "",
+      "  ❯ .claude-plugin/plugin.json icon: No icon (ICON_MISSING).",
+      "",
+      "✘ Validation failed",
+    ].join("\n");
+    expect(validatorMessages(report, "")).toEqual(["name: Plugin name cannot contain spaces. Use kebab-case (e.g., \"my-plugin\")"]);
+    expect(validatorMessages(report, "boom\n\n")).toEqual(["boom"]);
+    expect(validatorMessages("  ❯ a\n  ❯ b\n", "")).toEqual(["a", "b"]);
+    expect(validatorMessages("something odd\n", "")).toEqual(["something odd"]);
+  });
+
+  it("a hook that should run but has no launch entry refuses to compile; an off one is left out", async () => {
+    const yaml = [
+      "hooks:",
+      "  - {event: stop, command: 'jq .'}",
+      "x-claude:",
+      "  hooks:",
+      "    Notification: [{hooks: [{type: command, command: 'jq -r .m'}, {type: prompt, prompt: 'p'}]}]",
+    ].join("\n");
+    const suit = await builtFrom({ h: { yaml: `${yaml}\n`, skills: {} } }, "h");
+    const base = inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS });
+    const hookKey = `hook:${suit.resolved.hookOrigins[0].id}`;
+    const item = `xhook:claude:${suit.resolved.xHookIds.claude![0]}`;
+    expect(Object.keys(base.launch).sort()).toEqual([hookKey, `${item}:0`].sort());
+    const without = (key: string): CompileInput => {
+      const launch = { ...base.launch };
+      delete launch[key];
+      const { hash: _hash, ...rest } = { ...base, launch };
+      return { ...rest, hash: compileInputHash(rest) };
+    };
+    expect(() => compiledFor(claudeAdapter(), without(hookKey))).toThrow(`claude compile: ${hookKey} has no launch entry`);
+    expect(() => compiledFor(claudeAdapter(), without(`${item}:0`))).toThrow(`claude compile: ${item}:0 has no launch entry`);
+
+    const hooksWith = (skipped: string[]): unknown =>
+      readJson(compiledFor(claudeAdapter(), inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, skipped: skipped.map((key) => ({ key, reason: "off" })) })).artifactDir, "settings.json").hooks;
+    const stop = [{ hooks: [{ type: "command", command: "/usr/bin/jq ." }] }];
+    expect(hooksWith([])).toEqual({ Stop: stop, Notification: [{ hooks: [{ type: "command", command: "/usr/bin/jq -r .m" }, { type: "prompt", prompt: "p" }] }] });
+    expect(hooksWith([item])).toEqual({ Stop: stop });
+    expect(hooksWith([`${item}:0`])).toEqual({ Stop: stop, Notification: [{ hooks: [{ type: "prompt", prompt: "p" }] }] });
+    expect(hooksWith([hookKey])).toEqual({ Notification: [{ hooks: [{ type: "command", command: "/usr/bin/jq -r .m" }, { type: "prompt", prompt: "p" }] }] });
+  });
+
+  it("a suit with rules on a claude without --append-system-prompt-file refuses to compile", async () => {
+    writeLibraryFile("rules", "style", { "a.md": "Be brief.\n" });
+    const caps = await claudeCaps(["--append-system-prompt-file"]);
+    const withRules = await builtFrom({ r: { yaml: "rules: [style]\n", skills: {} } }, "r");
+    expect(() => compiledFor(claudeAdapter(), inputOf(withRules, { adapterVersion: AV, caps }))).toThrow(/--append-system-prompt-file/);
+    const none = await builtFrom({ n: { yaml: "", skills: {} } }, "n");
+    expect(compiledFor(claudeAdapter(), inputOf(none, { adapterVersion: AV, caps })).args).not.toContain("--append-system-prompt-file");
   });
 
   it("compile reads only its input: the same input compiles the same with another HOME", async () => {
@@ -440,9 +508,23 @@ describe("claude compile", () => {
     syntheticClaudeHome({});
     writeGoldenLibrary();
     const probe = await probeClaude();
-    const input: CompileInput = await claudeInput(GOLDEN, "g", { caps: probe.capabilities.interactive, harnessBinary: probe.binary, harnessVersion: probe.version });
+    const input: CompileInput = await claudeInput(GOLDEN, "g", {
+      caps: probe.capabilities.interactive,
+      harnessBinary: probe.binary,
+      harnessVersion: probe.version,
+      validator: probe.validator,
+    });
     const r = compiledFor(claudeAdapter(), input);
-    const v = await validateClaude(r.artifactDir, { args: r.args, env: r.env, notes: r.notes }, input);
-    expect(v).toEqual({ kind: probe.validator, ok: true, messages: [] });
+    const out = { args: r.args, env: r.env, notes: r.notes };
+    expect(await validateClaude(r.artifactDir, out, input)).toEqual({ kind: probe.validator, ok: true, messages: [] });
+
+    // A bad manifest: the message names the field, not just the exit status.
+    expect(probe.validator).toBe("native");
+    const bad = copyOf(r.artifactDir);
+    fs.writeFileSync(path.join(bad, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "Bad Name", version: "0.0.0", description: "d" }));
+    const v = await validateClaude(bad, out, input);
+    expect(v.ok).toBe(false);
+    expect(v.messages.some((m) => m.startsWith("name:"))).toBe(true);
+    expect(v.messages.join("\n")).not.toMatch(/exited|README/);
   });
 });

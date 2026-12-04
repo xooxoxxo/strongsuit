@@ -268,6 +268,7 @@ export function inputOf(suit: BuiltSuit, over: Partial<Omit<CompileInput, "hash"
     skipped: [],
     ambient: { items: [], hash: digestOf([]) },
     caps: fakeCaps(),
+    validator: "native",
     ...over,
   });
 }

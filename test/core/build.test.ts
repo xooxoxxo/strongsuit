@@ -312,6 +312,7 @@ describe("makeCompileInput", () => {
       skipped: [],
       ambient: { items: [], hash: "h" },
       caps: fakeCaps(),
+      validator: "native",
     };
     expect(makeCompileInput({ ...base, model: "m1" }).hash).not.toBe(makeCompileInput({ ...base, model: "m2" }).hash);
     expect(makeCompileInput({ ...base, caps: fakeCaps({ hide: { strictMcp: false } }) }).hash).not.toBe(makeCompileInput(base).hash);

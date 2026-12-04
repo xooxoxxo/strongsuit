@@ -98,7 +98,9 @@ function hooksOf(input: CompileInput, off: Set<string>): Record<string, Json[]> 
 
   m.hooks.forEach((h, i) => {
     const key = `hook:${input.suit.resolved.hookOrigins[i].id}`;
-    if (off.has(key) || !Object.hasOwn(input.launch, key)) return;
+    if (off.has(key)) return;
+    // A hook may be a restriction: one that should run but can't is never dropped silently.
+    if (!Object.hasOwn(input.launch, key)) throw new Error(`claude compile: ${key} has no launch entry`);
     add(CLAUDE_EVENTS[h.event], toSettingsGroup({ matcher: h.matcher, command: input.launch[key].command, timeout: h.timeout }));
   });
 
@@ -119,7 +121,8 @@ function hooksOf(input: CompileInput, off: Set<string>): Record<string, Json[]> 
         return;
       }
       const owner = `${item}:${k}`;
-      if (off.has(owner) || !Object.hasOwn(input.launch, owner)) return;
+      if (off.has(owner)) return;
+      if (!Object.hasOwn(input.launch, owner)) throw new Error(`claude compile: ${owner} has no launch entry`);
       list.push({ ...h, command: input.launch[owner].command });
     });
     if (list.length > 0) add(event, { ...el, hooks: list });

@@ -34,8 +34,9 @@ function helpText(without: readonly string[]): string {
  * Stubs the tool runner and the binary lookup with a fake `claude` at
  * `/fake/claude`: `version` (default the checked one), `--help` without
  * `helpWithout`, `plugin validate --help` exiting `validateExit` (default
- * 0), and `plugin validate <dir>` exiting 0, or 1 with `validateErrors` as
- * its stderr lines when given. Returns restore.
+ * 0), and `plugin validate <dir>` exiting 0, or 1 with `validateErrors`
+ * printed to stdout as the real CLI (2.1.337) does, stderr empty. Returns
+ * restore.
  */
 export function fakeClaude(over: { version?: string; helpWithout?: string[]; validateExit?: number; validateErrors?: string[] } = {}): () => void {
   const version = over.version ?? VERSIONS.find((r) => r.harness === "claude")!.version;
@@ -51,7 +52,10 @@ export function fakeClaude(over: { version?: string; helpWithout?: string[]; val
     }
     if (args.length === 3 && args[0] === "plugin" && args[1] === "validate") {
       const errors = over.validateErrors ?? [];
-      return errors.length === 0 ? { status: 0, stdout: "✔ Validation passed\n", stderr: "" } : { status: 1, stdout: "", stderr: errors.join("\n") + "\n" };
+      if (errors.length === 0) return { status: 0, stdout: "✔ Validation passed\n", stderr: "" };
+      const n = errors.length;
+      const report = [`Validating plugin manifest: ${args[2]}`, "", `✘ Found ${n} error${n === 1 ? "" : "s"}:`, "", ...errors.map((e) => `  ❯ ${e}`), "", "✘ Validation failed", ""];
+      return { status: 1, stdout: report.join("\n"), stderr: "" };
     }
     return { status: 1, stdout: "", stderr: `fakeClaude: unexpected args ${a}\n` };
   });

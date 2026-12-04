@@ -18,7 +18,7 @@
  */
 
 import path from "node:path";
-import type { AmbientInventory, CapabilityTable, EntryPoint } from "./adapter.js";
+import type { AmbientInventory, CapabilityTable, EntryPoint, ValidationResult } from "./adapter.js";
 import type { DepRecord } from "./deps/detect.js";
 import { digestOf } from "./hash.js";
 import { depsDir, strongsuitHome } from "./home.js";
@@ -92,6 +92,8 @@ export interface CompileInput {
   ambient: AmbientInventory;
   /** The probe's table for `entryPoint`: compile and validate see exactly what assessment saw. */
   caps: CapabilityTable;
+  /** The validator the probe reported (`ProbeResult.validator`): `validate` uses this one. */
+  validator: ValidationResult["kind"];
   /** Owner → what to run; may contain `${STRONGSUIT_ARTIFACT}`. */
   launch: Record<string, LaunchEntry>;
   /**

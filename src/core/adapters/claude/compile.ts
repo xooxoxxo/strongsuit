@@ -6,7 +6,8 @@
  *   F/<kind>/<name>/…                    the suit's trees, where `launch` binds them
  *   F/plugin/.claude-plugin/plugin.json  when skills or commands are used
  *   F/plugin/{skills,commands}/<name>    relative links to ../../<kind>/<name>
- *   F/agents.json                        agents from their frontmatter
+ *   F/agents.json                        agents from their frontmatter (for audit; the
+ *                                        same JSON goes inline in `--agents`, ruling R37)
  *   F/mcp.json                           servers without a secret reference
  *   F/secret-templates.json              servers with one: templates only (Task 12 delivers them)
  *   F/rules.md                           suit rules in path order, then the notice
@@ -14,7 +15,10 @@
  *
  * Args are emitted only for flags the probe found (`caps.flags`); a missing
  * `--settings`, `--mcp-config` or `--agents` refuses to compile, since they
- * carry the suit's restrictions.
+ * carry the suit's restrictions, and so does a missing
+ * `--append-system-prompt-file` when the suit has rules. `--agents` takes
+ * the agents JSON inline: Claude reads a file path there only with `--print`
+ * (2.1.336 `--help`, ruling R37).
  */
 
 import fs from "node:fs";
@@ -224,7 +228,8 @@ export function compileClaude(input: CompileInput, io: { writeDir: string; final
     for (const { kind, name } of inPlugin) linkInPlugin(W, kind, name);
   }
 
-  writeJson(path.join(W, "agents.json"), agentsJson(input, W, off, notes));
+  const agents = agentsJson(input, W, off, notes);
+  writeJson(path.join(W, "agents.json"), agents);
   const { servers, templates } = mcpJson(input, off, notes);
   writeJson(path.join(W, "mcp.json"), { mcpServers: servers });
   if (Object.keys(templates).length > 0) writeJson(path.join(W, "secret-templates.json"), templates);
@@ -233,9 +238,12 @@ export function compileClaude(input: CompileInput, io: { writeDir: string; final
 
   const args: string[] = [];
   if (plugin) args.push("--plugin-dir", path.join(F, "plugin"));
-  args.push("--settings", path.join(F, "settings.json"), "--mcp-config", path.join(F, "mcp.json"), "--agents", path.join(F, "agents.json"));
+  args.push("--settings", path.join(F, "settings.json"), "--mcp-config", path.join(F, "mcp.json"), "--agents", JSON.stringify(agents));
   if (input.caps.hide.strictMcp && m.inherit !== "ambient" && has("--strict-mcp-config")) args.push("--strict-mcp-config");
   if (has("--append-system-prompt-file")) args.push("--append-system-prompt-file", path.join(F, "rules.md"));
+  else if (m.rules.some((n) => !off.has(`rules:${n}`))) {
+    throw new Error("claude compile: this claude lacks --append-system-prompt-file, so the suit's rules can't load");
+  }
   if (input.model !== undefined) {
     if (has("--model")) args.push("--model", input.model);
     else notes.push({ level: "warn", code: "flag-missing", message: `this claude has no --model; the suit's model ${input.model} isn't set` });
@@ -253,6 +261,34 @@ function readJsonFile(dir: string, rel: string, problems: string[]): unknown {
     problems.push(`${rel}: ${code === "ENOENT" ? "missing" : "not readable JSON"}`);
     return undefined;
   }
+}
+
+/**
+ * What a failed `claude plugin validate` said: its stderr lines; else, from
+ * stdout (where 2.1.337 prints its report, ruling R39), the `❯` items of each
+ * `✘ Found <n> error(s):` section, without the marker; else every `❯` item;
+ * else every non-empty stdout line.
+ */
+export function validatorMessages(stdout: string, stderr: string): string[] {
+  const nonEmpty = (t: string): string[] => t.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+  const err = nonEmpty(stderr);
+  if (err.length > 0) return err;
+  const lines = nonEmpty(stdout);
+  const items: string[] = [];
+  const errorItems: string[] = [];
+  let inErrors = false;
+  for (const l of lines) {
+    const t = l.trim();
+    if (/^[✘⚠✔]/.test(t)) inErrors = /^✘ Found \d+ errors?:/.test(t);
+    else if (t.startsWith("❯")) {
+      const item = t.slice(1).trim();
+      if (item === "") continue;
+      items.push(item);
+      if (inErrors) errorItems.push(item);
+    }
+  }
+  if (errorItems.length > 0) return errorItems;
+  return items.length > 0 ? items : lines;
 }
 
 const isStringList = (v: unknown): boolean => Array.isArray(v) && v.every((x) => typeof x === "string");
@@ -356,9 +392,9 @@ function checkPluginJson(doc: unknown, problems: string[]): void {
 /**
  * Validates a compiled artifact in `dir`:
  * - `claude plugin validate <dir>/plugin` must exit 0 when the plugin dir is
- *   there and this claude has the validator; its stderr lines are the
- *   messages. The kind is `native` when it has it (as the probe found, by
- *   the same `plugin validate --help`), else `schema-probe`;
+ *   there and the probe found the validator (`input.validator` is `native`,
+ *   which is also the result's kind); its error lines are the messages
+ *   (`validatorMessages`);
  * - shape checks of `settings.json`, `mcp.json`, `agents.json` and
  *   `plugin.json`; every portable hook event of the suit is in
  *   `CLAUDE_EVENTS`;
@@ -366,7 +402,7 @@ function checkPluginJson(doc: unknown, problems: string[]): void {
  */
 export async function validateClaude(dir: string, out: AdapterOutput, input: CompileInput): Promise<ValidationResult> {
   const bin = input.harnessBinary;
-  const kind: ValidationResult["kind"] = runTool(bin, ["plugin", "validate", "--help"]).status === 0 ? "native" : "schema-probe";
+  const kind = input.validator;
   const problems: string[] = [];
 
   const pluginDir = path.join(dir, "plugin");
@@ -374,7 +410,7 @@ export async function validateClaude(dir: string, out: AdapterOutput, input: Com
   if (hasPlugin && kind === "native") {
     const r = runTool(bin, ["plugin", "validate", pluginDir], { timeoutMs: VALIDATE_TIMEOUT_MS });
     if (r.status !== 0) {
-      const lines = r.stderr.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+      const lines = validatorMessages(r.stdout, r.stderr);
       problems.push(...(lines.length > 0 ? lines : [`claude plugin validate exited ${r.status ?? "without a status"}`]));
     }
   }

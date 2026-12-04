@@ -342,6 +342,7 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
       skipped,
       ambient,
       caps,
+      validator: probe.validator,
     };
     input = makeCompileInput(model === undefined ? fields : { ...fields, model });
   } catch (err) {
