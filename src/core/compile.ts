@@ -11,8 +11,9 @@
  * rebuild (Codex 7): no stored digest, `result.json` or index entry is
  * trusted. The adapter always writes a fresh copy to `<cacheDir>/.tmp-*`; an
  * existing entry is reused only when it equals that rebuild, and otherwise it
- * is renamed to `<cacheDir>/.bad-*` (never deleted: a session may be reading
- * it) and the rebuild takes its place.
+ * is renamed to `<cacheDir>/.bad-*` and the rebuild takes its place. Moving
+ * aside stamps the `.bad-*` dir's mtime with the time it moved: a session may
+ * still be reading it, and `pruneCache` removes it only a day after that.
  *
  * The compiled output must carry no secret. The scan covers every arg, every
  * env value, every file in full (binary files as latin1), every link target
@@ -205,6 +206,9 @@ function moveAside(entry: string): void {
   try {
     fs.renameSync(entry, bad);
     at = bad;
+    // A rename keeps the old mtime; prune ages a moved-aside entry from now. lutimes: an entry that is a link is never followed.
+    const now = new Date();
+    fs.lutimesSync(bad, now, now);
   } finally {
     if (lift) fs.chmodSync(at, mode);
   }

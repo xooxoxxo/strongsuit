@@ -148,12 +148,12 @@ function findProgram(spec: string, search: ProgramSearch): { launch: string; rea
   return undefined;
 }
 
-export const OWNED_PROGRAM = "a program inside strongsuit's home must come from a suit tree";
+export const OWNED_PROGRAM = "a program inside strongsuit's own files (its home or cache) must come from a suit tree";
 
 /**
  * Q2: a host program is approved by realpath and launched by the path it was
- * found at. One inside the library, the dependency store or the strongsuit
- * home is refused: a program inside a suit tree has no record at all (D5,
+ * found at. One inside the library, the cache (current or default) or the
+ * strongsuit home is refused: a program inside a suit tree has no record at all (D5,
  * `detectDeps`), so one found there through PATH or a link is not the
  * tree's reviewed copy. The interpreter of a pypi environment (`addedFor`) is
  * only looked up again: it is never launched directly.
@@ -167,7 +167,7 @@ function resolveHost(dep: DepRecord, search: ProgramSearch): DepRecord {
   try {
     owned = ownedForms([libraryDir(), depsDir(), strongsuitCache(), defaultStrongsuitCache(), strongsuitHome(), defaultStrongsuitHome()]);
   } catch {
-    return unpin(dep, "can't check whether the program is inside strongsuit's home");
+    return unpin(dep, "can't check whether the program is inside strongsuit's own files (its home or cache)");
   }
   if (placeUnder(owned, { abs: found.launch, real: found.real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
   return { ...rest, launchPath: found.launch, resolvedPath: found.real };

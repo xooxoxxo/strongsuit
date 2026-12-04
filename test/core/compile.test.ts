@@ -8,6 +8,7 @@ import type { Adapter } from "../../src/core/adapter.js";
 import { compileInputHash, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { cacheKey, compile, SecretInOutputError, type CompileResult } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
+import { pruneCache } from "../../src/core/prune.js";
 import { cacheDir, depsDir, strongsuitCache, strongsuitHome } from "../../src/core/home.js";
 import { setReadOnlyModes } from "../../src/core/publish.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
@@ -143,6 +144,26 @@ describe("compile", () => {
     expect(JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8")).args).toEqual(r.args);
     expect(badNames().length).toBe(1);
     expect(tmpNames()).toEqual([]);
+  });
+
+  it("an old entry moved aside just now gets a full day before prune removes it", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r = compile(input, a);
+    const entry = path.dirname(r.artifactDir);
+    makeWritableRecursive(entry);
+    fs.writeFileSync(path.join(entry, "result.json"), "{}");
+    setReadOnlyModes(entry);
+    const weeksAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(entry, weeksAgo, weeksAgo);
+    compile(input, a);
+    const [bad] = badNames();
+    expect(bad).toBeDefined();
+    expect(Date.now() - fs.lstatSync(path.join(cacheDir(), bad)).mtimeMs).toBeLessThan(60_000);
+    expect(pruneCache({}).removed).not.toContain(`artifacts/${bad}`);
+    expect(badNames()).toEqual([bad]);
+    expect(pruneCache({ now: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000) }).removed).toContain(`artifacts/${bad}`);
+    expect(badNames()).toEqual([]);
   });
 
   it("an entry that is a link, or has an extra file, is moved aside and never followed", async () => {
