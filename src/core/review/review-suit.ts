@@ -221,9 +221,11 @@ function approvedBody(
 /**
  * `key` left out as `reason`. A hook not approved or turned off is an
  * optional one (a required one refuses the suit instead); a hook left out
- * `WAITING` may be required, which `required` says.
+ * `WAITING` may be required, which `required` says. A native hook
+ * (`xhook:`) is a restriction: always required.
  */
 function leftOut(key: string, reason: string, required = false): BodyInactive {
+  if (key.startsWith("xhook:")) return { key, reason, required: true };
   return key.startsWith("hook:") ? { key, reason, required } : { key, reason };
 }
 
@@ -386,7 +388,8 @@ const WHOLE_KEYS = new Set(["permissions", "settings", "manifest"]);
  * the stage holds inactive: an item approved before (pinned, and the
  * previous snapshot has it with the pinned hash) keeps that definition; a
  * whole-suit item (`permissions`, `settings`, `manifest`, an x-block or a
- * native hook) keeps the previous snapshot's value (none when it had none);
+ * native hook) keeps the previous snapshot's value (none when it had none;
+ * a block whose native hooks have no stored ids refuses the suit instead);
  * anything else stays out, `WAITING`. Puts carried trees and removed hooks
  * back into `stage`. Throws when the previous snapshot doesn't load, since
  * nothing approved can then be carried (restrictions fail closed).
@@ -433,18 +436,11 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
     }
   };
 
-  /** `x:<h>` whose previous block has native hooks without stored ids. */
-  const idless = new Set<string>();
   for (const p of undecided) {
     const { key, type } = p.item;
     if (WHOLE_KEYS.has(type) || type === "x" || type === "xhook") {
       if (p.state === "removed") kept.keptRemoved.push(key);
       const at = type === "x" || type === "xhook" ? `x:${key.split(":")[1]}` : key;
-      // A block whose native hooks predate hook ids is never carried: it stays out, waiting (fail closed).
-      if (idless.has(at)) {
-        if (p.state !== "removed") kept.waiting.push(key);
-        continue;
-      }
       if (kept.carry.has(at)) continue;
       if (type === "permissions") kept.carry.set(at, m?.permissions ?? {});
       else if (type === "settings") {
@@ -460,10 +456,9 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
         const ids = snap?.body.xHookIds?.[h];
         if (ids !== undefined) was.ids = ids;
         else if (was.block !== undefined && nativeHookElements(was.block.hooks).length > 0) {
-          idless.add(at);
-          kept.carry.set(at, {});
-          if (p.state !== "removed") kept.waiting.push(key);
-          continue;
+          // Its native hooks predate hook ids: carrying them would launch commands no dependency
+          // review saw, and dropping them would drop approved restrictions. Refuse (fail closed).
+          throw new RejectedRestrictionError([{ key: at, reason: `review suit '${stage.suit}' again: its native hooks predate hook ids` }]);
         }
         kept.carry.set(at, was);
       }

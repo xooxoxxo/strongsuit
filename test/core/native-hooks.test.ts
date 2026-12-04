@@ -12,7 +12,7 @@ import type { Snapshot } from "../../src/core/snapshot-types.js";
 import { stageSuit } from "../../src/core/stage.js";
 import fs from "node:fs";
 import path from "node:path";
-import { depsDir } from "../../src/core/home.js";
+import { depsDir, lockFilePath, snapshotsDir } from "../../src/core/home.js";
 import {
   fakeResolver,
   inputFor,
@@ -205,26 +205,40 @@ describe("native hooks", () => {
     expect(() => buildSuit(resolved, all)).toThrow("review suit 'ni' again: its native hooks predate hook ids");
   });
 
-  it("an id-less native block blocks prepare, and contentOnly never carries it", async () => {
-    const { roots } = await reviewedLocal("ol", "skills: [s]\n" + XH("ol", "Stop"), { s: "one" });
+  it("an id-less native block blocks prepare; contentOnly refuses it and changes nothing; a plain review fixes it", async () => {
+    const two = (pre: string): string =>
+      "skills: [s]\nx-claude:\n  hooks:\n" +
+      `    PreToolUse:\n      - hooks: [{type: command, command: ${JSON.stringify(pre)}}]\n` +
+      "    Stop:\n      - hooks: [{type: command, command: 'jq b'}]\n";
+    const { roots } = await reviewedLocal("ol", two("jq a"), { s: "one" });
     const e = entry("ol");
     const snap = loadSnapshot(e.snapshot!);
     const st = await stageSuit("ol", { kind: "library" }, "local", fakeResolver);
     const ref = publishSnapshot(st, { ...snap.body, xHookIds: {} }, Object.keys(st.trees));
     commitSuitLock("ol", e.revision, { origin: e.origin, sourceManifestHash: e.sourceManifestHash, items: e.items, deps: e.deps, inactive: e.inactive, snapshot: ref });
 
-    const adapter = makeFakeAdapter({ caps: { interactive: { nativeHooks: true } } });
-    const r = await prepare({ spec: "ol", adapter, cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
-    expect(r).toEqual({ ok: false, reason: "blocked", details: ["review suit 'ol' again: its native hooks predate hook ids"] });
-    expect(adapter.calls.compile).toBe(0);
+    const run = () =>
+      prepare({ spec: "ol", adapter: makeFakeAdapter({ caps: { interactive: { nativeHooks: true } } }), cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
+    expect(await run()).toEqual({ ok: false, reason: "blocked", details: ["review suit 'ol' again: its native hooks predate hook ids"] });
 
-    writeSuit("ol", "version: 2\nname: ol\nskills: [s]\n" + XH("ol", "Stop", "jq -r ."));
+    // Change only PreToolUse (ol.0) and a skill: contentOnly refuses, writing nothing.
+    writeSuit("ol", "version: 2\nname: ol\n" + two("jq -r a"));
     fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
-    const out = await reviewSuit("ol", { ...quiet, contentOnly: true });
-    const body = loadSnapshot(out.snapshot).body;
-    expect(body.manifest.x.claude).toBeUndefined();
-    expect(body.xHookIds).toEqual({});
-    expect(out.inactive).toContainEqual({ key: "xhook:claude:ol.0", reason: "waiting for your approval" });
+    const lockBefore = fs.readFileSync(lockFilePath());
+    const snapsBefore = fs.readdirSync(path.join(snapshotsDir(), "ol")).sort();
+    const err = await reviewSuit("ol", { ...quiet, contentOnly: true }).catch((x: unknown) => x);
+    expect(err).toBeInstanceOf(RejectedRestrictionError);
+    expect((err as RejectedRestrictionError).keys).toEqual(["x:claude"]);
+    expect((err as Error).message).toContain("review suit 'ol' again: its native hooks predate hook ids");
+    expect(fs.readFileSync(lockFilePath()).equals(lockBefore)).toBe(true);
+    expect(fs.readdirSync(path.join(snapshotsDir(), "ol")).sort()).toEqual(snapsBefore);
+
+    // A plain review republishes with ids, and both native hooks launch.
+    const out = await reviewSuit("ol", quiet);
+    expect(loadSnapshot(out.snapshot).body.xHookIds).toEqual({ claude: ["ol.0", "ol.1"] });
+    const ok = await run();
+    if (!ok.ok) throw new Error(JSON.stringify(ok));
+    expect(Object.keys(ok.input.launch).sort()).toEqual(["xhook:claude:ol.0:0", "xhook:claude:ol.1:0"]);
   });
 
   it("a deleted native hook dependency copy blocks", async () => {
