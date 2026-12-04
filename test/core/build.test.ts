@@ -7,7 +7,7 @@ import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../s
 import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { compile } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
-import { depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
+import { defaultStrongsuitCache, depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
 import { parseLayerSpec, resolveLayers } from "../../src/core/layers.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
@@ -532,7 +532,17 @@ describe("launch (decision Q1)", () => {
     expect(() => inputFor(at(other))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
     // D7: the cache counts as strongsuit's even outside the home.
     process.env.STRONGSUIT_CACHE = outsideDir();
-    expect(() => inputFor(at(depsDir()))).toThrow(`mcp:a: cwd '${depsDir()}' is inside the strongsuit home`);
+    expect(() => inputFor(at(depsDir()))).toThrow(`mcp:a: cwd '${depsDir()}' is inside strongsuit's cache`);
+    // R25: so is the default cache, when STRONGSUIT_CACHE points elsewhere.
+    const xdg = process.env.XDG_CACHE_HOME;
+    try {
+      process.env.XDG_CACHE_HOME = outsideDir();
+      const dflt = path.join(defaultStrongsuitCache(), "deps", "abc");
+      expect(() => inputFor(at(dflt))).toThrow(`mcp:a: cwd '${dflt}' is inside strongsuit's cache`);
+    } finally {
+      if (xdg === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = xdg;
+    }
   });
 
   it("argv words, --opt=<path> values and env values inside a suit tree run from the artifact; outside the home they are unchanged (I5b)", async () => {

@@ -23,7 +23,7 @@
  */
 
 import type { DepRecord } from "./deps/detect.js";
-import { defaultStrongsuitHome, libraryDir, strongsuitCache, strongsuitHome } from "./home.js";
+import { defaultStrongsuitCache, defaultStrongsuitHome, libraryDir, strongsuitCache, strongsuitHome } from "./home.js";
 import type { FileKind, McpServerV2 } from "./manifest/types.js";
 import { parseSecretRefs } from "./manifest/secrets.js";
 import { expandHome, ownedForms, placePath, placeUnder } from "./owned-path.js";
@@ -45,7 +45,7 @@ const FILE_KINDS: readonly FileKind[] = ["skills", "commands", "agents", "rules"
  * outside. A single-file component (`<kind>/<name>.md`) is not a tree
  * directory, so a path to one counts as "elsewhere in the library".
  */
-export type Place = { tree: string; sub: string[] } | { owned: "library" | "home" } | { outside: string };
+export type Place = { tree: string; sub: string[] } | { owned: "library" | "home" | "cache" } | { outside: string };
 
 /**
  * Places `value` (absolute or `~/…`) by where it really is (owned-path.ts:
@@ -60,8 +60,9 @@ export function placeValue(what: string, value: string): Place {
     const k = FILE_KINDS.find((f) => kind !== undefined && f === kind.toLowerCase());
     return k !== undefined && name !== undefined ? { tree: `${k}:${name}`, sub } : { owned: "library" };
   }
-  // The cache (D7: outside the home by default) is strongsuit's too.
-  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome(), strongsuitCache()]), placed) !== undefined) return { owned: "home" };
+  if (placeUnder(ownedForms([strongsuitHome(), defaultStrongsuitHome()]), placed) !== undefined) return { owned: "home" };
+  // The cache (D7: outside the home by default), current and default, is strongsuit's too.
+  if (placeUnder(ownedForms([strongsuitCache(), defaultStrongsuitCache()]), placed) !== undefined) return { owned: "cache" };
   return { outside: placed.abs };
 }
 
@@ -301,7 +302,8 @@ export function placeProblem(what: string, place: Place, treeKeys: string[]): st
     return foldedKey(treeKeys, place.tree) === undefined ? `${what} is in ${place.tree}, which the suit doesn't have` : undefined;
   }
   if ("outside" in place) return undefined;
-  return place.owned === "library" ? `${what} is in the library but outside the suit's trees` : `${what} is inside the strongsuit home`;
+  if (place.owned === "library") return `${what} is in the library but outside the suit's trees`;
+  return place.owned === "cache" ? `${what} is inside strongsuit's cache` : `${what} is inside the strongsuit home`;
 }
 
 /**

@@ -310,11 +310,14 @@ export function compile(input: CompileInput, adapter: Adapter): CompileResult {
 
     // One writer per key compares and replaces, so a fresh entry another
     // process just published is never moved aside by a stale comparison.
+    // Last use is recorded before the entry lock is released: a prune waiting
+    // on that lock then sees the entry as fresh and keeps it.
     const outcome = withFileLock(entry, () => {
       if (lexists(entry) && !sameEntry(entry, digest, result)) moveAside(entry);
-      return publishDir(tmp, entry, (dest) => sameEntry(dest, digest, result));
+      const published = publishDir(tmp, entry, (dest) => sameEntry(dest, digest, result));
+      recordInIndex(key, digest);
+      return published;
     });
-    recordInIndex(key, digest);
     return { key, artifactDir: finalDir, args: out.args, env: out.env, notes: out.notes, reused: outcome === "reused" };
   } finally {
     removeTmp(tmp);

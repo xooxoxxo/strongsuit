@@ -49,6 +49,11 @@ export function snapshotsDir(): string {
 export function strongsuitCache(): string {
   if (process.env.STRONGSUIT_CACHE) return path.resolve(process.env.STRONGSUIT_CACHE);
   if (process.env.STRONGSUIT_HOME) return path.join(strongsuitHome(), "cache");
+  return defaultStrongsuitCache();
+}
+
+/** `$XDG_CACHE_HOME/strongsuit`, else `~/.cache/strongsuit`, whatever `STRONGSUIT_CACHE`/`STRONGSUIT_HOME` say. */
+export function defaultStrongsuitCache(): string {
   if (process.env.XDG_CACHE_HOME) return path.resolve(process.env.XDG_CACHE_HOME, "strongsuit");
   return path.join(os.homedir(), ".cache", "strongsuit");
 }

@@ -27,7 +27,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitCache, strongsuitHome } from "../home.js";
+import { defaultStrongsuitCache, defaultStrongsuitHome, depsDir, libraryDir, strongsuitCache, strongsuitHome } from "../home.js";
 import { expandHome, ownedForms, placeUnder } from "../owned-path.js";
 import type { DepRecord } from "./detect.js";
 import {
@@ -165,7 +165,7 @@ function resolveHost(dep: DepRecord, search: ProgramSearch): DepRecord {
   if (dep.addedFor !== undefined) return { ...rest, resolvedPath: found.real };
   let owned: string[];
   try {
-    owned = ownedForms([libraryDir(), depsDir(), strongsuitCache(), strongsuitHome(), defaultStrongsuitHome()]);
+    owned = ownedForms([libraryDir(), depsDir(), strongsuitCache(), defaultStrongsuitCache(), strongsuitHome(), defaultStrongsuitHome()]);
   } catch {
     return unpin(dep, "can't check whether the program is inside strongsuit's home");
   }

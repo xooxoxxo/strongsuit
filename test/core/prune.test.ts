@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { LockTimeoutError, withFileLock } from "../../src/core/fslock.js";
@@ -10,6 +11,7 @@ import { pruneCache } from "../../src/core/prune.js";
 import { setReadOnlyModes } from "../../src/core/publish.js";
 import { outsideDir, useTempHome } from "./helpers.js";
 
+const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "prune-worker.ts");
 const H = "a".repeat(64);
 const NOW = new Date();
 const DAY = 24 * 60 * 60 * 1000;
@@ -152,6 +154,62 @@ describe("pruneCache (D7)", () => {
     expect(pruneCache({ now: NOW }).removed).toEqual([`deps/${id("a")}`]);
     expect(exists(d)).toBe(false);
   });
+
+  it("leftover .tmp-* and .bad-* dirs go once a day old; links and other names stay", () => {
+    const made: string[] = [];
+    for (const [dir, name, ageMs] of [
+      [cacheDir(), ".tmp-Ab12cD", 2 * DAY],
+      [cacheDir(), ".bad-0123abcd", 2 * DAY],
+      [depsDir(), ".tmp-Zz9yy8", 2 * DAY],
+      [cacheDir(), ".tmp-young1", 60 * 1000],
+      [cacheDir(), ".bad-xyz", 2 * DAY],
+      [cacheDir(), ".tmp-", 2 * DAY],
+    ] as const) {
+      const p = path.join(dir, name);
+      fs.mkdirSync(p, { recursive: true });
+      fs.writeFileSync(path.join(p, "f"), "x");
+      const t = new Date(Date.now() - ageMs);
+      fs.utimesSync(p, t, t);
+      made.push(p);
+    }
+    const out = outsideDir();
+    if (process.platform !== "win32") fs.symlinkSync(out, path.join(cacheDir(), ".bad-0abc"));
+    const dry = pruneCache({ now: NOW, dryRun: true });
+    const expected = ["artifacts/.bad-0123abcd", "artifacts/.tmp-Ab12cD", "deps/.tmp-Zz9yy8"];
+    expect(dry.removed.sort()).toEqual(expected);
+    expect(made.every(exists)).toBe(true);
+    const r = pruneCache({ now: NOW });
+    expect(r.removed.sort()).toEqual(expected);
+    expect(r.bytesFreed).toBeGreaterThan(0);
+    expect(made.map(exists)).toEqual([false, false, false, true, true, true]);
+    expect(exists(out)).toBe(true);
+  });
+
+  it("an entry whose last use is refreshed while prune waits on its lock is kept", async () => {
+    const k = key("1");
+    const dir = artifact(k, ago(30 * DAY));
+    const entryLock = `${dir}.lock`;
+    let child: ReturnType<typeof spawn> | undefined;
+    let stdout = "";
+    // Hold the entry's compile lock; refresh the index (as compile does) before releasing it.
+    withFileLock(dir, () => {
+      child = spawn(process.execPath, ["--import", "tsx", WORKER], { stdio: ["ignore", "pipe", "inherit"] });
+      child.stdout!.on("data", (d: Buffer) => (stdout += d.toString()));
+      const sleep = new Int32Array(new SharedArrayBuffer(4));
+      // Wait until the child is blocked on the entry lock (it has the prune lock by then).
+      const until = Date.now() + 15_000;
+      while (!fs.existsSync(path.join(strongsuitCache(), "prune.lock")) && Date.now() < until) Atomics.wait(sleep, 0, 0, 25);
+      Atomics.wait(sleep, 0, 0, 500);
+      expect(fs.existsSync(entryLock)).toBe(true);
+      const file = path.join(cacheDir(), "index.json");
+      fs.writeFileSync(file, JSON.stringify({ [k]: { digest: H, lastUsed: new Date().toISOString() } }));
+    });
+    const code = await new Promise<number | null>((resolve) => child!.on("exit", resolve));
+    expect(code).toBe(0);
+    const report = JSON.parse(stdout);
+    expect(report.removed).toEqual([]);
+    expect(exists(dir)).toBe(true);
+  }, 30_000);
 
   it("prune --dry-run removes nothing", () => {
     const a = artifact(key("1"), ago(30 * DAY));

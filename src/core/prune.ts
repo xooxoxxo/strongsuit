@@ -13,6 +13,8 @@
  *   while a session record with a live pid names it. Each removal holds the
  *   entry's compile lock and re-checks the index, so a compile that just
  *   reused it wins.
+ * - Leftover `.tmp-*` (compile, prefetch) and `.bad-*` (compile's moved-aside
+ *   entries) dirs in `artifacts/` and `deps/` go once they are a day old.
  * - Only real directories directly under `artifacts/` and `deps/` with a name
  *   the cache gives are removed; a link is never followed, and nothing else
  *   is touched. A cache inside the home's `suits`, `library` or `snapshots`
@@ -51,6 +53,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_OLDER_THAN_DAYS = 7;
 const KEY_RE = /^[0-9a-f]{64}$/;
 const DEP_ID_RE = /^[0-9a-f]{32}$/;
+/** What `fs.mkdtempSync(".tmp-")` and compile's `moveAside` (`.bad-<hex>`) create. */
+const LEFTOVER_RE = /^(?:\.tmp-[A-Za-z0-9]+|\.bad-[0-9a-f]+)$/;
 export const LOCK_UNREADABLE = "the lock is unreadable; nothing pruned";
 
 function lstatOrNull(p: string): fs.Stats | null {
@@ -243,6 +247,18 @@ export function pruneCache(opts: PruneOptions = {}): PruneReport {
         }
       }
       if (!dryRun && fs.existsSync(cacheIndexPath())) dropFromIndex(gone);
+
+      // 3. Leftover temp and moved-aside dirs, a day old (a younger one may still be in use).
+      for (const [label, dir] of [["artifacts", artifacts], ["deps", deps]] as const) {
+        for (const name of candidates(dir, LEFTOVER_RE)) {
+          const p = path.join(dir!, name);
+          const st = lstatOrNull(p);
+          if (st === null || !st.isDirectory() || now - st.mtimeMs < DAY_MS) continue;
+          report.bytesFreed += sizeOf(p);
+          if (!dryRun) remove(p);
+          report.removed.push(`${label}/${name}`);
+        }
+      }
       return report;
     },
     lockOpts,

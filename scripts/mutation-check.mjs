@@ -168,8 +168,8 @@ const MUTATIONS = [
   {
     file: "src/core/compile.ts",
     what: "reuse an existing entry without comparing it to the rebuild",
-    find: "if (lexists(entry) && !sameEntry(entry, digest, result)) moveAside(entry);\n      return publishDir(tmp, entry, (dest) => sameEntry(dest, digest, result));",
-    replace: "return publishDir(tmp, entry, () => true);",
+    find: "if (lexists(entry) && !sameEntry(entry, digest, result)) moveAside(entry);\n      const published = publishDir(tmp, entry, (dest) => sameEntry(dest, digest, result));",
+    replace: "const published = publishDir(tmp, entry, () => true);",
     testFile: "test/core/compile.test.ts",
     test: "an entry changed together with its result.json and the index…",
   },
