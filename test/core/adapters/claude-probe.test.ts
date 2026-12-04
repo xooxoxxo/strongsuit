@@ -237,14 +237,14 @@ describe("probeClaude", () => {
     await expect(probeClaude()).rejects.toThrow(/^claude isn't runnable: /);
   });
 
-  it("the adapter probes and inventories; the rest isn't implemented yet", async () => {
+  it("the adapter probes and parses arguments", async () => {
     const restore = fakeClaude();
     try {
       const a = claudeAdapter();
       const p = await a.probe();
       expect(a.harness).toBe("claude");
       expect(p.version).toBe("2.1.336");
-      expect(() => a.parseArgs([])).toThrow("not yet implemented");
+      expect(a.parseArgs([])).toEqual({ refused: [], kept: [], headless: false });
     } finally {
       restore();
     }
