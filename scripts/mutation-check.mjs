@@ -253,6 +253,14 @@ const MUTATIONS = [
     testFile: "test/core/adapters/claude-session.test.ts",
     test: "a short alias with an attached value is read as commander reads it…",
   },
+  {
+    file: "src/core/launch/run.ts",
+    what: "the secret file is left after exit",
+    find: "    if (secretPath !== undefined) fs.rmSync(secretPath, { force: true });",
+    replace: "",
+    testFile: "test/core/launch.test.ts",
+    test: "a secret reaches only its server, through a 0600 file that is gone afterwards…",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

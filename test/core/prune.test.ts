@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import { LockTimeoutError, withFileLock } from "../../src/core/fslock.js";
 import { cacheDir, depsDir, libraryDir, lockFilePath, stagingDir, strongsuitCache, strongsuitHome } from "../../src/core/home.js";
+import { recordSession } from "../../src/core/launch/sessions.js";
 import { commitSuitLock } from "../../src/core/lock.js";
 import { pruneCache } from "../../src/core/prune.js";
 import { setReadOnlyModes } from "../../src/core/publish.js";
@@ -64,9 +65,7 @@ function lockReferencing(...ids: string[]): void {
 
 /** A session record naming `artifactKey`, held by `pid`. */
 function session(name: string, artifactKey: string, pid: number): void {
-  const dir = path.join(strongsuitHome(), "sessions");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify({ artifactKey, pid }));
+  recordSession({ id: name, suit: "s", harness: "claude", cwd: "/", launchedAt: NOW.toISOString(), artifactKey, pid });
 }
 
 /** A pid that has exited. */
