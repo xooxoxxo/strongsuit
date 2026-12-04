@@ -11,6 +11,7 @@
 import type { DepRecord } from "../deps/detect.js";
 import type { IntegrityResolver } from "../deps/resolve.js";
 import { lockFilePath } from "../home.js";
+import { launchProblem, type LaunchTarget } from "../launch-rules.js";
 import { LockUnreadableError, type LockRead, type SuitLock } from "../lock.js";
 import { ManifestError } from "../manifest/types.js";
 import type { SnapshotRef } from "../snapshot-types.js";
@@ -204,13 +205,28 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
     const removed: string[] = [];
     const unreadable: string[] = [];
 
+    // The trees the reviewed suit has: live files not left out at review.
+    const keptTrees = items.filter((i) => i.type === "file" && !lockInactive.has(i.key)).map((i) => i.key);
+    /** An owner the review turned off because a tree it needs was left out, and still would. */
+    const stillOff = (key: string): boolean => {
+      const m = stage.manifest;
+      let target: LaunchTarget | undefined;
+      if (key.startsWith("mcp:") && Object.hasOwn(m.mcp, key.slice("mcp:".length))) target = { server: m.mcp[key.slice("mcp:".length)] };
+      const at = key.startsWith("hook:") ? stage.hookIds.indexOf(key.slice("hook:".length)) : -1;
+      if (at !== -1) target = { hook: m.hooks[at].command };
+      if (target === undefined) return false;
+      return launchProblem(key, target, stage.deps.filter((d) => d.owner === key), keptTrees) !== undefined;
+    };
+
     for (const item of items) {
       if (!isPinned(item.key)) added.push(item.key);
       // An explicit no for these very bytes: left out on purpose, not drift.
       else if (pinned[item.key].via === "refused" && pinned[item.key].hash === item.hash) continue;
+      else if (pinned[item.key].hash !== item.hash) changed.push(item.key);
       // Live now but left out of the snapshot (held or not approved at
-      // review): drift even when the live bytes match the carried-forward pin.
-      else if (pinned[item.key].hash !== item.hash || lockInactive.has(item.key)) changed.push(item.key);
+      // review): drift even when the live bytes match the carried-forward
+      // pin, unless it is off only because a tree it needs is still left out.
+      else if (lockInactive.has(item.key) && !stillOff(item.key)) changed.push(item.key);
     }
     const held = new Set<string>();
     for (const i of stage.inactive) {

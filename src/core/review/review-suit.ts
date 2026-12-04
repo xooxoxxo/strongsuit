@@ -199,9 +199,29 @@ function approvedBody(
   return { body: { manifest, hookIds, deps, inactive, sourceManifestHash: stage.sourceManifestHash }, keep };
 }
 
-/** `key` left out as `reason`; a hook is always an optional one here. */
-function leftOut(key: string, reason: string): BodyInactive {
-  return key.startsWith("hook:") ? { key, reason, required: false } : { key, reason };
+/**
+ * `key` left out as `reason`. A hook not approved or turned off is an
+ * optional one (a required one refuses the suit instead); a hook left out
+ * `WAITING` may be required, which `required` says.
+ */
+function leftOut(key: string, reason: string, required = false): BodyInactive {
+  return key.startsWith("hook:") ? { key, reason, required } : { key, reason };
+}
+
+/**
+ * What refuses the suit before anything is decided, as `{ key, reason }`: a
+ * restriction the stage holds inactive (C10: a required hook or an `x-`
+ * block), and a refused pin on a restriction or `manifest` item whose bytes
+ * are unchanged (only a hand-edited lock holds one). Shared by `reviewSuit`
+ * (which throws `RejectedRestrictionError`) and `inspectSuit` (which reports it).
+ */
+export function blockersOf(stage: Stage, items: ReviewItemV2[], entry: SuitLock | undefined): { key: string; reason: string }[] {
+  const out = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:")).map((i) => ({ key: i.key, reason: i.reason }));
+  for (const i of items) {
+    const pin = entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, i.key) ? entry.items[i.key] : undefined;
+    if (pin?.via === "refused" && pin.hash === i.hash && (i.restriction || i.type === "manifest")) out.push({ key: i.key, reason: NOT_APPROVED });
+  }
+  return out;
 }
 
 /**
@@ -376,10 +396,17 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
     else if (kind === "hook") {
       const def = s.body.manifest.hooks[s.body.hookIds.indexOf(name)];
       kept.carry.set(key, def);
-      // A removed hook goes back where approvedBody looks for it.
+      // A removed hook goes back where approvedBody looks for it, at its
+      // approved place: before the next approved hook the stage still has,
+      // else after the previous one, else last.
       if (!stage.hookIds.includes(name)) {
-        stage.manifest.hooks.push(def);
-        stage.hookIds.push(name);
+        const order = s.body.hookIds;
+        const at = order.indexOf(name);
+        const next = order.slice(at + 1).find((id) => stage.hookIds.includes(id));
+        const prev = order.slice(0, at).reverse().find((id) => stage.hookIds.includes(id));
+        const pos = next !== undefined ? stage.hookIds.indexOf(next) : prev !== undefined ? stage.hookIds.indexOf(prev) + 1 : stage.hookIds.length;
+        stage.manifest.hooks.splice(pos, 0, def);
+        stage.hookIds.splice(pos, 0, name);
       }
     } else {
       kept.carry.set(key, undefined);
@@ -448,19 +475,17 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     const stage = contentOnly ? unholdUnfetched(staged, lockDeps) : staged;
     const warnings = [...stage.warnings];
 
-    // C10: a restriction the stage holds inactive refuses the suit.
-    const blocked = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:"));
-    if (blocked.length > 0) throw new RejectedRestrictionError(blocked.map((i) => ({ key: i.key, reason: i.reason })));
-
     // 3. Plan, and what is pending against the lock. Owners the stage holds
     // inactive are still listed: their pins are not removed.
     const { items, held, pending, previous } = planAgainst(stage, entry);
     if (previous.warning !== undefined) warnings.push(previous.warning);
 
+    // C10, and a refused restriction: refused before anything is decided.
+    const blocked = blockersOf(stage, items, entry);
+    if (blocked.length > 0) throw new RejectedRestrictionError(blocked);
+
     // An explicit no for these very bytes stands: the item stays out, unasked.
     const standing = items.filter((i) => pinnedBefore(i.key)?.via === "refused" && pinnedBefore(i.key)!.hash === i.hash);
-    const forced = standing.filter((i) => i.restriction || i.type === "manifest");
-    if (forced.length > 0) throw new RejectedRestrictionError(forced.map((i) => ({ key: i.key, reason: NOT_APPROVED })));
 
     // 4. Decide: one batch for a local suit, one item at a time otherwise
     // (nothing is printed when nothing is pending). contentOnly decides
@@ -491,7 +516,10 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     const off: BodyInactive[] = [
       ...standing.map((i) => leftOut(i.key, NOT_APPROVED)),
       ...decisions.filter((d) => !d.approved && d.state !== "removed").map((d) => leftOut(d.item.key, NOT_APPROVED)),
-      ...(kept?.waiting ?? []).map((k) => leftOut(k, WAITING)),
+      ...(kept?.waiting ?? []).map((k) => {
+        const at = k.startsWith("hook:") ? stage.hookIds.indexOf(k.slice("hook:".length)) : -1;
+        return leftOut(k, WAITING, at !== -1 && !stage.manifest.hooks[at].optional);
+      }),
     ];
     const carry = kept?.carry ?? new Map<string, unknown>();
     const previousDeps = previous.snap?.body.deps ?? [];

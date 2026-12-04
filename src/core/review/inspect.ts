@@ -15,7 +15,7 @@ import { lockFilePath } from "../home.js";
 import { LockUnreadableError, readLockV2, type SuitLock } from "../lock.js";
 import { discardStage, stageSuit } from "../stage.js";
 import { isContent, type Pending } from "./decide.js";
-import { planAgainst } from "./review-suit.js";
+import { blockersOf, inactiveLines, planAgainst } from "./review-suit.js";
 import { checkingResolver, unholdUnfetched } from "./state.js";
 
 export interface Inspection {
@@ -27,6 +27,12 @@ export interface Inspection {
   content: Pending[];
   /** Every other pending item: it needs the owner's confirmation. */
   needsConfirm: Pending[];
+  /**
+   * What would refuse the suit before anything is decided (`blockersOf`: a
+   * restriction the stage holds inactive, a refused restriction), as escaped
+   * lines (`inactiveLines`); empty when none. A run must not launch past it.
+   */
+  blocked: string[];
 }
 
 /**
@@ -46,13 +52,15 @@ export async function inspectSuit(name: string, resolver: IntegrityResolver = de
 
   const staged = await stageSuit(name, { kind: "library" }, origin, checkingResolver(resolver, lockDeps), { previous: lockDeps });
   try {
-    const { pending, previous } = planAgainst(unholdUnfetched(staged, lockDeps), entry);
+    const stage = unholdUnfetched(staged, lockDeps);
+    const { items, pending, previous } = planAgainst(stage, entry);
     return {
       suit: name,
       origin,
       reviewed: entry?.snapshot !== undefined && previous.snap !== undefined,
       content: pending.filter((p) => isContent(p, origin)),
       needsConfirm: pending.filter((p) => !isContent(p, origin)),
+      blocked: inactiveLines(blockersOf(stage, items, entry)),
     };
   } finally {
     discardStage(staged);
