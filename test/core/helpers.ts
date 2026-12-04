@@ -191,6 +191,7 @@ export async function reviewedLocal(
   const outcome = await reviewSuit(name, {
     interactive: true,
     confirm: async () => true,
+    confirmBatch: async () => true,
     print: () => {},
     resolver: fakeResolver,
     ...opts,

@@ -27,6 +27,7 @@ import { defaultResolver, type IntegrityResolver } from "../deps/resolve.js";
 import { canonicalJson } from "../hash.js";
 import { lockFilePath } from "../home.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
+import type { Permissions } from "../manifest/permissions.js";
 import type { FileKind, ManifestV2 } from "../manifest/types.js";
 import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError } from "../snapshot.js";
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
@@ -43,6 +44,8 @@ export interface ReviewSuitOptions {
   /** Whether a human can answer; defaults to whether stdin is a TTY. */
   interactive?: boolean;
   confirm?: (p: Pending) => Promise<boolean>;
+  /** Asks once about a local suit's batch (D6). */
+  confirmBatch?: DecideOptions["confirmBatch"];
   print?: (l: string) => void;
   resolver?: IntegrityResolver;
   /** --allow-young-deps */
@@ -130,6 +133,20 @@ function snapshotIntact(ref: SnapshotRef): boolean {
   }
 }
 
+/**
+ * The permissions of the entry's previous snapshot, which `decide` compares a
+ * permissions change with (D6): `{}` when there was none, undefined when it
+ * doesn't load and verify (then no change counts as narrowing).
+ */
+function previousPermissions(entry: SuitLock | undefined): Permissions | undefined {
+  if (entry?.snapshot === undefined) return {};
+  try {
+    return loadSnapshot(entry.snapshot).body.manifest.permissions;
+  } catch {
+    return undefined;
+  }
+}
+
 const publicInactive = (list: BodyInactive[]): { key: string; reason: string }[] => list.map((i) => ({ key: i.key, reason: i.reason }));
 
 /**
@@ -167,12 +184,20 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     const items = buildPlan(stage);
     const held = stage.inactive.map((i) => i.key);
     const pending = pendingFrom(items, entry, held);
+    // D6: a live permissions change is compared with the previous snapshot's permissions.
+    const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
+    if (perms !== undefined) {
+      const prev = previousPermissions(entry);
+      if (prev !== undefined) perms.previousPermissions = prev;
+    }
 
-    // 4. Decide, one item at a time (nothing is printed when nothing is pending).
-    const decideOpts: DecideOptions = { origin: origin.kind };
+    // 4. Decide: one batch for a local suit, one item at a time otherwise
+    // (nothing is printed when nothing is pending).
+    const decideOpts: DecideOptions = { name, origin: origin.kind };
     if (opts.yes !== undefined) decideOpts.yes = opts.yes;
     if (opts.interactive !== undefined) decideOpts.interactive = opts.interactive;
     if (opts.confirm !== undefined) decideOpts.confirm = opts.confirm;
+    if (opts.confirmBatch !== undefined) decideOpts.confirmBatch = opts.confirmBatch;
     if (opts.print !== undefined) decideOpts.print = opts.print;
     const decisions = await decide(pending, decideOpts);
 
@@ -201,7 +226,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       const d = fresh.get(item.key);
       const old = pinnedBefore(item.key);
       if (d !== undefined) {
-        // decide never approves with "refused-noninteractive".
+        // decide never approves with "refused" or "refused-noninteractive".
         pins[item.key] = { hash: item.hash, detail: item.detail, restriction: item.restriction, approvedAt: now, via: d.via };
       } else if (old !== undefined) {
         pins[item.key] = old;

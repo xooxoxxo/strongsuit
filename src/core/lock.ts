@@ -81,7 +81,7 @@ export class LockConflictError extends Error {
 class Invalid extends Error {}
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const VIAS: readonly Via[] = ["prompt", "yes", "local-origin", "refused-noninteractive"];
+const VIAS: readonly Via[] = ["prompt", "yes", "local-origin", "restrict-only", "local-batch", "refused", "refused-noninteractive"];
 // D5 removed milestone 1's "script" kind: a lock that still has one is unreadable (ruling R17).
 const DEP_KINDS: readonly DepKind[] = ["npm", "pypi", "oci", "host"];
 const DEP_STATUSES: readonly DepRecord["status"][] = ["pinned", "floating", "unpinned", "unknown-form"];

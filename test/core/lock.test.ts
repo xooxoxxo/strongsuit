@@ -171,6 +171,17 @@ describe("lock v2", () => {
     expect(revisionOf(readLockV2(), "missing-suit")).toBeNull();
   });
 
+  it("the lock accepts every new via on reopen", () => {
+    const vias = ["prompt", "yes", "local-origin", "restrict-only", "local-batch", "refused", "refused-noninteractive"] as const;
+    const items: SuitLock["items"] = {};
+    for (const via of vias) items[`skills:${via}`] = { hash: H, detail: "d", restriction: false, approvedAt: "t", via };
+    commitSuitLock("a", null, entry({ items }));
+    const read = readLockV2();
+    expect(read.state).toBe("ok");
+    if (read.state !== "ok") return;
+    expect(Object.values(read.lock.suits.a.items).map((i) => i.via)).toEqual([...vias]);
+  });
+
   it("an empty sourceManifestHash is valid only in the pre-review local entry (C7)", () => {
     const pre = { revision: 0, origin: { kind: "local", createdBy: "migrate" }, sourceManifestHash: "", items: {}, deps: [], inactive: [] };
     writeRaw({ version: 2, suits: { a: pre } });

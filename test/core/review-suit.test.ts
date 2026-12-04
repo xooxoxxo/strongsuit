@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
 import { CLOSURE_CHANGED, defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
@@ -10,7 +10,7 @@ import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
 import { PublishError } from "../../src/core/publish.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
-import { fakeResolver, hook, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, hook, makeWritableRecursive, outsideDir, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 const quiet: ReviewSuitOptions = { interactive: false, print: () => {}, resolver: fakeResolver };
 
@@ -26,6 +26,12 @@ function entry(name: string): SuitLock {
 
 function staged(): string[] {
   return fs.existsSync(stagingDir()) ? fs.readdirSync(stagingDir()) : [];
+}
+
+/** A suit reviewed once with unknown origin (no lock entry before), every item approved: it is decided one item at a time. */
+async function reviewedUnknown(name: string, yamlBody: string): Promise<void> {
+  writeSuit(name, `version: 2\nname: ${name}\n${yamlBody}`);
+  await reviewSuit(name, { ...quiet, interactive: true, confirm: async () => true });
 }
 
 function snapshotIds(suit: string): string[] {
@@ -75,7 +81,7 @@ describe("reviewSuit", () => {
   });
 
   it("two native hooks with different answers; settings rejection refuses", async () => {
-    await reviewedLocal("n", "", {});
+    await reviewedUnknown("n", "");
     const before = lockBytes();
     writeSuit("n", "version: 2\nname: n\nx-codex:\n  hooks: [{command: one}, {command: two}]\n");
     const asked: string[] = [];
@@ -103,7 +109,7 @@ describe("reviewSuit", () => {
   });
 
   it("rejecting the manifest item (extends/model) refuses like a restriction (ruling 19b)", async () => {
-    await reviewedLocal("m", "", {});
+    await reviewedUnknown("m", "");
     const before = lockBytes();
     writeSuit("m", "version: 2\nname: m\nmodel: balanced\n");
     const err = await reviewSuit("m", { ...quiet, interactive: true, confirm: async () => false }).catch((e: unknown) => e);
@@ -115,10 +121,10 @@ describe("reviewSuit", () => {
   });
 
   it("removing the last required hook needs a prompt", async () => {
-    const { outcome } = await reviewedLocal("rm", "hooks:\n  - {event: stop, command: x}\n", {});
+    await reviewedUnknown("rm", "hooks:\n  - {event: stop, command: x}\n");
     const [hookKey] = Object.keys(entry("rm").items);
     expect(hookKey).toMatch(/^hook:/);
-    expect(loadSnapshot(outcome.snapshot).body.manifest.hooks).toHaveLength(1);
+    expect(loadSnapshot(entry("rm").snapshot!).body.manifest.hooks).toHaveLength(1);
     const before = lockBytes();
     writeSuit("rm", "version: 2\nname: rm\n");
     const err = await reviewSuit("rm", quiet).catch((e: unknown) => e);
@@ -157,7 +163,7 @@ describe("reviewSuit", () => {
   });
 
   it("two reviewers racing: the stale one gets LockConflictError (Review Focus 2)", async () => {
-    await reviewedLocal("r", "", {});
+    await reviewedUnknown("r", "");
     writeSuit("r", "version: 2\nname: r\nhooks:\n  - {event: stop, command: x, optional: true}\n");
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -253,20 +259,16 @@ describe("reviewSuit", () => {
     expect(lockBytes().equals(before)).toBe(true);
   });
 
-  it("confirm throwing (Ctrl-C) fails closed: no snapshot, lock unchanged, stage discarded", async () => {
-    await reviewedLocal("c", "", {});
+  it.each(["local", "unknown"] as const)("confirm throwing (Ctrl-C) fails closed: no snapshot, lock unchanged, stage discarded (%s origin)", async (origin) => {
+    if (origin === "local") await reviewedLocal("c", "", {});
+    else await reviewedUnknown("c", "");
     const before = lockBytes();
     const snaps = snapshotIds("c");
     writeSuit("c", "version: 2\nname: c\nmcp:\n  a: {command: node}\n");
-    await expect(
-      reviewSuit("c", {
-        ...quiet,
-        interactive: true,
-        confirm: async () => {
-          throw new Error("interrupted");
-        },
-      }),
-    ).rejects.toThrow("interrupted");
+    const interrupted = async (): Promise<boolean> => {
+      throw new Error("interrupted");
+    };
+    await expect(reviewSuit("c", { ...quiet, interactive: true, confirm: interrupted, confirmBatch: interrupted })).rejects.toThrow("interrupted");
     expect(lockBytes().equals(before)).toBe(true);
     expect(snapshotIds("c")).toEqual(snaps);
     expect(staged()).toEqual([]);
@@ -386,6 +388,81 @@ describe("reviewSuit", () => {
     expect(staged()).toEqual([]);
   });
 
+  describe("local suits (D6)", () => {
+    it("the normal suit needs exactly one confirmation on first review", async () => {
+      writeLibraryFile("skills", "alpha", { "SKILL.md": "alpha" });
+      writeLibraryFile("skills", "beta", { "SKILL.md": "beta", "helper.py": "print(1)" });
+      writeLibraryFile("rules", "style", { "style.md": "be brief" });
+      // R11: the fake resolver looks an explicit path up for real, so the server is a real executable outside the suit.
+      const srv = path.join(outsideDir(), "srv");
+      fs.writeFileSync(srv, "#!/bin/sh\nexit 0\n");
+      fs.chmodSync(srv, 0o755);
+      const body =
+        "skills: [alpha, beta]\nrules: [style]\nmcp:\n" +
+        "  fetch: {command: uvx, args: [pkg]}\n" +
+        "  fs: {command: npx, args: [-y, pkg]}\n" +
+        "  local: {command: env, args: [FOO=1, node, server.js]}\n" +
+        `  own: {command: ${JSON.stringify(srv)}}\n` +
+        "hooks:\n  - {event: stop, command: jq .}\n" +
+        "permissions: {shell: prompt, tool_deny: [WebFetch]}\n";
+      const confirm = vi.fn(async () => true);
+      const confirmBatch = vi.fn(async (_items: Pending[]) => true);
+      const { outcome } = await reviewedLocal("coding", body, {}, { confirm, confirmBatch });
+      const [hookId] = hookOccurrenceIds("coding", [hook("jq .")]);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(confirmBatch).toHaveBeenCalledTimes(1);
+      expect(confirmBatch.mock.calls[0][0].map((p) => p.item.key)).toEqual(["mcp:fetch", "mcp:fs", "mcp:local", "mcp:own", `hook:${hookId}`]);
+      expect(outcome.inactive).toEqual([]);
+      const vias = Object.fromEntries(Object.entries(entry("coding").items).map(([k, v]) => [k, v.via]));
+      expect(vias).toEqual({
+        "skills:alpha": "local-origin",
+        "skills:beta": "local-origin",
+        "rules:style": "local-origin",
+        "mcp:fetch": "local-batch",
+        "mcp:fs": "local-batch",
+        "mcp:local": "local-batch",
+        "mcp:own": "local-batch",
+        [`hook:${hookId}`]: "local-batch",
+        permissions: "restrict-only",
+      });
+    });
+
+    it("permissions are compared with the previous snapshot's: narrowing approves itself, widening asks once", async () => {
+      await reviewedLocal("pm", "permissions: {shell: prompt, tool_deny: [A]}\n", {});
+      const confirmBatch = vi.fn(async () => true);
+      const ask: ReviewSuitOptions = { ...quiet, interactive: true, confirmBatch };
+      writeSuit("pm", "version: 2\nname: pm\npermissions: {shell: deny, tool_deny: [A, B]}\n");
+      await reviewSuit("pm", ask);
+      expect(confirmBatch).not.toHaveBeenCalled();
+      expect(entry("pm").items.permissions.via).toBe("restrict-only");
+      writeSuit("pm", "version: 2\nname: pm\npermissions: {shell: deny, tool_deny: [A]}\n");
+      await reviewSuit("pm", ask);
+      expect(confirmBatch).toHaveBeenCalledTimes(1);
+      expect(entry("pm").items.permissions.via).toBe("local-batch");
+      // A previous snapshot that doesn't load: no change counts as narrowing.
+      const dir = path.join(snapshotsDir(), "pm", entry("pm").snapshot!.id);
+      makeWritableRecursive(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+      writeSuit("pm", "version: 2\nname: pm\npermissions: {shell: deny, tool_deny: [A, B]}\n");
+      await reviewSuit("pm", ask);
+      expect(confirmBatch).toHaveBeenCalledTimes(2);
+      expect(entry("pm").items.permissions.via).toBe("local-batch");
+    });
+
+    it("a refused local batch keeps the lock unchanged when it holds a restriction, and drops only optional items otherwise", async () => {
+      await reviewedLocal("rb", "", {});
+      const before = lockBytes();
+      writeSuit("rb", "version: 2\nname: rb\nmcp:\n  a: {command: node}\nhooks:\n  - {event: stop, command: jq .}\n");
+      const no: ReviewSuitOptions = { ...quiet, interactive: true, confirmBatch: async () => false };
+      await expect(reviewSuit("rb", no)).rejects.toThrow(RejectedRestrictionError);
+      expect(lockBytes().equals(before)).toBe(true);
+      writeSuit("rb", "version: 2\nname: rb\nmcp:\n  a: {command: node}\n");
+      const out = await reviewSuit("rb", no);
+      expect(out.inactive).toEqual([{ key: "mcp:a", reason: "not approved" }]);
+      expect(entry("rb").items).toEqual({});
+    });
+  });
+
   describe("floating packages and repairs (D2)", () => {
     const SERVERS = {
       npm: "mcp:\n  s:\n    command: npx\n    args: [-y, pkg]\n",
@@ -398,6 +475,10 @@ describe("reviewSuit", () => {
       interactive: true,
       confirm: async (p) => {
         seen.push(p);
+        return true;
+      },
+      confirmBatch: async (ps) => {
+        seen.push(...ps);
         return true;
       },
     });

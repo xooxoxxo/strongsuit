@@ -159,18 +159,20 @@ describe("reviewState", () => {
   });
 
   it("a refused change reverted to its pinned bytes is still drift (the snapshot lacks it)", async () => {
-    const { roots } = await reviewedLocal("rf", "skills: [s, t]\n", { s: "s", t: "one" });
-    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "two");
-    await reviewSuit("rf", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
-    expect(entry("rf").inactive).toEqual([{ key: "skills:t", reason: "not approved" }]);
-    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "one");
-    expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["skills:t"], added: [], removed: [] });
+    // A local suit approves content changes itself (D6), so the refused change is to an MCP server.
+    const body = (cmd: string): string => `skills: [s]\nmcp:\n  t: {command: ${cmd}}\n`;
+    await reviewedLocal("rf", body("jq"), { s: "s" });
+    writeSuit("rf", `version: 2\nname: rf\n${body("node")}`);
+    await reviewSuit("rf", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
+    expect(entry("rf").inactive).toEqual([{ key: "mcp:t", reason: "not approved" }]);
+    writeSuit("rf", `version: 2\nname: rf\n${body("jq")}`);
+    expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["mcp:t"], added: [], removed: [] });
   });
 
   it("a refused new item is added", async () => {
     await reviewedLocal("ra", "skills: [s]\n", { s: "s" });
     writeSuit("ra", "version: 2\nname: ra\nskills: [s]\nmcp:\n  n: {command: jq}\n");
-    await reviewSuit("ra", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
+    await reviewSuit("ra", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
     expect(entry("ra").inactive).toEqual([{ key: "mcp:n", reason: "not approved" }]);
     expect(await reviewState("ra", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: [], added: ["mcp:n"] });
   });
