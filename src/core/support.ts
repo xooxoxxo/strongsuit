@@ -106,8 +106,10 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
     if (restriction(s.key)) blocked.push({ code: "skipped-restriction", message: `${s.key}: ${s.reason} (a restriction can't be skipped)` });
     else conveniences.push({ code: "skipped", message: `${s.key}: ${s.reason}` });
   }
-  const own = new Set(a.ownConfig);
-  for (const [surface, items] of bySurface(a.additive.filter((i) => !own.has(i)))) {
+  // Matched by content, not identity: an adapter's own Assessment may hold equal copies.
+  const itemKey = (i: AmbientItem): string => `${i.surface}\0${i.name}\0${i.source}`;
+  const own = new Set(a.ownConfig.map(itemKey));
+  for (const [surface, items] of bySurface(a.additive.filter((i) => !own.has(itemKey(i))))) {
     conveniences.push({ code: "surface-additive", message: `ambient ${LABEL[surface]} stay visible on ${harness} (additive): ${names(items)}` });
   }
   const x = m.x;

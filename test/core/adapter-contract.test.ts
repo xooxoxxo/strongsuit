@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { assessFromCaps, hideableNow, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
 import { digestOf } from "../../src/core/hash.js";
 import { classifySupport } from "../../src/core/support.js";
-import { builtFrom, fakeCaps, inputFor, makeFakeAdapter, useTempHome } from "./helpers.js";
+import { builtFrom, fakeCaps, inputFor, makeFakeAdapter, useTempHome, writeLibraryFile } from "./helpers.js";
 
 const home = useTempHome();
 
@@ -93,6 +93,30 @@ describe("assessFromCaps: own config (D8)", () => {
       { code: "surface-additive", message: "ambient skills stay visible on agy (additive): 'other'" },
     ]);
     expect(classifySupport(a, built, "agy", { strict: true }).blocked.map((f) => f.code)).toEqual(["surface-additive"]);
+  });
+
+  it("own config is matched by content: equal copies in additive and ownConfig give no additive warning", async () => {
+    const built = await builtFrom({ e: { yaml: "", skills: {} } }, "e");
+    const own = item("skills", "own");
+    const a = { losses: [], skipped: [], builtin: [], additive: [{ ...own }], ownConfig: [{ ...own }] };
+    const r = classifySupport(a, built, "agy", { strict: true });
+    expect(r.blocked).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    expect(r.listed).toEqual([{ code: "own-config", message: "also active from your agy config: skills: 'own'" }]);
+  });
+
+  it("a suit with rules on a harness without rules gets only the blocking loss, not a skip", async () => {
+    writeLibraryFile("rules", "style", { "style.md": "be brief\n" });
+    const built = await builtFrom({ e: { yaml: "rules: [style]\n", skills: {} } }, "e");
+    const a = assessFromCaps(built, fakeCaps({ rulesMode: "unsupported" }), inv([]), "claude");
+    expect(a.losses).toEqual([
+      { code: "rules-replace", message: "claude has no rules to append to; suit rules and the notice must append (spec §3.1)", waivable: false },
+    ]);
+    expect(a.skipped).toEqual([]);
+    const r = classifySupport(a, built, "claude", {});
+    expect(r.blocked.map((f) => f.code)).toEqual(["rules-replace"]);
+    expect(r.warnings).toEqual([]);
+    expect(r.lossDigest).toBeNull();
   });
 
   it("rules that can't append are one non-waivable loss for every suit, even an empty one", async () => {

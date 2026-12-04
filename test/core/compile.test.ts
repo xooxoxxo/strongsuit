@@ -191,19 +191,23 @@ describe("compile", () => {
     expect(badNames().length).toBe(2);
   });
 
-  it("a probe that found other flags gives a different key; the effective model reaches the artifact", async () => {
+  it("a probe that found other flags or hiding mechanisms gives a different key; the effective model reaches the artifact", async () => {
     const a = makeFakeAdapter();
     const built = await builtFrom({ sample: { yaml: "skills: [s]\n", skills: { s: "a sample skill\n" } } }, "sample");
     const before = inputOf(built, { model: "fake-fast" });
     const after = inputOf(built, { model: "fake-fast", caps: fakeCaps({ hide: { strictMcp: false } }) });
+    const flagged = inputOf(built, { model: "fake-fast", caps: fakeCaps({ flags: ["--strict-mcp-config"] }) });
     const rf = compile(before, a);
     const rr = compile(after, a);
+    const rg = compile(flagged, a);
+    expect(rg.key).not.toBe(rf.key);
+    expect(rg.key).not.toBe(rr.key);
     expect(rf.key).not.toBe(rr.key);
     expect(rf.artifactDir).not.toBe(rr.artifactDir);
     expect(rf.reused).toBe(false);
     expect(rr.reused).toBe(false);
     expect(fs.readFileSync(path.join(rf.artifactDir, "model.txt"), "utf8")).toBe("fake-fast");
-    expect(keyNames().sort()).toEqual([rf.key, rr.key].sort());
+    expect(keyNames().sort()).toEqual([rf.key, rr.key, rg.key].sort());
   });
 
   it("keeps resolved secrets out of every file (Review Focus 3)", async () => {

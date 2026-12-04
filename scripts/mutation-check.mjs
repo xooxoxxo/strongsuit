@@ -146,7 +146,7 @@ const MUTATIONS = [
     find: "return digestOf({ ...input, suit: { ...suitRest, trees: rootless } });",
     replace: "const { caps: _caps, ...noCaps } = input;\n  return digestOf({ ...noCaps, suit: { ...suitRest, trees: rootless } });",
     testFile: "test/core/compile.test.ts",
-    test: "a probe that found other flags gives a different key…",
+    test: "a probe that found other flags or hiding mechanisms gives a different key…",
   },
   {
     file: "src/core/prepare.ts",
