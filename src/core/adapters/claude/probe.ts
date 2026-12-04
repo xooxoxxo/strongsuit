@@ -26,17 +26,34 @@ export class HarnessUnavailableError extends Error {
   }
 }
 
+const FLAG = /(?<![\w-])(--[a-z0-9][a-z0-9-]*)(?:\[(-[a-z0-9-]+)\])?/gi;
+const BRACKETED = /(?<![\w-])(--[a-z0-9][a-z0-9-]*)\[(-[a-z0-9-]+)\]/gi;
+/** An option line: at most 4 spaces of indentation, then `-`; its spec runs to the first gap of 2+ spaces. */
+const OPTION_LINE = /^ {0,4}(-.*?)(?: {2,}|$)/;
+
 /**
- * Every long flag named anywhere in `--help` text, sorted and unique. A
- * bracketed form names both flags: `--system-prompt[-file]` gives
- * `--system-prompt` and `--system-prompt-file`.
+ * The long flags `--help` lists, sorted and unique. A flag counts when it is
+ * in the option spec that starts an option line (`-r, --resume [value]`,
+ * `--allowedTools, --allowed-tools <tools...>`), not when description prose
+ * mentions it, even at the start of a wrapped line (those are indented
+ * deeper). A bracketed form names both flags (`--system-prompt[-file]` gives
+ * `--system-prompt` and `--system-prompt-file`) and counts anywhere, prose
+ * included: Claude 2.1.336 lists `--append-system-prompt-file` only as
+ * `--append-system-prompt[-file]` in the `--bare` description, and no option
+ * line names it, so requiring an option line would mark every Claude
+ * `rulesMode: "unsupported"`.
  */
 export function helpFlags(text: string): string[] {
   const flags = new Set<string>();
-  for (const m of text.matchAll(/(?<![\w-])(--[a-z0-9][a-z0-9-]*)(?:\[(-[a-z0-9-]+)\])?/gi)) {
+  const add = (m: RegExpMatchArray) => {
     flags.add(m[1]);
     if (m[2] !== undefined) flags.add(m[1] + m[2]);
+  };
+  for (const line of text.split("\n")) {
+    const spec = OPTION_LINE.exec(line)?.[1];
+    if (spec !== undefined) for (const m of spec.matchAll(FLAG)) add(m);
   }
+  for (const m of text.matchAll(BRACKETED)) add(m);
   return [...flags].sort();
 }
 
@@ -44,9 +61,11 @@ function firstLine(s: string): string {
   return s.split("\n").map((l) => l.trim()).find((l) => l !== "") ?? "";
 }
 
-/** Why `claude <args>` failed: its first stderr line, else how it ended. */
+/** Why `claude <args>` failed: its first stderr line, or that it didn't finish (with the runner's reason). */
 function failure(args: string, r: { status: number | null; stderr: string }): string {
-  return firstLine(r.stderr) || (r.status === null ? `\`claude ${args}\` didn't finish` : `\`claude ${args}\` exited ${r.status}`);
+  const line = firstLine(r.stderr);
+  if (r.status === null) return `\`claude ${args}\` didn't finish${line === "" ? "" : ` (${line})`}`;
+  return line || `\`claude ${args}\` exited ${r.status}`;
 }
 
 /**

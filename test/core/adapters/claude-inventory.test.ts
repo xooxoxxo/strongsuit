@@ -32,6 +32,16 @@ function apiKey(value: string | undefined): void {
   });
 }
 
+/** chmod 000 locks the owner out only off Windows and when not root. */
+const canLockOut = process.platform !== "win32" && process.getuid?.() !== 0;
+
+/** chmod 000 on `p` for this test; the mode is restored before cleanup. */
+function lockOut(p: string): void {
+  const mode = fs.statSync(p).mode & 0o777;
+  fs.chmodSync(p, 0o000);
+  onTestFinished(() => fs.chmodSync(p, mode));
+}
+
 const names = (items: AmbientItem[], surface: AmbientItem["surface"]) => items.filter((i) => i.surface === surface).map((i) => i.name);
 const SKILL = "---\nname: x\ndescription: y\n---\nbody\n";
 
@@ -133,6 +143,44 @@ describe("claudeInventory", () => {
       ["settings.local.json (malformed)", ".claude/settings.local.json"],
     ]);
     for (const i of malformed) expect(i.hideBy).toBeUndefined();
+  });
+
+  it.skipIf(!canLockOut)("an unreadable settings file or directory is one named item", async () => {
+    apiKey("k");
+    const home = syntheticClaudeHome({
+      ".claude/settings.json": JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "x" }] }] } }),
+      ".claude.json": "{}",
+      ".claude/skills/beta/SKILL.md": SKILL,
+      ".claude/commands/deploy.md": "deploy",
+      ".claude/commands/git/sync.md": "sync",
+      ".claude/agents/helper.md": "agent",
+    });
+    const root = project({ ".mcp.json": "{}" });
+    lockOut(path.join(home, ".claude", "settings.json"));
+    lockOut(path.join(home, ".claude.json"));
+    lockOut(path.join(root, ".mcp.json"));
+    lockOut(path.join(home, ".claude", "skills"));
+    lockOut(path.join(home, ".claude", "commands", "git"));
+    lockOut(path.join(home, ".claude", "agents"));
+    const inv = await claudeInventory("interactive", root, []);
+    expect(inv.items.map((i) => [i.surface, i.name, i.source, i.hideBy])).toEqual([
+      ["skills", "skills (unreadable)", "~/.claude/skills", undefined],
+      ["mcp", ".claude.json (unreadable)", "~/.claude.json", undefined],
+      ["mcp", ".mcp.json (unreadable)", ".mcp.json", undefined],
+      ["commands", "deploy", "~/.claude/commands", undefined],
+      ["commands", "git (unreadable)", "~/.claude/commands", undefined],
+      ["agents", "agents (unreadable)", "~/.claude/agents", undefined],
+      ["hooks", "settings.json (unreadable)", "~/.claude/settings.json", undefined],
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("a command directory symlinked into itself is read once, without looping", async () => {
+    apiKey("k");
+    const home = syntheticClaudeHome({ ".claude/commands/git/sync.md": "sync" });
+    fs.symlinkSync("..", path.join(home, ".claude", "commands", "git", "up"));
+    fs.symlinkSync(path.join(home, ".claude", "commands"), path.join(home, ".claude", "commands", "self"));
+    const inv = await claudeInventory("interactive", project(), []);
+    expect(names(inv.items, "commands")).toEqual(["git:sync"]);
   });
 
   it("connectors are listed without an API key and absent with one", async () => {

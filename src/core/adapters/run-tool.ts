@@ -20,16 +20,27 @@ export type BinaryResolver = (name: string) => string | undefined;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
-const realRunner: ToolRunner = (bin, args, opts = {}) => {
+/**
+ * The real runner: spawnSync without a shell. At the timeout the tool gets
+ * SIGKILL, not the default SIGTERM: spawnSync waits for the child to exit,
+ * so a tool that ignores SIGTERM would hang the caller. A timed-out run has
+ * status null and stderr `timed out after <n> s`.
+ */
+export const spawnTool: ToolRunner = (bin, args, opts = {}) => {
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const r = spawnSync(bin, args, {
     encoding: "utf8",
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
     env: opts.env ?? process.env,
   });
+  const stdout = r.stdout ?? "";
   const stderr = r.stderr ?? "";
-  return { status: r.status, stdout: r.stdout ?? "", stderr: stderr === "" && r.error ? r.error.message : stderr };
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ETIMEDOUT") return { status: null, stdout, stderr: `timed out after ${timeoutMs / 1000} s` };
+  return { status: r.status, stdout, stderr: stderr === "" && r.error ? r.error.message : stderr };
 };
 
 /** The first executable regular file named `name` in a `PATH` directory, as an absolute path. */
@@ -61,9 +72,9 @@ export function setBinaryResolver(r: BinaryResolver | null): void {
   resolver = r;
 }
 
-/** Runs `bin` with `args` (spawnSync, no shell, 10 s unless `timeoutMs`). Never throws for a failed run. */
+/** Runs `bin` with `args` (spawnSync, no shell, killed after 10 s unless `timeoutMs`). Never throws for a failed run. */
 export function runTool(bin: string, args: string[], opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv }): ToolResult {
-  return (runner ?? realRunner)(bin, args, opts);
+  return (runner ?? spawnTool)(bin, args, opts);
 }
 
 /** `name` found on `PATH`, as an absolute path, or undefined. */
