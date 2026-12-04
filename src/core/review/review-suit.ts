@@ -43,7 +43,7 @@ import { launchProblem } from "../launch-rules.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
 import type { Permissions } from "../manifest/permissions.js";
 import type { FileKind, Harness, HookV2, ManifestV2, McpServerV2, ModelSpec } from "../manifest/types.js";
-import { harnessOfNative, readNativeHooks } from "../native-hooks.js";
+import { harnessOfNative, nativeHookElements, readNativeHooks } from "../native-hooks.js";
 import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError, type Snapshot } from "../snapshot.js";
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
 import { discardStage, stageSuit, type Stage, type StageSource, type StagedTree } from "../stage.js";
@@ -433,11 +433,18 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
     }
   };
 
+  /** `x:<h>` whose previous block has native hooks without stored ids. */
+  const idless = new Set<string>();
   for (const p of undecided) {
     const { key, type } = p.item;
     if (WHOLE_KEYS.has(type) || type === "x" || type === "xhook") {
       if (p.state === "removed") kept.keptRemoved.push(key);
       const at = type === "x" || type === "xhook" ? `x:${key.split(":")[1]}` : key;
+      // A block whose native hooks predate hook ids is never carried: it stays out, waiting (fail closed).
+      if (idless.has(at)) {
+        if (p.state !== "removed") kept.waiting.push(key);
+        continue;
+      }
       if (kept.carry.has(at)) continue;
       if (type === "permissions") kept.carry.set(at, m?.permissions ?? {});
       else if (type === "settings") {
@@ -452,6 +459,12 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
         if (m?.x[h] !== undefined) was.block = m.x[h];
         const ids = snap?.body.xHookIds?.[h];
         if (ids !== undefined) was.ids = ids;
+        else if (was.block !== undefined && nativeHookElements(was.block.hooks).length > 0) {
+          idless.add(at);
+          kept.carry.set(at, {});
+          if (p.state !== "removed") kept.waiting.push(key);
+          continue;
+        }
         kept.carry.set(at, was);
       }
       continue;

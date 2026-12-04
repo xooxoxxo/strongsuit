@@ -39,7 +39,7 @@ import {
   type Span,
 } from "./launch-rules.js";
 import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
-import { layerOfNativeId, readNativeHooks, type NativeHookCommand } from "./native-hooks.js";
+import { layerOfNativeId, nativeHookElements, readNativeHooks, type NativeHookCommand } from "./native-hooks.js";
 import { escapeText } from "./review/plan.js";
 import type { Snapshot } from "./snapshot-types.js";
 
@@ -142,6 +142,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
   };
   let m = resolved.manifest;
   refuseReserved(m);
+  nativeBlockers(resolved, snapshots);
   for (const c of nativeCommands(resolved)) refuseReservedIn(c.owner, { hook: c.command });
 
   // Trees, from each key's origin layer.
@@ -176,8 +177,9 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     }
     if (owner.startsWith("xhook:")) {
       // `xhook:<harness>:<layer>.<n>:<k>`: the id names its layer.
-      const id = owner.split(":")[2] ?? "";
-      return Object.values(resolved.xHookIds).some((ids) => ids?.includes(id)) ? layerOfNativeId(id) : undefined;
+      const [, harness = "", id = ""] = owner.split(":");
+      const ids = Object.hasOwn(resolved.xHookIds, harness) ? resolved.xHookIds[harness as Harness] : undefined;
+      return ids?.includes(id) === true ? layerOfNativeId(id) : undefined;
     }
     const at = resolved.hookOrigins.findIndex((h) => `hook:${h.id}` === owner);
     return at === -1 ? undefined : resolved.hookOrigins[at].layer;
@@ -409,6 +411,45 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
   let out = line;
   for (const e of edits.reverse()) out = out.slice(0, e.start) + e.text + out.slice(e.end);
   return out;
+}
+
+/**
+ * Native hooks are restrictions (C10), so they fail closed here too, not only
+ * at stage: a layer whose snapshot has native hooks but no stored ids (it
+ * predates hook ids, so its commands never had dependency review), and any
+ * native hook the merged suit can't honour (`readNativeHooks` refused), throw
+ * `NativeHookBlockedError`.
+ */
+function nativeBlockers(resolved: ResolvedSuit, snapshots: Record<string, Snapshot>): void {
+  const lines: string[] = [];
+  for (const layer of resolved.layers) {
+    if (!has(snapshots, layer)) continue;
+    const body = snapshots[layer].body;
+    for (const h of Object.keys(body.manifest.x) as Harness[]) {
+      const block = body.manifest.x[h];
+      if (block === undefined || nativeHookElements(block.hooks).length === 0) continue;
+      if (body.xHookIds?.[h] === undefined) {
+        lines.push(`review suit '${escapeText(layer)}' again: its native hooks predate hook ids`);
+        break;
+      }
+    }
+  }
+  if (lines.length === 0) {
+    for (const h of Object.keys(resolved.xHookIds) as Harness[]) {
+      const block = resolved.manifest.x[h];
+      if (block === undefined) continue;
+      for (const r of readNativeHooks(h, block.hooks, resolved.xHookIds[h]!).refused) lines.push(`${escapeText(r.item)}: ${escapeText(r.reason)}`);
+    }
+  }
+  if (lines.length > 0) throw new NativeHookBlockedError(lines);
+}
+
+/** A native hook the launch can't honour; `lines` are escaped, ready to print. */
+export class NativeHookBlockedError extends Error {
+  constructor(public lines: string[]) {
+    super(lines.join("\n"));
+    this.name = "NativeHookBlockedError";
+  }
 }
 
 /** Every runnable command of the merged suit's native hooks (only Claude's block has any). */

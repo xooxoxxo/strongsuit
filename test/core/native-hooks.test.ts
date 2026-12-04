@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { CLAUDE_NATIVE_EVENTS } from "../../src/core/adapters/claude/events.js";
-import { resolveLayers, type LayerLoader } from "../../src/core/layers.js";
-import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
+import { buildSuit, NativeHookBlockedError } from "../../src/core/build.js";
+import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
+import { commitSuitLock, readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
 import { ManifestError } from "../../src/core/manifest/types.js";
 import { CLAUDEMD_NEEDS_MIGRATE, groupV1Hooks, readNativeHooks } from "../../src/core/native-hooks.js";
 import { DEP_COPY_REASON, prepare } from "../../src/core/prepare.js";
 import { RejectedRestrictionError, reviewSuit } from "../../src/core/review/review-suit.js";
-import { loadSnapshot } from "../../src/core/snapshot.js";
+import { loadSnapshot, publishSnapshot } from "../../src/core/snapshot.js";
+import type { Snapshot } from "../../src/core/snapshot-types.js";
+import { stageSuit } from "../../src/core/stage.js";
 import fs from "node:fs";
 import path from "node:path";
 import { depsDir } from "../../src/core/home.js";
@@ -16,7 +19,9 @@ import {
   makeFakeAdapter,
   makeWritableRecursive,
   outsideDir,
+  reviewedLayers,
   reviewedLocal,
+  snapshotLoader,
   useTempHome,
   v2,
   writeSuit,
@@ -59,7 +64,9 @@ describe("native hooks", () => {
 
   it("a malformed v1 hook names its index", () => {
     expect(() => groupV1Hooks([{ event: "Stop", command: "a" }, { event: "Stop" }], "f")).toThrow(/components\.hooks\[1\]: 'command'/);
-    expect(() => groupV1Hooks([{ event: "Stop", command: "a", extra: 1 }], "f")).toThrow(ManifestError);
+    expect(() => groupV1Hooks([{ event: "Stop" }], "f")).toThrow(ManifestError);
+    // Other keys are ignored, as legacy validateHook did.
+    expect(groupV1Hooks([{ event: "Stop", command: "a", extra: 1 }], "f")).toEqual({ Stop: [{ hooks: [{ type: "command", command: "a" }] }] });
     expect(() => groupV1Hooks({}, "f")).toThrow(/must be a list/);
   });
 
@@ -171,5 +178,73 @@ describe("native hooks", () => {
     expect(body.xHookIds).toEqual({ claude: ["cn.0"] });
     expect(body.deps.filter((d) => d.owner === "xhook:claude:cn.0:0").map((d) => d.spec)).toEqual(["foo@1.2.3"]);
     expect(entry("cn").items["xhook:claude:cn.0"]).toEqual(pin);
+  });
+  it("build blocks a native hook the merged suit can't honour, naming it and why", async () => {
+    const snaps = await reviewedLayers({ ob: { yaml: XH("ob", "Stop"), skills: {} } });
+    // An old-shape block in a snapshot that loads: every element reads as refused.
+    const old: Snapshot = { ...snaps.ob, body: { ...snaps.ob.body, manifest: { ...snaps.ob.body.manifest, x: { claude: { hooks: { Stop: [{ command: "npx foo" }] } } } } } };
+    const all = { ob: old };
+    const resolved = resolveLayers(parseLayerSpec("ob"), snapshotLoader(all));
+    const err = (() => {
+      try {
+        buildSuit(resolved, all);
+      } catch (e) {
+        return e;
+      }
+      return undefined;
+    })();
+    expect(err).toBeInstanceOf(NativeHookBlockedError);
+    expect((err as NativeHookBlockedError).lines).toEqual(["xhook:claude:ob.0: a hook group must be a mapping with a 'hooks' list"]);
+  });
+
+  it("a snapshot body without xHookIds blocks the build and launches nothing", async () => {
+    const snaps = await reviewedLayers({ ni: { yaml: XH("ni", "Stop", "npx foo@1.2.3"), skills: {} } });
+    const { xHookIds: _gone, ...rest } = snaps.ni.body;
+    const all = { ni: { ...snaps.ni, body: rest as Snapshot["body"] } };
+    const resolved = resolveLayers(parseLayerSpec("ni"), snapshotLoader(all));
+    expect(() => buildSuit(resolved, all)).toThrow("review suit 'ni' again: its native hooks predate hook ids");
+  });
+
+  it("an id-less native block blocks prepare, and contentOnly never carries it", async () => {
+    const { roots } = await reviewedLocal("ol", "skills: [s]\n" + XH("ol", "Stop"), { s: "one" });
+    const e = entry("ol");
+    const snap = loadSnapshot(e.snapshot!);
+    const st = await stageSuit("ol", { kind: "library" }, "local", fakeResolver);
+    const ref = publishSnapshot(st, { ...snap.body, xHookIds: {} }, Object.keys(st.trees));
+    commitSuitLock("ol", e.revision, { origin: e.origin, sourceManifestHash: e.sourceManifestHash, items: e.items, deps: e.deps, inactive: e.inactive, snapshot: ref });
+
+    const adapter = makeFakeAdapter({ caps: { interactive: { nativeHooks: true } } });
+    const r = await prepare({ spec: "ol", adapter, cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
+    expect(r).toEqual({ ok: false, reason: "blocked", details: ["review suit 'ol' again: its native hooks predate hook ids"] });
+    expect(adapter.calls.compile).toBe(0);
+
+    writeSuit("ol", "version: 2\nname: ol\nskills: [s]\n" + XH("ol", "Stop", "jq -r ."));
+    fs.writeFileSync(path.join(roots.s, "SKILL.md"), "two");
+    const out = await reviewSuit("ol", { ...quiet, contentOnly: true });
+    const body = loadSnapshot(out.snapshot).body;
+    expect(body.manifest.x.claude).toBeUndefined();
+    expect(body.xHookIds).toEqual({});
+    expect(out.inactive).toContainEqual({ key: "xhook:claude:ol.0", reason: "waiting for your approval" });
+  });
+
+  it("a deleted native hook dependency copy blocks", async () => {
+    await reviewedLocal("dc", XH("dc", "Stop", "npx foo@1.2.3"), {});
+    const dep = entry("dc").deps.find((d) => d.owner === "xhook:claude:dc.0:0")!;
+    const dir = path.join(depsDir(), dep.artifact!.id);
+    makeWritableRecursive(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+    const adapter = makeFakeAdapter({ caps: { interactive: { nativeHooks: true } } });
+    const r = await prepare({ spec: "dc", adapter, cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
+    expect(r).toEqual({ ok: false, reason: "blocked", details: [`xhook:claude:dc.0:0: ${DEP_COPY_REASON}`] });
+    expect(adapter.calls.compile).toBe(0);
+  });
+
+  it("a group mixing a prompt hook with an unsupported type is refused as a whole", () => {
+    const hooks = { Stop: [{ hooks: [{ type: "prompt", prompt: "p" }, { type: "command", command: "jq ." }, { type: "http", url: "https://x" }] }] };
+    expect(readNativeHooks("claude", hooks, ["m.0"])).toEqual({
+      commands: [],
+      opaque: [],
+      refused: [{ item: "xhook:claude:m.0", reason: "x-claude hook type 'http' isn't supported yet" }],
+    });
   });
 });

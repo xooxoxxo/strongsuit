@@ -25,7 +25,7 @@
  */
 
 import type { Adapter, CapabilityTable, EntryPoint, Note, ParsedArgs, ProbeResult } from "./adapter.js";
-import { buildSuit, makeCompileInput, nativeCommands, type BuiltSuit, type CompileInput } from "./build.js";
+import { buildSuit, makeCompileInput, nativeCommands, NativeHookBlockedError, type BuiltSuit, type CompileInput } from "./build.js";
 import { compile, SecretInOutputError, type CompileResult } from "./compile.js";
 import { estimateCost, type CostEstimate, type SchemaInventory } from "./cost.js";
 import type { DepRecord } from "./deps/detect.js";
@@ -279,6 +279,8 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   try {
     suit = buildSuit(resolved, snapshots, { strict });
   } catch (err) {
+    // A native hook restriction that can't be honoured blocks (C10); consent can't waive it.
+    if (err instanceof NativeHookBlockedError) return { ok: false, reason: "blocked", details: err.lines };
     return invalid([message(err)]);
   }
 

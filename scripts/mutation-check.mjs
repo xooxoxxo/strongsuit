@@ -221,6 +221,14 @@ const MUTATIONS = [
     testFile: "test/core/prepare.test.ts",
     test: "a changed dependency copy turns only its server off…",
   },
+  {
+    file: "src/core/build.ts",
+    what: "build ignores native refusals",
+    find: "  if (lines.length > 0) throw new NativeHookBlockedError(lines);",
+    replace: "  if (false) throw new NativeHookBlockedError(lines);",
+    testFile: "test/core/native-hooks.test.ts",
+    test: "build blocks a native hook the merged suit can't honour…",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

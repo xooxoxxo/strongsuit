@@ -148,7 +148,8 @@ export function readNativeHooks(
 /**
  * A v1 flat hook list (`{ event, matcher?, command, timeout? }`) as Claude
  * settings groups, order kept, one group per entry. A malformed entry is a
- * `ManifestError` naming its index.
+ * `ManifestError` naming its index; other keys are ignored, as legacy
+ * `validateHook` did.
  */
 export function groupV1Hooks(list: unknown, file: string): Record<string, unknown[]> {
   if (!Array.isArray(list)) throw new ManifestError(file, "components.hooks", "components.hooks must be a list of hooks");
@@ -156,9 +157,6 @@ export function groupV1Hooks(list: unknown, file: string): Record<string, unknow
   list.forEach((entry, i) => {
     const at = `components.hooks[${i}]`;
     if (!isPlainObject(entry)) throw new ManifestError(file, at, `${at} must be a mapping`);
-    for (const key of Object.keys(entry)) {
-      if (!["event", "matcher", "command", "timeout"].includes(key)) throw new ManifestError(file, `${at}.${key}`, `${at}: unknown field '${key}'`);
-    }
     const { event, matcher, command, timeout } = entry;
     if (typeof event !== "string" || event.trim() === "") throw new ManifestError(file, `${at}.event`, `${at}: 'event' must be a non-empty string`);
     if (typeof command !== "string" || command.trim() === "") {
