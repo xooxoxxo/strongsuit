@@ -245,6 +245,14 @@ const MUTATIONS = [
     testFile: "test/core/adapters/claude-compile.test.ts",
     test: "a hook that should run but has no launch entry refuses to compile…",
   },
+  {
+    file: "src/core/adapters/claude/args.ts",
+    what: "short-alias cluster walk skipped",
+    find: '    if (a.length > 1 && a.startsWith("-")) {',
+    replace: "    if (false) {",
+    testFile: "test/core/adapters/claude-session.test.ts",
+    test: "a short alias with an attached value is read as commander reads it…",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

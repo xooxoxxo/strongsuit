@@ -32,7 +32,7 @@ export const CLAUDE_REFUSED_ARGS: Record<string, string> = Object.fromEntries(
       [["--plugin-dir", "--plugin-url"], PLUGINS],
       [["--agents", "--append-system-prompt-file", "--append-system-prompt", "--system-prompt", "--system-prompt-file"], PROMPTS],
       [["--bare"], BARE],
-      [["--dangerously-skip-permissions", BYPASS], PERMISSIONS],
+      [["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", BYPASS], PERMISSIONS],
       [["--resume", "-r", "--continue", "-c", "--session-id", "--fork-session", "--no-session-persistence"], SESSION],
     ] as const
   ).flatMap(([flags, why]) => flags.map((f) => [f, `${f} ${why}`])),
@@ -55,14 +55,40 @@ const TAKES_VALUE = new Set([
   "--session-id",
 ]);
 
-const SHORT_CLUSTER = /^-[A-Za-z]{2,}$/;
+/** Refused flags that take any number of values (commander `<values...>`). */
+const VARIADIC = new Set(["--mcp-config", "--plugin-dir"]);
+/** Short aliases that take a value: in a `-X…` token the rest of it is that value (commander). */
+const SHORT_TAKES_VALUE = new Set(["-r", "-d"]);
+
+/**
+ * A single-dash token (`-p`, `-pc`, `-r<id>`, `-pr<id>`, `-r=<id>`), read the
+ * way commander reads it: letter by letter, until an alias that takes a
+ * value, whose value is the rest of the token. Returns the refused aliases
+ * it holds, whether it holds `-p`, and whether its last alias takes a value
+ * that wasn't attached (so the next argument is that value).
+ */
+function readShort(token: string): { refused: string[]; headless: boolean; wantsValue: boolean } {
+  const refused: string[] = [];
+  let headless = false;
+  for (let k = 1; k < token.length; k++) {
+    const alias = `-${token[k]}`;
+    if (Object.hasOwn(CLAUDE_REFUSED_ARGS, alias)) refused.push(alias);
+    if (alias === "-p") headless = true;
+    if (SHORT_TAKES_VALUE.has(alias)) return { refused, headless, wantsValue: k === token.length - 1 };
+  }
+  return { refused, headless, wantsValue: false };
+}
+
+/** Whether `a` is a value rather than an option. */
+const isValue = (a: string | undefined): a is string => a !== undefined && !a.startsWith("-");
 
 /**
  * Parses the caller's arguments. Each refused flag (`--flag value`,
- * `--flag=value`, a short alias, or a short alias inside a cluster such as
- * `-pc`) is reported once, with its message; its value is dropped. Arguments
- * after `--` are checked too (fail closed). `-p`/`--print` is kept and makes
- * the run headless. Everything else is kept, in order.
+ * `--flag=value`, a short alias, alone, in a cluster such as `-pc`, or with
+ * an attached value such as `-r<id>`) is reported with its message; its
+ * value is dropped. Arguments after `--` are checked too (fail closed).
+ * `-p`/`--print` is kept and makes the run headless. Everything else is
+ * kept, in order.
  */
 export function parseClaudeArgs(args: string[]): ParsedArgs {
   const refused: ParsedArgs["refused"] = [];
@@ -74,34 +100,38 @@ export function parseClaudeArgs(args: string[]): ParsedArgs {
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    const eq = a.startsWith("--") ? a.indexOf("=") : -1;
-    const flag = eq > 0 ? a.slice(0, eq) : a;
-
-    if (flag === "--permission-mode") {
-      const value = eq > 0 ? a.slice(eq + 1) : args[i + 1];
-      if (value === "bypassPermissions") {
-        refuse(BYPASS);
-        if (eq < 0) i++;
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      const flag = eq > 0 ? a.slice(0, eq) : a;
+      if (flag === "--permission-mode") {
+        const value = eq > 0 ? a.slice(eq + 1) : args[i + 1];
+        if (value === "bypassPermissions") {
+          refuse(BYPASS);
+          if (eq < 0) i++;
+          continue;
+        }
+      } else if (Object.hasOwn(CLAUDE_REFUSED_ARGS, flag)) {
+        refuse(flag);
+        if (eq < 0 && TAKES_VALUE.has(flag) && isValue(args[i + 1])) {
+          i++;
+          if (VARIADIC.has(flag)) while (isValue(args[i + 1])) i++;
+        }
         continue;
       }
+      if (a === "--print") headless = true;
       kept.push(a);
       continue;
     }
-    if (Object.hasOwn(CLAUDE_REFUSED_ARGS, flag)) {
-      refuse(flag);
-      if (eq < 0 && TAKES_VALUE.has(flag) && i + 1 < args.length && !args[i + 1].startsWith("-")) i++;
-      continue;
-    }
-    if (SHORT_CLUSTER.test(a)) {
-      const shorts = [...a.slice(1)].map((c) => `-${c}`);
-      const bad = shorts.filter((s) => Object.hasOwn(CLAUDE_REFUSED_ARGS, s));
-      if (bad.length > 0) {
-        for (const s of bad) refuse(s);
+    if (a.length > 1 && a.startsWith("-")) {
+      const s = readShort(a);
+      if (s.refused.length > 0) {
+        for (const f of s.refused) refuse(f);
+        // The value of a refused alias (`-r <id>`) goes with it.
+        if (s.wantsValue && isValue(args[i + 1])) i++;
         continue;
       }
-      if (shorts.includes("-p")) headless = true;
+      if (s.headless) headless = true;
     }
-    if (a === "-p" || a === "--print") headless = true;
     kept.push(a);
   }
   return { refused, kept, headless };
@@ -128,8 +158,8 @@ function secretServers(compiled: CompileResult): { mcpServers: Record<string, un
   let templates: Record<string, unknown>;
   try {
     templates = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-  } catch {
-    throw new Error(`claude invocation: ${SECRET_TEMPLATES} is missing or unreadable in the artifact`);
+  } catch (cause) {
+    throw new Error(`claude invocation: ${SECRET_TEMPLATES} is missing or unreadable in the artifact`, { cause });
   }
   const mcpServers: Record<string, unknown> = Object.create(null);
   for (const name of names) {

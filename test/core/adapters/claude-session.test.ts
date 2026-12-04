@@ -53,10 +53,18 @@ const MESSAGES: [string[], string, string][] = [
   [["--system-prompt-file", "f"], "--system-prompt-file", "--system-prompt-file is set by the suit; add it to the suit's agents or rules instead"],
   [["--bare"], "--bare", "--bare skips what the suit loads; it can't be combined with a suit"],
   [["--dangerously-skip-permissions"], "--dangerously-skip-permissions", "--dangerously-skip-permissions skips the suit's permissions; change the suit's permissions instead"],
+  [["--allow-dangerously-skip-permissions"], "--allow-dangerously-skip-permissions", "--allow-dangerously-skip-permissions skips the suit's permissions; change the suit's permissions instead"],
+  [["--allow-dangerously-skip-permissions=true"], "--allow-dangerously-skip-permissions", "--allow-dangerously-skip-permissions skips the suit's permissions; change the suit's permissions instead"],
   [["--permission-mode", "bypassPermissions"], "--permission-mode bypassPermissions", "--permission-mode bypassPermissions skips the suit's permissions; change the suit's permissions instead"],
   [["--permission-mode=bypassPermissions"], "--permission-mode bypassPermissions", "--permission-mode bypassPermissions skips the suit's permissions; change the suit's permissions instead"],
   [["--resume", "abc"], "--resume", "--resume would lose the suit binding; use 'suit resume' instead"],
   [["-r"], "-r", "-r would lose the suit binding; use 'suit resume' instead"],
+  [["-r", "abc"], "-r", "-r would lose the suit binding; use 'suit resume' instead"],
+  [["-r1d2e3f4a-0000-4000-8000-000000000000"], "-r", "-r would lose the suit binding; use 'suit resume' instead"],
+  [["-r=abc"], "-r", "-r would lose the suit binding; use 'suit resume' instead"],
+  [["--resume=abc"], "--resume", "--resume would lose the suit binding; use 'suit resume' instead"],
+  [["--plugin-dir=d"], "--plugin-dir", "--plugin-dir is set by the suit; add the skill or command to the suit instead"],
+  [["--mcp-config", "a.json", "b.json"], "--mcp-config", "--mcp-config is set by the suit; add the server to the suit's mcp instead"],
   [["--continue"], "--continue", "--continue would lose the suit binding; use 'suit resume' instead"],
   [["-c"], "-c", "-c would lose the suit binding; use 'suit resume' instead"],
   [["--session-id", "abc"], "--session-id", "--session-id would lose the suit binding; use 'suit resume' instead"],
@@ -89,12 +97,24 @@ describe("claude arguments", () => {
     expect(parseClaudeArgs(["--print", "x"]).headless).toBe(true);
     expect(parseClaudeArgs(["hello"])).toEqual({ refused: [], kept: ["hello"], headless: false });
     expect(parseClaudeArgs(["--permission-mode", "plan"])).toEqual({ refused: [], kept: ["--permission-mode", "plan"], headless: false });
+    expect(parseClaudeArgs(["--permission-mode"])).toEqual({ refused: [], kept: ["--permission-mode"], headless: false });
   });
 
   it("a refused flag after -- or inside a short cluster is still refused (fail closed)", () => {
     expect(parseClaudeArgs(["--", "--settings", "x"]).refused.map((r) => r.arg)).toEqual(["--settings"]);
     expect(parseClaudeArgs(["-pc"]).refused.map((r) => r.arg)).toEqual(["-c"]);
-    expect(parseClaudeArgs(["-dp", "hi"])).toEqual({ refused: [], kept: ["-dp", "hi"], headless: true });
+    expect(parseClaudeArgs(["-pd", "hi"])).toEqual({ refused: [], kept: ["-pd", "hi"], headless: true });
+  });
+
+  it("a short alias with an attached value is read as commander reads it (-r<id>, -pr<id>, -r=<id>)", () => {
+    expect(parseClaudeArgs(["-r1d2e3f4a-0000-4000-8000-000000000000", "hi"])).toEqual({ refused: [{ arg: "-r", message: CLAUDE_REFUSED_ARGS["-r"] }], kept: ["hi"], headless: false });
+    expect(parseClaudeArgs(["-pr1d2e3f4a-0000"]).refused.map((r) => r.arg)).toEqual(["-r"]);
+    expect(parseClaudeArgs(["-r=abc"]).refused.map((r) => r.arg)).toEqual(["-r"]);
+    expect(parseClaudeArgs(["-cr"]).refused.map((r) => r.arg)).toEqual(["-c", "-r"]);
+    // -d takes a value: the rest of the token is its filter, not more aliases.
+    expect(parseClaudeArgs(["-dc"])).toEqual({ refused: [], kept: ["-dc"], headless: false });
+    // A kept cluster with -p before a value-taking alias still runs headless.
+    expect(parseClaudeArgs(["-pdapi"])).toEqual({ refused: [], kept: ["-pdapi"], headless: true });
   });
 
   it("a refused message never carries the value (inline settings may hold a secret)", () => {
