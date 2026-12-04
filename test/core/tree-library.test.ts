@@ -154,11 +154,18 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
       return st;
     }) as typeof fs.lstatSync);
     // Safety writer: a blocking open would wait for it, so the test ends either way.
-    const writer = spawn("sh", ["-c", 'sleep 3; printf z > "$0"', swap], { stdio: "ignore" });
+    const writer = spawn("sh", ["-c", 'sleep 10; printf z > "$0"', swap], { stdio: "ignore" });
     try {
       const started = Date.now();
-      expect(() => walkTree(root)).toThrow(expect.objectContaining({ path: "swap.md" }));
+      let err: unknown;
+      try {
+        walkTree(root);
+      } catch (e) {
+        err = e;
+      }
       expect(Date.now() - started).toBeLessThan(2000);
+      expect(err).toBeInstanceOf(TreeError);
+      expect(err).toMatchObject({ path: "swap.md", message: expect.stringMatching(/not a regular file/) });
     } finally {
       spy.mockRestore();
       writer.kill("SIGKILL");

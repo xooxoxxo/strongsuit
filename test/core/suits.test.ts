@@ -110,6 +110,9 @@ describe("suit store", () => {
     fs.rmSync(suitFile("c"));
     expect(() => saveSuitV2(v2("c"), read.rawHash)).toThrow(/suit 'c' changed since it was read/);
     expect(fs.existsSync(suitFile("c"))).toBe(false);
+    fs.mkdirSync(suitFile("c"));
+    expect(() => saveSuitV2(v2("c"), read.rawHash)).toThrow(/suit 'c' changed since it was read/);
+    expect(fs.statSync(suitFile("c")).isDirectory()).toBe(true);
   });
 
   it.skipIf(process.platform === "win32")("a linked suit dir is listed read-only", () => {
