@@ -281,8 +281,14 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(shape(detectHookDeps("hook:x", "jq 'unterminated"))).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
     });
 
-    it("a program inside a suit tree has no record; an empty line is unknown-form", () => {
+    // A hook line is POSIX shell text: a backslash there is an escape, so a native
+    // Windows path (C:\…) written bare is not a path to the shell. Hooks are spawned
+    // and tested on POSIX only (global constraints), so this case is too.
+    it.skipIf(process.platform === "win32")("a program inside a suit tree has no record", () => {
       expect(detectHookDeps("hook:x", `${path.join(libraryDir(), "skills", "s", "h.sh")} --y`)).toEqual([]);
+    });
+
+    it("an empty line is unknown-form", () => {
       expect(detectHookDeps("hook:x", "  ")).toMatchObject([{ status: "unknown-form" }]);
     });
   });
