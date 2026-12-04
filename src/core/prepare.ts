@@ -36,6 +36,7 @@ import { LockUnreadableError, readLockV2, type SuitLock } from "./lock.js";
 import { resolveModel } from "./manifest/model.js";
 import { ManifestError } from "./manifest/types.js";
 import { escapeText } from "./review/plan.js";
+import { inactiveLines } from "./review/review-suit.js";
 import { reviewState } from "./review/state.js";
 import { loadSnapshot, type Snapshot } from "./snapshot.js";
 import { suitFile, loadSuitDoc } from "./suits.js";
@@ -66,7 +67,9 @@ export type PrepareResult =
       parsed: ParsedArgs;
       probe: ProbeResult;
     }
-  | { ok: false; reason: "needs-review" | "blocked" | "invalid"; details: string[]; lossDigest?: string };
+  /** `suits`: the layers to review, names only; `details` keeps the messages. */
+  | { ok: false; reason: "needs-review"; details: string[]; suits: string[] }
+  | { ok: false; reason: "blocked" | "invalid"; details: string[]; lossDigest?: string };
 
 /** Why an owner whose prefetched copy fails its check is turned off. */
 export const DEP_COPY_REASON = "dependency copy missing or changed; run suit review";
@@ -80,21 +83,23 @@ const invalid = (details: string[]): PrepareResult => ({ ok: false, reason: "inv
  * snapshot's manifest (`SnapshotTamperError` throws); an unreviewed one is
  * listed in `missing` and walked through its live manifest only to find its
  * parents, so unreviewed ancestors are listed too. A live read failure is
- * listed as `"<name>: <error>"`.
+ * listed as `"<name>: <error>"`; `unreviewed` has the names alone.
  */
 function discoverLayers(
   names: string[],
   entryOf: (name: string) => SuitLock | undefined,
-): { snapshots: Record<string, Snapshot>; reviewed: string[]; missing: string[] } {
+): { snapshots: Record<string, Snapshot>; reviewed: string[]; missing: string[]; unreviewed: string[] } {
   const snapshots: Record<string, Snapshot> = Object.create(null);
   const reviewed: string[] = [];
   const missing: string[] = [];
+  const unreviewed: string[] = [];
   const seen = new Set<string>();
   const visit = (name: string): void => {
     if (seen.has(name)) return;
     seen.add(name);
     const ref = entryOf(name)?.snapshot;
     if (ref === undefined) {
+      unreviewed.push(name);
       let parents: string[] = [];
       try {
         parents = loadSuitDoc(name).manifest.extends;
@@ -111,7 +116,7 @@ function discoverLayers(
     for (const parent of snap.body.manifest.extends) visit(parent);
   };
   for (const name of names) visit(name);
-  return { snapshots, reviewed, missing };
+  return { snapshots, reviewed, missing, unreviewed };
 }
 
 /**
@@ -190,7 +195,7 @@ async function checkDeps(
     if (reason === undefined) continue;
     const { key, required } = owners.get(o)!;
     off.push({ key, reason });
-    (required || strict ? blocked : warnings).push(`${key}: ${reason}`);
+    (required || strict ? blocked : warnings).push(...inactiveLines([{ key, reason }]));
   }
   return { off, blocked, warnings };
 }
@@ -240,8 +245,8 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   }
 
   // 3 and 5. The layers, through their verified snapshots.
-  const { snapshots, reviewed, missing } = discoverLayers(names, entryOf);
-  if (missing.length > 0) return { ok: false, reason: "needs-review", details: missing };
+  const { snapshots, reviewed, missing, unreviewed } = discoverLayers(names, entryOf);
+  if (missing.length > 0) return { ok: false, reason: "needs-review", details: missing, suits: unreviewed };
 
   // 4. Live drift: warned about; the build uses the reviewed snapshots.
   // A warning even with --strict: build and launch use the verified

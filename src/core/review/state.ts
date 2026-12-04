@@ -43,6 +43,36 @@ function typeOfKey(key: string): ItemType {
   return "x";
 }
 
+/**
+ * `resolver` in `check` mode whatever staging asks for (C5): nothing is
+ * downloaded. Each owner's previous records come from `lockDeps` (the lock
+ * entry's), matched by owner.
+ */
+export function checkingResolver(resolver: IntegrityResolver, lockDeps: DepRecord[]): IntegrityResolver {
+  return {
+    resolve: (deps, opts) => {
+      const owners = new Set(deps.map((d) => d.owner));
+      return resolver.resolve(deps, { ...opts, mode: "check", previous: lockDeps.filter((d) => owners.has(d.owner)) });
+    },
+  };
+}
+
+/**
+ * A stage made in check mode (`checkingResolver`) holds an owner inactive
+ * when it needs a package the lock has no record of: a new owner, or one
+ * whose package changed. Such an owner isn't broken, it is unreviewed. The
+ * returned stage no longer holds it, so the plan lists it as new or changed
+ * (its detail shows the package unfetched); deciding it takes a review that
+ * prefetches. Other held owners stay held.
+ */
+export function unholdUnfetched(stage: Stage, lockDeps: DepRecord[]): Stage {
+  const known = new Set(lockDeps.map((d) => d.key));
+  const unfetched = (owner: string): boolean =>
+    stage.deps.some((d) => d.owner === owner && (d.kind === "npm" || d.kind === "pypi") && d.status !== "pinned" && !known.has(d.key));
+  const inactive = stage.inactive.filter((i) => !(depReason(stage.deps, i.key) !== undefined && unfetched(i.key)));
+  return inactive.length === stage.inactive.length ? stage : { ...stage, inactive };
+}
+
 /** The detail a removed item shows when the previous snapshot's plan doesn't have it. */
 const UNKNOWN_DETAIL = "(previous detail unknown)";
 
@@ -59,6 +89,11 @@ const UNKNOWN_DETAIL = "(previous detail unknown)";
  *
  * `held` names the owners the stage holds inactive: they are still listed,
  * so a pin for one is not `removed` (its pin is carried forward).
+ *
+ * A pin `via: "refused"` records an explicit no. While its item is
+ * unchanged it is decided (not pending; the review leaves the owner out); a
+ * changed one asks again. A refused item that leaves the suit is not a
+ * removal to approve: it was never part of the approved suit.
  */
 export function pendingFrom(
   items: ReviewItemV2[],
@@ -83,7 +118,7 @@ export function pendingFrom(
   }
   const live = new Set([...items.map((i) => i.key), ...held]);
   for (const key of Object.keys(pinned)) {
-    if (live.has(key)) continue;
+    if (live.has(key) || pinned[key].via === "refused") continue;
     const p = pinned[key];
     const type = typeOfKey(key);
     out.push({
@@ -151,18 +186,9 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
   if (entry?.snapshot === undefined) return { state: "unreviewed", ...empty, revision };
   const snapshot = entry.snapshot;
 
-  // C5: check mode; each owner's previous records from the lock, matched by key.
-  const lockDeps = entry.deps;
-  const checking: IntegrityResolver = {
-    resolve: (deps, opts) => {
-      const owners = new Set(deps.map((d) => d.owner));
-      return resolver.resolve(deps, { ...opts, mode: "check", previous: lockDeps.filter((d) => owners.has(d.owner)) });
-    },
-  };
-
   let stage: Stage;
   try {
-    stage = await stageSuit(name, { kind: "library" }, entry.origin.kind, checking);
+    stage = await stageSuit(name, { kind: "library" }, entry.origin.kind, checkingResolver(resolver, entry.deps));
   } catch (err) {
     // stageSuit leaves nothing behind when it throws.
     return { state: "unavailable", ...empty, unreadable: [stageProblem(err)], snapshot, revision };
@@ -180,8 +206,10 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
 
     for (const item of items) {
       if (!isPinned(item.key)) added.push(item.key);
-      // Live now but left out of the snapshot (held or refused at review):
-      // drift even when the live bytes match the carried-forward pin.
+      // An explicit no for these very bytes: left out on purpose, not drift.
+      else if (pinned[item.key].via === "refused" && pinned[item.key].hash === item.hash) continue;
+      // Live now but left out of the snapshot (held or not approved at
+      // review): drift even when the live bytes match the carried-forward pin.
       else if (pinned[item.key].hash !== item.hash || lockInactive.has(item.key)) changed.push(item.key);
     }
     const held = new Set<string>();
@@ -199,7 +227,7 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
       else added.push(i.key);
     }
     const live = new Set([...items.map((i) => i.key), ...held]);
-    for (const key of Object.keys(pinned)) if (!live.has(key)) removed.push(key);
+    for (const key of Object.keys(pinned)) if (!live.has(key) && pinned[key].via !== "refused") removed.push(key);
 
     changed.sort();
     added.sort();

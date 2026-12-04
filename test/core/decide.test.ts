@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { decide, lineDiff, type ItemState, type Pending } from "../../src/core/review/decide.js";
+import { decide, isContent, lineDiff, type ItemState, type Pending } from "../../src/core/review/decide.js";
 import { sha256Hex } from "../../src/core/hash.js";
 import type { Permissions } from "../../src/core/manifest/permissions.js";
 import type { ItemType, ReviewItemV2, RiskClass } from "../../src/core/review/plan.js";
@@ -83,9 +83,19 @@ describe("decide", () => {
     expect(d[0]).toMatchObject({ approved: false, via: "refused-noninteractive" });
   });
 
-  it("a prompt answered no is a rejection via prompt", async () => {
+  it("a prompt answered no is an explicit refusal", async () => {
     const d = await decide([p("orange")], { name: "s", origin: "remote", interactive: true, confirm: async () => false, print: () => {} });
-    expect(d[0]).toMatchObject({ approved: false, via: "prompt", state: "new" });
+    expect(d[0]).toMatchObject({ approved: false, via: "refused", state: "new" });
+  });
+
+  it("isContent: what a local suit approves on its own; for a remote suit only an optional removal", () => {
+    const file: Pending = { item: { ...item("yellow"), type: "file" }, state: "changed" };
+    const server: Pending = { item: { ...item("orange"), type: "mcp" }, state: "new" };
+    const gone: Pending = { item: { ...item("orange"), type: "mcp" }, state: "removed" };
+    const goneRestriction: Pending = { item: { ...item("red"), type: "hook", restriction: true }, state: "removed" };
+    expect([file, server, gone, goneRestriction].map((x) => isContent(x, "local"))).toEqual([true, false, true, false]);
+    expect([file, server, gone, goneRestriction].map((x) => isContent(x, "remote"))).toEqual([false, false, true, false]);
+    expect([file, server, gone, goneRestriction].map((x) => isContent(x, "unknown"))).toEqual([false, false, true, false]);
   });
 
   it("a changed item is shown as a line diff before the question", async () => {

@@ -13,28 +13,43 @@
  *   Ctrl-C included), discards the stage and leaves the lock and the
  *   previous snapshot as they were.
  * - Rejected optional hooks, file components and MCP servers are dropped and
- *   recorded inactive as "not approved". Their previous pins, and the pins of
- *   owners the stage holds inactive, are carried forward unchanged, so a
- *   refused change still shows as changed next time (`--yes` can't approve it).
+ *   recorded inactive as "not approved", one owner at a time. An owner that
+ *   runs something from a dropped tree is dropped with it (its launch
+ *   problem as the reason); a required hook that does refuses the suit.
+ * - Only an explicit no (`via: "refused"`) is pinned: while the item is
+ *   unchanged it stays out without asking again. A refusal for want of a
+ *   terminal pins nothing, so the item stays pending. Otherwise the previous
+ *   pins, and the pins of owners the stage holds inactive, are carried
+ *   forward unchanged, so an unapproved change still shows as changed next
+ *   time (`--yes` can't approve it).
  * - A review that would change nothing returns `current` without committing.
+ * - `contentOnly` (the `suit run` path, Task 14) stages in check mode, so it
+ *   never downloads, and decides only the `content` class (`isContent`).
+ *   Every other pending item keeps its pin and its approved definition from
+ *   the previous snapshot; a new owner stays out, inactive `WAITING`.
  *
  * Replaces legacy `up.ts` `reviewSuit` and the delta review in `sync.ts`.
  * An entry without pins no longer counts as "trusted local": only the lock's
  * recorded origin does, and a missing or unreadable lock never does.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import type { DepRecord } from "../deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../deps/resolve.js";
 import { canonicalJson } from "../hash.js";
 import { lockFilePath } from "../home.js";
+import { launchProblem } from "../launch-rules.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
 import type { Permissions } from "../manifest/permissions.js";
-import type { FileKind, ManifestV2 } from "../manifest/types.js";
-import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError } from "../snapshot.js";
+import type { FileKind, Harness, HookV2, ManifestV2, McpServerV2, ModelSpec } from "../manifest/types.js";
+import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError, type Snapshot } from "../snapshot.js";
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
-import { discardStage, stageSuit, type Stage, type StageSource } from "../stage.js";
-import { decide, type DecideOptions, type Pending } from "./decide.js";
+import { discardStage, stageSuit, type Stage, type StageSource, type StagedTree } from "../stage.js";
+import { treeHash, walkTree } from "../tree.js";
+import { decide, isContent, type DecideOptions, type Pending } from "./decide.js";
 import { buildPlan, escapeText, planOfSnapshot, type ReviewItemV2 } from "./plan.js";
-import { pendingFrom } from "./state.js";
+import { checkingResolver, pendingFrom, unholdUnfetched } from "./state.js";
 
 export interface ReviewSuitOptions {
   /** Where to stage from; the library by default. */
@@ -52,7 +67,19 @@ export interface ReviewSuitOptions {
   allowYoungDeps?: boolean;
   /** --update: re-resolve floating packages instead of keeping their recorded pins (D2). */
   update?: boolean;
+  /**
+   * Decide only the `content` class (files, narrowing permissions, optional
+   * removals; `isContent`) and leave every other pending item undecided: its
+   * previous pin and its approved definition from the previous snapshot are
+   * carried into the new one, and a pending new owner stays out, inactive
+   * `WAITING`. Stages in check mode: nothing is downloaded. Throws when an
+   * item has to be carried but the previous snapshot doesn't load.
+   */
+  contentOnly?: boolean;
 }
+
+/** Why a `contentOnly` review leaves a new owner out. */
+export const WAITING = "waiting for your approval";
 
 export interface ReviewOutcome {
   state: "current" | "updated";
@@ -64,17 +91,27 @@ export interface ReviewOutcome {
 }
 
 /**
+ * Inactive owners (or refused keys) as lines to print: `<key>: <reason>`,
+ * both through `escapeText`, since either can carry manifest text.
+ */
+export function inactiveLines(list: { key: string; reason: string }[]): string[] {
+  return list.map((i) => `${escapeText(i.key)}: ${escapeText(i.reason)}`);
+}
+
+/**
  * The suit was refused: the lock and the previous snapshot are unchanged.
- * Keys and reasons can carry manifest text, so the message escapes them.
+ * `keys` are raw (escape them before printing); `lines` and the message are
+ * escaped (`inactiveLines`).
  */
 export class RejectedRestrictionError extends Error {
   readonly keys: string[];
+  readonly lines: string[];
   constructor(refused: { key: string; reason: string }[]) {
-    super(
-      `suit refused; the lock and the previous snapshot are unchanged:\n  ${refused.map((r) => `${escapeText(r.key)}: ${escapeText(r.reason)}`).join("\n  ")}`,
-    );
+    const lines = inactiveLines(refused);
+    super(`suit refused; the lock and the previous snapshot are unchanged:\n  ${lines.join("\n  ")}`);
     this.name = "RejectedRestrictionError";
     this.keys = refused.map((r) => r.key);
+    this.lines = lines;
   }
 }
 
@@ -83,43 +120,141 @@ const NOT_APPROVED = "not approved";
 
 type BodyInactive = SnapshotBody["inactive"][number];
 
+/** The `settings` fields a carried `settings` item restores. */
+type SettingsFields = Pick<ManifestV2, "inherit" | "gateway" | "control_server" | "auto_swap">;
+const SETTINGS_FIELDS = ["inherit", "gateway", "control_server", "auto_swap"] as const;
+
 /**
- * The approved body: the staged manifest without every owner in `rejected`
- * or held inactive by the stage, `hookIds` filtered by the same indices
- * (order kept), deps of kept owners only, and the stage's inactive list plus
- * each rejected item as "not approved". `keep` names the trees to publish.
+ * The approved body: the staged manifest without every owner in `off` or
+ * held inactive by the stage, `hookIds` filtered by the same indices (order
+ * kept), deps of kept owners only, and the stage's inactive list plus `off`.
+ * `keep` names the trees to publish.
+ *
+ * `carry` (the `contentOnly` path) maps an item key to its previous approved
+ * definition, which replaces the staged one: `mcp:<n>` a server, `hook:<id>`
+ * a hook (already in `stage.manifest.hooks`), `x:<harness>` a whole x-block
+ * (undefined: none), `permissions`, `settings` (its fields) and `manifest`
+ * (`extends` and `model`). A carried owner takes its records from
+ * `previousDeps`, and is never left out for the stage's reason. A carried file
+ * is a key whose staged tree was already put back (`restoreTree`).
  */
-function approvedBody(stage: Stage, rejected: string[]): { body: SnapshotBody; keep: string[] } {
+function approvedBody(
+  stage: Stage,
+  off: BodyInactive[],
+  carry: Map<string, unknown> = new Map(),
+  previousDeps: DepRecord[] = [],
+): { body: SnapshotBody; keep: string[] } {
   const src = stage.manifest;
-  const off = new Set([...rejected, ...stage.inactive.map((i) => i.key)]);
+  const stageOff = stage.inactive.filter((i) => !carry.has(i.key));
+  const gone = new Set([...off.map((o) => o.key), ...stageOff.map((i) => i.key)]);
   const manifest: ManifestV2 = { ...src };
-  for (const kind of FILE_KINDS) manifest[kind] = src[kind].filter((n) => !off.has(`${kind}:${n}`));
+  for (const kind of FILE_KINDS) manifest[kind] = src[kind].filter((n) => !gone.has(`${kind}:${n}`));
   const mcp: ManifestV2["mcp"] = Object.create(null);
-  for (const n of Object.keys(src.mcp)) if (!off.has(`mcp:${n}`)) mcp[n] = src.mcp[n];
+  for (const n of Object.keys(src.mcp)) {
+    const key = `mcp:${n}`;
+    if (!gone.has(key)) mcp[n] = carry.has(key) ? (carry.get(key) as McpServerV2) : src.mcp[n];
+  }
+  // A carried server the stage took out of its manifest (a literal secret).
+  for (const [key, value] of carry) if (key.startsWith("mcp:") && !Object.hasOwn(mcp, key.slice("mcp:".length))) mcp[key.slice("mcp:".length)] = value as McpServerV2;
   manifest.mcp = mcp;
-  const keptHooks = src.hooks.map((_h, i) => i).filter((i) => !off.has(`hook:${stage.hookIds[i]}`));
-  manifest.hooks = keptHooks.map((i) => src.hooks[i]);
+  const keptHooks = src.hooks.map((_h, i) => i).filter((i) => !gone.has(`hook:${stage.hookIds[i]}`));
   const hookIds = keptHooks.map((i) => stage.hookIds[i]);
+  manifest.hooks = keptHooks.map((i) => {
+    const key = `hook:${stage.hookIds[i]}`;
+    return carry.has(key) ? (carry.get(key) as HookV2) : src.hooks[i];
+  });
+
+  const x: ManifestV2["x"] = { ...src.x };
+  for (const [key, value] of carry) {
+    if (!key.startsWith("x:")) continue;
+    const h = key.slice("x:".length) as Harness;
+    if (value === undefined) delete x[h];
+    else x[h] = value as Record<string, unknown>;
+  }
+  manifest.x = x;
+  if (carry.has("permissions")) manifest.permissions = carry.get("permissions") as Permissions;
+  if (carry.has("settings")) {
+    const was = carry.get("settings") as SettingsFields;
+    for (const f of SETTINGS_FIELDS) delete manifest[f];
+    for (const f of SETTINGS_FIELDS) if (was[f] !== undefined) Object.assign(manifest, { [f]: was[f] });
+  }
+  if (carry.has("manifest")) {
+    const was = carry.get("manifest") as { extends: string[]; model?: ModelSpec };
+    manifest.extends = was.extends;
+    delete manifest.model;
+    if (was.model !== undefined) manifest.model = was.model;
+  }
 
   const owners = new Set([...Object.keys(mcp).map((n) => `mcp:${n}`), ...hookIds.map((id) => `hook:${id}`)]);
-  const inactive: BodyInactive[] = stage.inactive.map((i) =>
+  const deps = [
+    ...stage.deps.filter((d) => owners.has(d.owner) && !carry.has(d.owner)),
+    ...previousDeps.filter((d) => owners.has(d.owner) && carry.has(d.owner)),
+  ];
+  const inactive: BodyInactive[] = stageOff.map((i) =>
     i.required === undefined ? { key: i.key, reason: i.reason } : { key: i.key, reason: i.reason, required: i.required },
   );
-  for (const key of rejected) {
-    inactive.push(key.startsWith("hook:") ? { key, reason: NOT_APPROVED, required: false } : { key, reason: NOT_APPROVED });
-  }
+  inactive.push(...off);
   const keep: string[] = [];
   for (const kind of FILE_KINDS) for (const n of manifest[kind]) if (Object.hasOwn(stage.trees, `${kind}:${n}`)) keep.push(`${kind}:${n}`);
-  return {
-    body: {
-      manifest,
-      hookIds,
-      deps: stage.deps.filter((d) => owners.has(d.owner)),
-      inactive,
-      sourceManifestHash: stage.sourceManifestHash,
-    },
-    keep,
+  return { body: { manifest, hookIds, deps, inactive, sourceManifestHash: stage.sourceManifestHash }, keep };
+}
+
+/** `key` left out as `reason`; a hook is always an optional one here. */
+function leftOut(key: string, reason: string): BodyInactive {
+  return key.startsWith("hook:") ? { key, reason, required: false } : { key, reason };
+}
+
+/**
+ * The kept owners of `body` that can't launch with only the trees in `keep`
+ * (`launchProblem`): one that runs a program, or uses a path or a cwd, in a
+ * tree that was left out.
+ */
+function launchFailures(body: SnapshotBody, keep: string[]): { key: string; reason: string; required: boolean }[] {
+  const out: { key: string; reason: string; required: boolean }[] = [];
+  const m = body.manifest;
+  const depsOf = (owner: string): DepRecord[] => body.deps.filter((d) => d.owner === owner);
+  for (const n of Object.keys(m.mcp)) {
+    const key = `mcp:${n}`;
+    const problem = launchProblem(key, { server: m.mcp[n] }, depsOf(key), keep);
+    if (problem !== undefined) out.push({ key, reason: problem, required: false });
+  }
+  m.hooks.forEach((h, i) => {
+    const key = `hook:${body.hookIds[i]}`;
+    const problem = launchProblem(key, { hook: h.command }, depsOf(key), keep);
+    if (problem !== undefined) out.push({ key, reason: problem, required: !h.optional });
+  });
+  return out;
+}
+
+/**
+ * Puts the previous snapshot's tree `from` back into the stage in place of
+ * the staged one for `key`, copied under `<stage>/carried/` (the published
+ * layout keeps the basename). Its hash must come out as the snapshot's.
+ */
+function restoreTree(stage: Stage, key: string, from: Snapshot["trees"][string]): void {
+  const single = fs.lstatSync(from.root).isFile();
+  const entries = walkTree(from.root, single ? { logicalName: path.basename(from.root) } : {});
+  const kindDir = path.join(stage.dir, "carried", from.kind);
+  fs.mkdirSync(kindDir, { recursive: true });
+  const dest = path.join(kindDir, path.basename(from.root));
+  const copyFile = (a: string, b: string, mode: string | undefined): void => {
+    fs.copyFileSync(a, b);
+    fs.chmodSync(b, mode === "755" ? 0o755 : 0o644);
   };
+  if (single) copyFile(from.root, dest, entries[0]?.mode);
+  else {
+    fs.mkdirSync(dest);
+    for (const e of entries) {
+      const to = path.join(dest, ...e.path.split("/"));
+      if (e.type === "dir") fs.mkdirSync(to);
+      else if (e.type === "symlink") fs.symlinkSync(fs.readlinkSync(path.join(from.root, ...e.path.split("/"))), to);
+      else copyFile(path.join(from.root, ...e.path.split("/")), to, e.mode);
+    }
+  }
+  const copied = walkTree(dest, single ? { logicalName: path.basename(dest) } : {});
+  if (treeHash(copied) !== from.hash) throw new Error(`${key}: the previous snapshot's tree didn't copy back unchanged`);
+  const tree: StagedTree = { kind: from.kind, name: from.name, root: dest, entries: copied, hash: from.hash };
+  stage.trees[key] = tree;
 }
 
 /** True when the snapshot loads and verifies. A missing one is republished; publishing over a tampered one is refused. */
@@ -134,7 +269,7 @@ function snapshotIntact(ref: SnapshotRef): boolean {
 }
 
 /** What the entry's previous snapshot approved, loaded once. */
-interface Previous {
+export interface Previous {
   /** Its plan by item key: the approved details (the lock holds hashes only, D7). */
   plan: Map<string, ReviewItemV2>;
   /**
@@ -143,6 +278,8 @@ interface Previous {
    * verify (then no change counts as narrowing).
    */
   permissions: Permissions | undefined;
+  /** The snapshot itself; undefined when there was none or it doesn't load. */
+  snap?: Snapshot;
   warning?: string;
 }
 
@@ -157,7 +294,7 @@ function previousOf(entry: SuitLock | undefined): Previous {
   if (entry?.snapshot === undefined) return { plan: new Map(), permissions: {} };
   try {
     const snap = loadSnapshot(entry.snapshot);
-    return { plan: new Map(planOfSnapshot(snap).map((i) => [i.key, i])), permissions: snap.body.manifest.permissions };
+    return { plan: new Map(planOfSnapshot(snap).map((i) => [i.key, i])), permissions: snap.body.manifest.permissions, snap };
   } catch (err) {
     const why = err instanceof SnapshotTamperError ? "doesn't verify" : "can't be read";
     const msg = err instanceof Error ? err.message : String(err);
@@ -166,6 +303,118 @@ function previousOf(entry: SuitLock | undefined): Previous {
 }
 
 const publicInactive = (list: BodyInactive[]): { key: string; reason: string }[] => list.map((i) => ({ key: i.key, reason: i.reason }));
+
+/** What a review or an inspection plans against the lock entry. */
+export interface Planned {
+  items: ReviewItemV2[];
+  /** Owners the stage holds inactive: still listed, their pins carried. */
+  held: string[];
+  pending: Pending[];
+  previous: Previous;
+}
+
+/**
+ * Plans `stage` and lists what is pending against `entry` (`pendingFrom`),
+ * with the previous snapshot's details, and its permissions on a live
+ * permissions change (D6). Shared by `reviewSuit` and `inspectSuit`.
+ */
+export function planAgainst(stage: Stage, entry: SuitLock | undefined): Planned {
+  const items = buildPlan(stage);
+  const held = stage.inactive.map((i) => i.key);
+  const previous = previousOf(entry);
+  const pending = pendingFrom(items, entry, held, previous.plan);
+  const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
+  if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
+  return { items, held, pending, previous };
+}
+
+/** What a `contentOnly` review keeps as it was. */
+interface Kept {
+  /** Key → previous approved definition, for `approvedBody`. */
+  carry: Map<string, unknown>;
+  /** New owners left out, inactive `WAITING`. */
+  waiting: string[];
+  /** Removed restrictions kept: their pins stay. */
+  keptRemoved: string[];
+  /** Every undecided key: one without a pin gets none. */
+  undecided: Set<string>;
+}
+
+const WHOLE_KEYS = new Set(["permissions", "settings", "manifest"]);
+
+/**
+ * The `contentOnly` rule for each undecided pending item, and for each owner
+ * the stage holds inactive: an item approved before (pinned, and the
+ * previous snapshot has it with the pinned hash) keeps that definition; a
+ * whole-suit item (`permissions`, `settings`, `manifest`, an x-block or a
+ * native hook) keeps the previous snapshot's value (none when it had none);
+ * anything else stays out, `WAITING`. Puts carried trees and removed hooks
+ * back into `stage`. Throws when the previous snapshot doesn't load, since
+ * nothing approved can then be carried (restrictions fail closed).
+ */
+function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry: SuitLock | undefined, previous: Previous): Kept {
+  const kept: Kept = { carry: new Map(), waiting: [], keptRemoved: [], undecided: new Set(undecided.map((p) => p.item.key)) };
+  if (undecided.length === 0 && held.length === 0) return kept;
+  const snap = previous.snap;
+  if (entry?.snapshot !== undefined && snap === undefined && undecided.length > 0) {
+    throw new Error(`can't keep the approved definitions: ${previous.warning ?? "the previous snapshot doesn't load"}; run suit review`);
+  }
+  const pin = (key: string): PinnedItem | undefined =>
+    entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
+  const approvedBefore = (key: string): boolean => {
+    const p = pin(key);
+    const was = previous.plan.get(key);
+    return snap !== undefined && p !== undefined && p.via !== "refused" && was !== undefined && was.hash === p.hash;
+  };
+  const m = snap?.body.manifest;
+  const carryOwner = (key: string): void => {
+    const s = snap!;
+    const colon = key.indexOf(":");
+    const kind = key.slice(0, colon);
+    const name = key.slice(colon + 1);
+    if (kind === "mcp") kept.carry.set(key, s.body.manifest.mcp[name]);
+    else if (kind === "hook") {
+      const def = s.body.manifest.hooks[s.body.hookIds.indexOf(name)];
+      kept.carry.set(key, def);
+      // A removed hook goes back where approvedBody looks for it.
+      if (!stage.hookIds.includes(name)) {
+        stage.manifest.hooks.push(def);
+        stage.hookIds.push(name);
+      }
+    } else {
+      kept.carry.set(key, undefined);
+      restoreTree(stage, key, s.trees[key]);
+    }
+  };
+
+  for (const p of undecided) {
+    const { key, type } = p.item;
+    if (WHOLE_KEYS.has(type) || type === "x" || type === "xhook") {
+      if (p.state === "removed") kept.keptRemoved.push(key);
+      const at = type === "x" || type === "xhook" ? `x:${key.split(":")[1]}` : key;
+      if (kept.carry.has(at)) continue;
+      if (type === "permissions") kept.carry.set(at, m?.permissions ?? {});
+      else if (type === "settings") {
+        const was: SettingsFields = {};
+        for (const f of SETTINGS_FIELDS) if (m?.[f] !== undefined) Object.assign(was, { [f]: m[f] });
+        kept.carry.set(at, was);
+      } else if (type === "manifest") kept.carry.set(at, m?.model === undefined ? { extends: m?.extends ?? [] } : { extends: m.extends, model: m.model });
+      else kept.carry.set(at, m?.x[at.slice("x:".length) as Harness]);
+      continue;
+    }
+    if (approvedBefore(key)) {
+      carryOwner(key);
+      if (p.state === "removed") kept.keptRemoved.push(key);
+    } else if (p.item.restriction && pin(key) !== undefined) {
+      // A required hook approved before but not found as approved: never dropped.
+      throw new Error(`${escapeText(key)}: its approved definition isn't in the previous snapshot; run suit review`);
+    } else if (p.state !== "removed") {
+      kept.waiting.push(key);
+    }
+  }
+  for (const key of held) if (!kept.carry.has(key) && approvedBefore(key)) carryOwner(key);
+  return kept;
+}
 
 /**
  * Reviews suit `name` and publishes what was approved. Throws
@@ -181,16 +430,22 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     read.state === "ok" && Object.prototype.hasOwnProperty.call(read.lock.suits, name) ? read.lock.suits[name] : undefined;
   const origin: Origin = entry?.origin ?? { kind: "unknown" };
   const revision = entry?.revision ?? null;
+  const contentOnly = opts.contentOnly === true;
+  const pinnedBefore = (key: string): PinnedItem | undefined =>
+    entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
 
-  // 2. Stage.
+  // 2. Stage. contentOnly checks dependencies, it never downloads them.
   const resolver = opts.resolver ?? defaultResolver();
+  const lockDeps = entry?.deps ?? [];
   // D2: the lock's deps go in as `previous`, so a package keeps its recorded pin.
-  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: entry?.deps ?? [] };
+  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
   if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
   if (opts.update !== undefined) stageOpts.update = opts.update;
-  const stage = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, resolver, stageOpts);
+  const staged = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, contentOnly ? checkingResolver(resolver, lockDeps) : resolver, stageOpts);
   let consumed = false;
   try {
+    // An owner held only for want of a download is pending, not broken.
+    const stage = contentOnly ? unholdUnfetched(staged, lockDeps) : staged;
     const warnings = [...stage.warnings];
 
     // C10: a restriction the stage holds inactive refuses the suit.
@@ -199,25 +454,25 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
 
     // 3. Plan, and what is pending against the lock. Owners the stage holds
     // inactive are still listed: their pins are not removed.
-    // The previous snapshot, loaded once: the approved details, and the
-    // permissions a live permissions change is compared with (D6).
-    const items = buildPlan(stage);
-    const held = stage.inactive.map((i) => i.key);
-    const previous = previousOf(entry);
+    const { items, held, pending, previous } = planAgainst(stage, entry);
     if (previous.warning !== undefined) warnings.push(previous.warning);
-    const pending = pendingFrom(items, entry, held, previous.plan);
-    const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
-    if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
+
+    // An explicit no for these very bytes stands: the item stays out, unasked.
+    const standing = items.filter((i) => pinnedBefore(i.key)?.via === "refused" && pinnedBefore(i.key)!.hash === i.hash);
+    const forced = standing.filter((i) => i.restriction || i.type === "manifest");
+    if (forced.length > 0) throw new RejectedRestrictionError(forced.map((i) => ({ key: i.key, reason: NOT_APPROVED })));
 
     // 4. Decide: one batch for a local suit, one item at a time otherwise
-    // (nothing is printed when nothing is pending).
+    // (nothing is printed when nothing is pending). contentOnly decides
+    // only the content class, which never asks.
     const decideOpts: DecideOptions = { name, origin: origin.kind };
     if (opts.yes !== undefined) decideOpts.yes = opts.yes;
     if (opts.interactive !== undefined) decideOpts.interactive = opts.interactive;
     if (opts.confirm !== undefined) decideOpts.confirm = opts.confirm;
     if (opts.confirmBatch !== undefined) decideOpts.confirmBatch = opts.confirmBatch;
     if (opts.print !== undefined) decideOpts.print = opts.print;
-    const decisions = await decide(pending, decideOpts);
+    const deciding = contentOnly ? pending.filter((p) => isContent(p, origin.kind)) : pending;
+    const decisions = await decide(deciding, decideOpts);
 
     // 5. A rejected restriction, or a rejected manifest item (ruling 19b), refuses the suit.
     const refused = decisions.filter((d) => !d.approved && (d.item.restriction || d.item.type === "manifest"));
@@ -227,37 +482,54 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       );
     }
 
-    // 6. The approved body. Only live items reach here rejected (removals of optional items are approved).
-    const rejected = decisions.filter((d) => !d.approved && d.state !== "removed").map((d) => d.item.key);
-    const { body, keep } = approvedBody(stage, rejected);
+    // 6. What contentOnly keeps as it was (no-op otherwise).
+    const kept = contentOnly ? keepUndecided(stage, pending.filter((p) => !isContent(p, origin.kind)), held, entry, previous) : undefined;
+
+    // 7. The approved body. Only live items reach here rejected (removals of
+    // optional items are approved). Then an owner that needs a tree left
+    // out goes too; a required hook that does refuses the suit.
+    const off: BodyInactive[] = [
+      ...standing.map((i) => leftOut(i.key, NOT_APPROVED)),
+      ...decisions.filter((d) => !d.approved && d.state !== "removed").map((d) => leftOut(d.item.key, NOT_APPROVED)),
+      ...(kept?.waiting ?? []).map((k) => leftOut(k, WAITING)),
+    ];
+    const carry = kept?.carry ?? new Map<string, unknown>();
+    const previousDeps = previous.snap?.body.deps ?? [];
+    let { body, keep } = approvedBody(stage, off, carry, previousDeps);
+    const failing = launchFailures(body, keep);
+    const required = failing.filter((f) => f.required);
+    if (required.length > 0) throw new RejectedRestrictionError(required.map((f) => ({ key: f.key, reason: f.reason })));
+    if (failing.length > 0) {
+      off.push(...failing.map((f) => leftOut(f.key, f.reason)));
+      ({ body, keep } = approvedBody(stage, off, carry, previousDeps));
+    }
     const inactive = publicInactive(body.inactive);
 
-    // 7. Pins: new approvals stamped now; every other pin of a key still
-    // listed (unchanged, rejected, or held inactive) carried forward as it
-    // was, so a refusal never drops a pin and --yes can't re-approve drift.
+    // 8. Pins: new approvals stamped now, an explicit no pinned as refused;
+    // every other pin of a key still listed (unchanged, not approved, held
+    // inactive, or kept by contentOnly) carried forward as it was, so --yes
+    // can't re-approve drift.
     const now = new Date().toISOString();
-    const fresh = new Map(decisions.filter((d) => d.approved && d.state !== "removed").map((d) => [d.item.key, d]));
-    const pinnedBefore = (key: string): PinnedItem | undefined =>
-      entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
+    const decided = new Map(decisions.filter((d) => d.state !== "removed").map((d) => [d.item.key, d]));
+    const out = new Set(off.map((o) => o.key));
     const pins: Record<string, PinnedItem> = Object.create(null);
     for (const item of items) {
-      const d = fresh.get(item.key);
+      const d = decided.get(item.key);
       const old = pinnedBefore(item.key);
-      if (d !== undefined) {
-        // decide never approves with "refused" or "refused-noninteractive".
+      if (d !== undefined && (d.approved || d.via === "refused")) {
         pins[item.key] = { hash: item.hash, restriction: item.restriction, approvedAt: now, via: d.via };
       } else if (old !== undefined) {
         pins[item.key] = old;
-      } else if (!rejected.includes(item.key)) {
+      } else if (!out.has(item.key) && kept?.undecided.has(item.key) !== true) {
         throw new Error(`${item.key}: neither pinned nor decided`);
       }
     }
-    for (const key of held) {
+    for (const key of [...held, ...(kept?.keptRemoved ?? [])]) {
       const old = pinnedBefore(key);
       if (old !== undefined) pins[key] = old;
     }
 
-    // 8. Nothing would change: the snapshot already holds exactly this body,
+    // 9. Nothing would change: the snapshot already holds exactly this body,
     // and the pins and inactive list are the lock's. Current; no commit.
     if (
       entry?.snapshot !== undefined &&
@@ -271,11 +543,11 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       return { state: "current", snapshot: entry.snapshot, inactive, warnings, revision: entry.revision };
     }
 
-    // 9. Publish; this consumes the stage whatever happens.
+    // 10. Publish; this consumes the stage whatever happens.
     consumed = true;
     const snapshot = publishSnapshot(stage, body, keep);
 
-    // 10. Commit. A LockConflictError propagates: another review won; run again.
+    // 11. Commit. A LockConflictError propagates: another review won; run again.
     const written = commitSuitLock(name, revision, {
       origin,
       sourceManifestHash: stage.sourceManifestHash,
@@ -288,7 +560,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
   } catch (err) {
     if (!consumed) {
       try {
-        discardStage(stage);
+        discardStage(staged);
       } catch {
         // Keep the original error.
       }

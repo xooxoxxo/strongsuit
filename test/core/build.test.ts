@@ -163,18 +163,37 @@ describe("buildSuit", () => {
     expect(() => buildSuit(resolved, snaps, { strict: true })).toThrow("mcp:a is inactive in over2");
   });
 
-  it("refuses a script whose tree comes from a different layer than the server that runs it", async () => {
+  it("a server whose script tree comes from a later layer is turned off, not the whole suit; strict refuses (parked M1 finding)", async () => {
+    writeLibraryFile("skills", "s", { "run.js": "// run\n" });
+    const script = path.join(libraryDir(), "skills", "s", "run.js");
+    const snaps = await reviewedLayers({
+      base: { yaml: `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(script)}]\n  other: {command: node}\n`, skills: { s: "base" } },
+      review: { yaml: "skills: [s]\n", skills: { s: "review" } },
+    });
+    const resolved = resolveLayers(parseLayerSpec("base+review"), snapshotLoader(snaps));
+    const why = "uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's";
+    const built = buildSuit(resolved, snaps);
+    expect(Object.keys(built.resolved.manifest.mcp)).toEqual(["other"]);
+    expect(built.deps.map((d) => d.owner)).toEqual(["mcp:other"]);
+    expect(built.inactive).toEqual([{ key: "mcp:tool", reason: why }]);
+    expect(built.clashes).toEqual(["skills:s differs between base and review; using review", `mcp:tool ${why}; turned off`]);
+    expect(Object.keys(inputOf(built).launch)).toEqual(["mcp:other"]);
+    // Strict: the differing trees are already a clash.
+    expect(() => buildSuit(resolved, snaps, { strict: true })).toThrow("skills:s differs between base and review; using review");
+  });
+
+  it("a required hook whose script tree comes from a later layer still refuses the suit", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const script = path.join(libraryDir(), "skills", "s", "run.js");
     await expect(
       builtFrom(
         {
-          base: { yaml: `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(script)}]\n`, skills: { s: "base" } },
+          base: { yaml: `skills: [s]\nhooks:\n  - {event: stop, command: ${q(`node ${shq(script)}`)}}\n`, skills: { s: "base" } },
           review: { yaml: "skills: [s]\n", skills: { s: "review" } },
         },
         "base+review",
       ),
-    ).rejects.toThrow("mcp:tool uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's");
+    ).rejects.toThrow(/^hook:\S+ uses .* in skills:s, reviewed with base's tree, but the suit uses review's$/);
   });
 });
 
@@ -454,15 +473,15 @@ describe("launch (decision Q1)", () => {
     const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x" });
     const link = path.join(outside(), "lnk");
     fs.symlinkSync(tree, link);
-    await expect(
-      builtFrom(
-        {
-          base: { yaml: `skills: [s]\nmcp:\n  a:\n    command: jq\n    cwd: ${q(link)}\n`, skills: { s: "base" } },
-          review: { yaml: "skills: [s]\n", skills: { s: "review" } },
-        },
-        "base+review",
-      ),
-    ).rejects.toThrow("mcp:a has its cwd in skills:s, reviewed with base's tree, but the suit uses review's");
+    const built = await builtFrom(
+      {
+        base: { yaml: `skills: [s]\nmcp:\n  a:\n    command: jq\n    cwd: ${q(link)}\n`, skills: { s: "base" } },
+        review: { yaml: "skills: [s]\n", skills: { s: "review" } },
+      },
+      "base+review",
+    );
+    expect(built.resolved.manifest.mcp).toEqual({});
+    expect(built.inactive).toEqual([{ key: "mcp:a", reason: "has its cwd in skills:s, reviewed with base's tree, but the suit uses review's" }]);
   });
 
   it("a hook whose first word is quoted still runs its approved path", async () => {
@@ -570,15 +589,15 @@ describe("launch (decision Q1)", () => {
 
     writeLibraryFile("skills", "s", { "data.json": "{}" });
     const data = path.join(libraryDir(), "skills", "s", "data.json");
-    await expect(
-      builtFrom(
-        {
-          base: { yaml: `skills: [s]\nmcp:\n  tool:\n    command: jq\n    args: [${q(data)}]\n`, skills: { s: "base" } },
-          review: { yaml: "skills: [s]\n", skills: { s: "review" } },
-        },
-        "base+review",
-      ),
-    ).rejects.toThrow("mcp:tool uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's");
+    const layered = await builtFrom(
+      {
+        base: { yaml: `skills: [s]\nmcp:\n  tool:\n    command: jq\n    args: [${q(data)}]\n`, skills: { s: "base" } },
+        review: { yaml: "skills: [s]\n", skills: { s: "review" } },
+      },
+      "base+review",
+    );
+    expect(layered.inactive).toEqual([{ key: "mcp:tool", reason: "uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's" }]);
+    expect(layered.resolved.manifest.mcp).toEqual({});
   });
 
   it("rewrites a script given as --opt=<path>", async () => {

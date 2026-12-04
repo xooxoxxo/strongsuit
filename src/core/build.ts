@@ -39,6 +39,7 @@ import {
   type Span,
 } from "./launch-rules.js";
 import type { FileKind, Harness, ManifestV2 } from "./manifest/types.js";
+import { escapeText } from "./review/plan.js";
 import type { Snapshot } from "./snapshot-types.js";
 
 /**
@@ -129,15 +130,16 @@ function refuseReserved(m: ManifestV2): void {
  * layer; `inactive` is the layers' inactive owners that the merged suit
  * doesn't have active. Throws when a snapshot is missing, a listed component
  * has no tree, the manifest uses a reserved `${STRONGSUIT_…}` name, or a
- * consumer uses a path or a cwd from a tree other than the one it was
- * reviewed with.
+ * required hook uses a path from a tree other than the one it was reviewed
+ * with. An MCP server or optional hook that does (a path or a cwd) is turned
+ * off instead: listed in `inactive` and as a clash (`strict` throws).
  */
 export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snapshot>, opts: { strict?: boolean } = {}): BuiltSuit {
   const snap = (layer: string): Snapshot => {
     if (!has(snapshots, layer)) throw new Error(`layer '${layer}': no reviewed snapshot`);
     return snapshots[layer];
   };
-  const m = resolved.manifest;
+  let m = resolved.manifest;
   refuseReserved(m);
 
   // Trees, from each key's origin layer.
@@ -209,16 +211,49 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
       if ("tree" in place) sameTree(owner, place.tree, `uses ${v.what} in ${place.tree}`);
     }
   };
+  // An optional owner that fails this is turned off, not the suit (the
+  // parked M1 finding): a layer clash, so --strict refuses. A required hook
+  // still refuses the suit (principle 7).
+  const turnedOff = new Map<string, string>();
+  const checkOwner = (owner: string, required: boolean, check: () => void): void => {
+    try {
+      check();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (required || !msg.startsWith(`${owner} `)) throw err;
+      const clash = `${escapeText(msg)}; turned off`;
+      if (opts.strict === true) throw new Error(clash);
+      if (!clashes.includes(clash)) clashes.push(clash);
+      turnedOff.set(owner, msg.slice(owner.length + 1));
+    }
+  };
   for (const name of Object.keys(m.mcp)) {
     const s = m.mcp[name];
     if (s.transport !== "stdio") continue;
-    if (s.cwd !== undefined) {
-      const place = cwdPlace(`mcp:${name}`, s.cwd);
-      if ("tree" in place) sameTree(`mcp:${name}`, place.tree, `has its cwd in ${place.tree}`);
-    }
-    pathsInTrees(`mcp:${name}`, { server: s });
+    checkOwner(`mcp:${name}`, false, () => {
+      if (s.cwd !== undefined) {
+        const place = cwdPlace(`mcp:${name}`, s.cwd);
+        if ("tree" in place) sameTree(`mcp:${name}`, place.tree, `has its cwd in ${place.tree}`);
+      }
+      pathsInTrees(`mcp:${name}`, { server: s });
+    });
   }
-  m.hooks.forEach((h, i) => pathsInTrees(`hook:${resolved.hookOrigins[i].id}`, { hook: h.command }));
+  m.hooks.forEach((h, i) => {
+    const owner = `hook:${resolved.hookOrigins[i].id}`;
+    checkOwner(owner, !h.optional, () => pathsInTrees(owner, { hook: h.command }));
+  });
+  if (turnedOff.size > 0) {
+    const mcp: typeof m.mcp = Object.create(null);
+    for (const n of Object.keys(m.mcp)) if (!turnedOff.has(`mcp:${n}`)) mcp[n] = m.mcp[n];
+    const keepHook = resolved.hookOrigins.map((h) => !turnedOff.has(`hook:${h.id}`));
+    resolved = {
+      ...resolved,
+      manifest: { ...m, mcp, hooks: m.hooks.filter((_, i) => keepHook[i]) },
+      hookOrigins: resolved.hookOrigins.filter((_, i) => keepHook[i]),
+    };
+    m = resolved.manifest;
+    for (let i = deps.length - 1; i >= 0; i--) if (turnedOff.has(deps[i].owner)) deps.splice(i, 1);
+  }
 
   const active = new Set(
     [...Object.keys(trees), ...Object.keys(m.mcp).map((n) => `mcp:${n}`), ...resolved.hookOrigins.map((h) => `hook:${h.id}`)].map((k) =>
@@ -243,6 +278,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
       inactiveByKey.set(i.key, { key: i.key, reason: i.reason });
     }
   }
+  for (const [key, reason] of turnedOff) inactiveByKey.set(key, { key, reason });
 
   const treeHashes: Record<string, string> = Object.create(null);
   for (const key of Object.keys(trees)) treeHashes[key] = trees[key].hash;
