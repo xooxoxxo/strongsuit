@@ -6,9 +6,8 @@
  *   Check mode (`reviewState`) never downloads: it reuses the lock's record
  *   after verifying its copy.
  * - oci images: the digest is the integrity; no prefetch, no age gate.
- * - host programs are approved by resolved path only (Q2).
- * - scripts outside the suit tree are content-hashed; inside, the
- *   component's tree hash covers them (Q2).
+ * - host programs are approved by resolved path only (Q2). A program
+ *   inside a suit tree has no record (D5): its tree hash covers it.
  *
  * Records that are not `pinned` on input (unknown forms, unpinned specs)
  * pass through unchanged. Every failure unpins the record with a reason.
@@ -17,9 +16,8 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { sha256Hex } from "../hash.js";
 import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "../home.js";
-import { ownedForms, placeUnder, segmentsBelow, within } from "../owned-path.js";
+import { expandHome, ownedForms, placeUnder } from "../owned-path.js";
 import type { DepRecord } from "./detect.js";
 import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
 
@@ -33,8 +31,6 @@ export interface DepResolveOptions {
   /** --allow-young-deps */
   allowYoungDeps?: boolean;
   now?: Date;
-  /** Component key → live library root, to recognise in-tree scripts. */
-  suitRoots: Record<string, string>;
 }
 
 export interface IntegrityResolver {
@@ -95,12 +91,13 @@ function programExts(platform: NodeJS.Platform, pathExt: string | undefined): st
 }
 
 /**
- * A program: the command itself when it names a path, else the first PATH
- * hit. On Windows a bare name is also tried with each PATHEXT suffix
- * (`node` finds `node.exe`). `launch` is that path as found (absolute,
- * links not resolved); `real` is its realpath.
+ * A program: the command itself when it names a path (`~/` expanded), else
+ * the first PATH hit. On Windows a bare name is also tried with each PATHEXT
+ * suffix (`node` finds `node.exe`). `launch` is that path as found
+ * (absolute, links not resolved); `real` is its realpath.
  */
-function findProgram(command: string, search: ProgramSearch): { launch: string; real: string } | undefined {
+function findProgram(spec: string, search: ProgramSearch): { launch: string; real: string } | undefined {
+  const command = spec.startsWith("~/") ? expandHome(spec)! : spec;
   const names = [command, ...(path.extname(command) === "" ? search.exts.map((e) => `${command}${e}`) : [])];
   const candidates = /[\\/]/.test(command)
     ? names
@@ -123,45 +120,18 @@ function findProgram(command: string, search: ProgramSearch): { launch: string; 
 export const OWNED_PROGRAM = "a program inside strongsuit's home must come from a suit tree";
 
 /**
- * `<key>/<path>` when `real` is inside one of the suit's component roots
- * (both sides real paths, compared without case on darwin and win32; the
- * deepest root wins), else undefined.
+ * Q2: a host program is approved by realpath and launched by the path it was
+ * found at. One inside the library, the dependency store or the strongsuit
+ * home is refused: a program inside a suit tree has no record at all (D5,
+ * `detectDeps`), so one found there through PATH or a link is not the
+ * tree's reviewed copy. The interpreter of a pypi environment (`addedFor`) is
+ * only looked up again: it is never launched directly.
  */
-function inTreeOf(real: string, suitRoots: Record<string, string>): string | undefined {
-  const roots = Object.entries(suitRoots)
-    .flatMap(([key, root]) => {
-      try {
-        return [[key, fs.realpathSync.native(root)] as const];
-      } catch {
-        return [];
-      }
-    })
-    .sort((a, b) => b[1].length - a[1].length);
-  for (const [key, root] of roots) {
-    if (!within(root, real)) continue;
-    const segs = segmentsBelow(root, real);
-    return `${key}/${segs.length === 0 ? path.basename(real) : segs.join("/")}`;
-  }
-  return undefined;
-}
-
-/**
- * Q2: a host program (and a script, `resolveScript`) is approved by realpath and launched by the path it was
- * found at. One that lands inside a suit tree is an in-tree script instead
- * (covered by the tree hash, run from the artifact); one inside the library,
- * the dependency store or the strongsuit home but outside the suit's trees is
- * refused. The interpreter of a pypi environment (`addedFor`) is only looked
- * up again: it is never launched directly.
- */
-function resolveHost(dep: DepRecord, search: ProgramSearch, suitRoots: Record<string, string>): DepRecord {
+function resolveHost(dep: DepRecord, search: ProgramSearch): DepRecord {
   const found = findProgram(dep.spec, search);
   if (found === undefined) return unpin(dep, "not found");
-  const { contentSha256: _h, inTree: _t, launchPath: _l, ...rest } = dep;
+  const { launchPath: _l, ...rest } = dep;
   if (dep.addedFor !== undefined) return { ...rest, resolvedPath: found.real };
-  const inTree = inTreeOf(found.real, suitRoots);
-  if (inTree !== undefined) {
-    return { ...rest, key: `dep:${dep.owner}:script:${dep.spec}`, kind: "script", resolvedPath: found.real, inTree };
-  }
   let owned: string[];
   try {
     owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
@@ -170,36 +140,6 @@ function resolveHost(dep: DepRecord, search: ProgramSearch, suitRoots: Record<st
   }
   if (placeUnder(owned, { abs: found.launch, real: found.real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
   return { ...rest, launchPath: found.launch, resolvedPath: found.real };
-}
-
-function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
-  let real: string;
-  try {
-    // native, like the suit roots in inTreeOf: on Windows the JS realpath keeps
-    // 8.3 short names (RUNNER~1), so the two forms would never compare equal.
-    real = fs.realpathSync.native(dep.spec);
-  } catch {
-    return unpin(dep, "not found");
-  }
-  if (!fs.statSync(real).isFile()) return unpin(dep, "not a file");
-  const { contentSha256: _h, inTree: _t, ...rest } = dep;
-  const inTree = inTreeOf(real, suitRoots);
-  if (inTree !== undefined) return { ...rest, resolvedPath: real, inTree };
-  // The same rule as a host program: inside strongsuit's home only from a suit tree.
-  let owned: string[];
-  try {
-    owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
-  } catch {
-    return unpin(dep, "can't check whether the script is inside strongsuit's home");
-  }
-  if (placeUnder(owned, { abs: path.resolve(dep.spec), real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
-  let bytes: Buffer;
-  try {
-    bytes = fs.readFileSync(real);
-  } catch {
-    return unpin(dep, "can't be read");
-  }
-  return { ...rest, resolvedPath: real, contentSha256: sha256Hex(bytes) };
 }
 
 /** Check mode for a package: the lock's record for the same key, if its copy verifies. */
@@ -249,10 +189,7 @@ export function defaultResolver(
         }
         switch (dep.kind) {
           case "host":
-            out[i] = resolveHost(dep, search, o.suitRoots);
-            break;
-          case "script":
-            out[i] = resolveScript(dep, o.suitRoots);
+            out[i] = resolveHost(dep, search);
             break;
           case "oci":
             out[i] = dep;
@@ -263,7 +200,7 @@ export function defaultResolver(
               out[i] = fromPrevious(dep, previous);
               if (out[i] === previous.get(dep.key)) {
                 // A carried-over host record (the interpreter) is looked up again: it must still be there.
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, search, o.suitRoots) : p);
+                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, search) : p);
               }
             } else {
               out[i] = await prefetchNpm(dep, ctx);

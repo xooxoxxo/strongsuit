@@ -82,7 +82,8 @@ class Invalid extends Error {}
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const VIAS: readonly Via[] = ["prompt", "yes", "local-origin", "refused-noninteractive"];
-const DEP_KINDS: readonly DepKind[] = ["npm", "pypi", "oci", "host", "script"];
+// D5 removed milestone 1's "script" kind: a lock that still has one is unreadable (ruling R17).
+const DEP_KINDS: readonly DepKind[] = ["npm", "pypi", "oci", "host"];
 const DEP_STATUSES: readonly DepRecord["status"][] = ["pinned", "unpinned", "unknown-form"];
 
 function fail(at: string, msg: string): never {
@@ -146,7 +147,7 @@ function validateItem(v: unknown, at: string): void {
 }
 
 /**
- * Only `contentSha256` and `artifact.treeHash` follow the 64-hex rule:
+ * Only `artifact.treeHash` follows the 64-hex rule:
  * `digest` is an oci `sha256:<hex>` and `artifact.id` is 32 characters.
  */
 function validateDep(v: unknown, at: string): void {
@@ -156,8 +157,7 @@ function validateDep(v: unknown, at: string): void {
   oneOf(d.kind, DEP_KINDS, `${at}.kind`);
   str(d.spec, `${at}.spec`);
   oneOf(d.status, DEP_STATUSES, `${at}.status`);
-  for (const k of ["name", "version", "digest", "bin", "reason", "resolvedPath", "launchPath", "inTree", "addedFor"]) optStr(d[k], `${at}.${k}`);
-  if (d.contentSha256 !== undefined) hex64(d.contentSha256, `${at}.contentSha256`);
+  for (const k of ["name", "version", "digest", "bin", "reason", "resolvedPath", "launchPath", "addedFor"]) optStr(d[k], `${at}.${k}`);
   if (d.artifact !== undefined) {
     const a = obj(d.artifact, `${at}.artifact`);
     str(a.id, `${at}.artifact.id`);

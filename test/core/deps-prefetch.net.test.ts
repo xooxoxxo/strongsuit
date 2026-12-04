@@ -18,8 +18,8 @@ describe.skipIf(!NET)("real dependency prefetch (opt-in network test)", () => {
 
   async function prefetchTwice(cmd: string, args: string[]) {
     const r = defaultResolver();
-    const first = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch", suitRoots: {} });
-    const second = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch", suitRoots: {} });
+    const first = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch" });
+    const second = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch" });
     return { first, second };
   }
 

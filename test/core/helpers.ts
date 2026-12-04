@@ -141,7 +141,7 @@ function fakeCopy(dep: DepRecord): DepRecord {
  * An IntegrityResolver without network or PATH lookups: bare host commands
  * from a fixed map (any other is `/usr/bin/<name>`), packages get a one-file
  * copy at prefetch, a path it handed out is found again in check mode, and
- * everything else (other explicit program paths, scripts, check-mode
+ * everything else (other explicit program paths, check-mode
  * packages, oci) is the real resolver's.
  */
 export const fakeResolver: IntegrityResolver = {

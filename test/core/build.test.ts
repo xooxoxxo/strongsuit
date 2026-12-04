@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
 import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { compile } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
 import { depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
 import { parseLayerSpec, resolveLayers } from "../../src/core/layers.js";
@@ -186,7 +187,7 @@ describe("buildSuit", () => {
         },
         "base+review",
       ),
-    ).rejects.toThrow("mcp:tool runs skills:s/run.js, reviewed with base's tree, but the suit uses review's");
+    ).rejects.toThrow("mcp:tool uses args[0] in skills:s, reviewed with base's tree, but the suit uses review's");
   });
 });
 
@@ -358,7 +359,7 @@ describe("launch (decision Q1)", () => {
     return builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
   }
 
-  it("runs prefetched packages from their copy, rewrites in-tree scripts, runs host programs by their approved path", async () => {
+  it("runs prefetched packages from their copy, rewrites in-tree paths, runs host programs by their approved path", async () => {
     const built = await launchSuit();
     const [scriptHook, jqHook, npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const copy = (owner: string): string => {
@@ -387,15 +388,15 @@ describe("launch (decision Q1)", () => {
     expect(Object.keys(launch)).toHaveLength(2);
   });
 
-  it("an MCP cwd inside a suit tree is taken from the artifact, and so is a script found through it", async () => {
+  it("an MCP cwd inside a suit tree is taken from the artifact, so a relative argument resolves there", async () => {
     writeLibraryFile("skills", "s", { "run.js": "// run\n" });
     const cwd = path.join(libraryDir(), "skills", "s");
     const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: ${q(path.resolve("/tmp"))}\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     const { launch } = inputFor(built);
-    expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: [`${ARTIFACT_VAR}/skills/s/run.js`], cwd: `${ARTIFACT_VAR}/skills/s` });
+    expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["run.js"], cwd: `${ARTIFACT_VAR}/skills/s` });
     expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: path.resolve("/tmp") });
-    expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["/art/skills/s/run.js"], cwd: "/art/skills/s" });
+    expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["run.js"], cwd: "/art/skills/s" });
   });
 
   it.skipIf(process.platform === "win32")("a host program found through a symlink launches by the symlink; its record keeps the realpath", async () => {
@@ -479,10 +480,26 @@ describe("launch (decision Q1)", () => {
     const yaml = `skills: [s]\nmcp:\n  a:\n    command: ${q(server)}\n    args: ['--x']\nhooks:\n  - event: stop\n    command: ${q(`${server} --y`)}\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     const [key] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
-    expect(built.deps.find((d) => d.owner === "mcp:a")).toMatchObject({ kind: "script", inTree: "skills:s/server.sh" });
+    // The tree hash approves it: no dependency record for either owner.
+    expect(built.deps.filter((d) => d.owner === "mcp:a" || d.owner === key)).toEqual([]);
+    expect(built.inactive).toEqual([]);
     const { launch } = inputFor(built);
     expect(launch["mcp:a"]).toEqual({ command: `${ARTIFACT_VAR}/skills/s/server.sh`, args: ["--x"] });
     expect(launch[key]).toEqual({ command: `'${ARTIFACT_VAR}/skills/s/server.sh' --y`, args: [] });
+  });
+
+  it.skipIf(process.platform === "win32")("a program inside a reviewed tree runs the snapshot copy, even after the live file is edited", async () => {
+    const reviewed = "#!/bin/sh\necho reviewed\n";
+    const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x", "bin/srv.sh": reviewed });
+    const live = path.join(tree, "bin", "srv.sh");
+    fs.chmodSync(live, 0o755);
+    const built = await builtFrom({ e: { yaml: `skills: [s]\nmcp:\n  x:\n    command: ${q(live)}\n`, skills: {} } }, "e");
+    fs.writeFileSync(live, "#!/bin/sh\necho edited after review\n");
+    const adapter = makeFakeAdapter();
+    const input = inputFor(built, { harness: adapter.harness, adapterVersion: adapter.adapterVersion });
+    expect(input.launch["mcp:x"].command).toBe(`${ARTIFACT_VAR}/skills/s/bin/srv.sh`);
+    const { artifactDir } = compile(input, adapter);
+    expect(fs.readFileSync(path.join(artifactDir, "skills", "s", "bin", "srv.sh"), "utf8")).toBe(reviewed);
   });
 
   it("an MCP cwd elsewhere in the library or the strongsuit home: inactive at review, refused by build", async () => {
@@ -583,7 +600,7 @@ describe("launch (decision Q1)", () => {
     expect(hookLine("npx -y hk@1.0.0 -- --q")).toBe(`${bin} -- --q`);
   });
 
-  it("fails closed: no prefetched copy, token or script not found, two npm packages, an unparseable hook", async () => {
+  it("fails closed: no prefetched copy, token not found, two npm packages, an unparseable hook", async () => {
     const built = await launchSuit();
     const m = built.resolved.manifest;
     const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
@@ -596,9 +613,6 @@ describe("launch (decision Q1)", () => {
     expect(() => inputFor(variant(built, { mcp: other }))).toThrow("mcp:gh: can't find 'gh-mcp@1.2.3' in its command");
     const two = [...built.deps, { ...ghDep, key: `${ghDep.key}-b`, spec: "b@2.0.0" }];
     expect(() => inputFor(variant(built, { deps: two }))).toThrow("mcp:gh: runs more than one npm package");
-    expect(() => inputFor(variant(built, { hookCommands: ["node /elsewhere/run.js --z"] }))).toThrow(
-      `${scriptHook}: can't find the script`,
-    );
     expect(() => inputFor(variant(built, { hookCommands: ['node "unterminated'] }))).toThrow(
       `${scriptHook}: can't rewrite the hook command (unterminated quote)`,
     );
@@ -608,12 +622,8 @@ describe("launch (decision Q1)", () => {
     const built = await launchSuit();
     const [scriptHook, , npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const odd = "we ird'$`x";
-    const deps = built.deps.map((d) => {
-      if (d.owner === npxHook && d.kind === "npm") return { ...d, artifact: { ...d.artifact!, id: odd } };
-      if (d.owner === scriptHook && d.kind === "script") return { ...d, spec: `/abs/${odd}.js`, inTree: `skills:s/${odd}.js` };
-      return d;
-    });
-    const v = variant(built, { deps, hookCommands: [`node ${shq(`/abs/${odd}.js`)} --z`] });
+    const deps = built.deps.map((d) => (d.owner === npxHook && d.kind === "npm" ? { ...d, artifact: { ...d.artifact!, id: odd } } : d));
+    const v = variant(built, { deps, hookCommands: [`node ${shq(path.join(libraryDir(), "skills", "s", `${odd}.js`))} --z`] });
     const { launch } = inputFor(v);
     expect(shWords(launch[scriptHook].command)).toEqual(["/usr/bin/node", `${ARTIFACT_VAR}/skills/s/${odd}.js`, "--z"]);
     expect(shWords(launch[npxHook].command)).toEqual([path.join(depsDir(), odd, "bin.js"), "--q"]);

@@ -270,7 +270,7 @@ describe("prepare", () => {
     expect(a.calls.compile).toBe(0);
   });
 
-  it.skipIf(process.platform === "win32")("a script outside the suit tree that changed since review turns its server off (Q2)", async () => {
+  it.skipIf(process.platform === "win32")("a script outside the suit tree isn't pinned: editing it after review leaves its server on (D5)", async () => {
     const script = path.join(outside(), "server.js");
     fs.writeFileSync(script, "// reviewed\n");
     await reviewedLocal("sc", `mcp:\n  s:\n    command: node\n    args: [${q(script)}]\n`, {});
@@ -281,8 +281,9 @@ describe("prepare", () => {
     fs.writeFileSync(script, "// injected\n");
     const r = await prepare({ ...base(), spec: "sc" });
     if (!r.ok) throw new Error(r.details.join());
-    expect(r.input.skipped.map((s) => s.key)).toEqual(["mcp:s"]);
-    expect(r.warnings).toContain(`mcp:s: script '${script}' changed since review; run suit review`);
+    expect(r.input.skipped).toEqual([]);
+    expect(Object.keys(r.input.launch)).toEqual(["mcp:s"]);
+    expect(r.warnings.join("\n")).not.toContain("changed since review");
   });
 
   it("launch and resume capabilities differ", async () => {

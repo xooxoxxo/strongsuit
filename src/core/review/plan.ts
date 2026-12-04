@@ -6,8 +6,8 @@
  * trees), never from the live library. Owners the stage holds inactive are
  * left out; `stage.inactive` itself is not touched, so later steps still see
  * them. Each item's hash is the sha256 of its detail, so anything that
- * changes what the reviewer is shown (a file, a dependency resolution, a
- * script's content) asks again.
+ * changes what the reviewer is shown (a file, the exact command, a
+ * dependency resolution) asks again (D5).
  *
  * Details are tied to bytes and can't be forged: a file header carries its
  * mode, line count, size and sha256, and every line of untrusted text (file
@@ -25,10 +25,11 @@ import path from "node:path";
 import chalk from "chalk";
 import type { DepRecord } from "../deps/detect.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
+import { commandNotes } from "../launch-rules.js";
 import { formatHookV2 } from "../manifest/hooks.js";
 import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
-import { HARNESSES } from "../manifest/types.js";
+import { HARNESSES, type McpServerV2 } from "../manifest/types.js";
 import type { Stage, StagedTree } from "../stage.js";
 
 export type ItemType = "file" | "mcp" | "hook" | "xhook" | "x" | "permissions" | "settings" | "manifest";
@@ -150,8 +151,6 @@ function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
 function depLines(d: DepRecord): string[] {
   const out = field(`dependency ${d.kind}`, d.spec);
   if (d.resolvedPath !== undefined) out.push(...field("  resolved", d.resolvedPath));
-  if (d.contentSha256 !== undefined) out.push(`  content sha256 ${d.contentSha256}`);
-  if (d.inTree !== undefined) out.push(...field("  in the suit tree at", d.inTree));
   if (d.digest !== undefined) out.push(...field("  digest", d.digest));
   if (d.artifact !== undefined) {
     out.push(...field(`  copy tree ${d.artifact.treeHash}, runs`, d.artifact.entry));
@@ -163,13 +162,27 @@ function depLines(d: DepRecord): string[] {
 }
 
 /**
- * `head`, then the owner's dependency records. A multi-line head (server JSON,
- * a hook command with a newline) goes under `label` with every line quoted.
+ * `head`, then the owner's dependency records, then `notes` (D5). A
+ * multi-line head (a hook command with a newline) goes under `label` with
+ * every line quoted.
  */
-function withDeps(label: "hook:" | "server:", head: string, owner: string, deps: DepRecord[]): string {
+function withDeps(label: string, head: string, owner: string, deps: DepRecord[], notes: string[] = []): string {
   const lines = head.includes("\n") ? [label, ...quoted(head)] : [head];
   for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
+  for (const n of notes) lines.push(...field("note:", n));
   return lines.join("\n");
+}
+
+/**
+ * An MCP server's detail (D5: the exact command is what is approved):
+ * `server: <name as JSON>`, the server in full as JSON (command, args, cwd,
+ * env names with their values as written), its records, then the review
+ * notes for its arguments. JSON escapes quotes and line ends, so every
+ * value prints on its own line and in full.
+ */
+function serverDetail(name: string, server: McpServerV2, owner: string, deps: DepRecord[]): string {
+  const notes = server.transport === "stdio" ? commandNotes(server.command, server.args, server.cwd) : [];
+  return withDeps(`server: ${JSON.stringify(name)}`, pretty(server), owner, deps, notes);
 }
 
 /** Review items for everything in the stage that isn't in `stage.inactive`. */
@@ -194,7 +207,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
 
   for (const name of Object.keys(m.mcp)) {
     const key = `mcp:${name}`;
-    push(make(key, "mcp", "orange", REASONS.mcp, withDeps("server:", pretty(m.mcp[name]), key, stage.deps), false));
+    push(make(key, "mcp", "orange", REASONS.mcp, serverDetail(name, m.mcp[name], key, stage.deps), false));
   }
 
   if (stage.hookIds.length !== m.hooks.length) {

@@ -63,7 +63,8 @@ const hostDep: DepRecord = {
   launchPath: "/home/u/venv/bin/python",
   resolvedPath: "/usr/lib/python3.12/bin/python3.12",
 };
-const scriptDep: DepRecord = {
+/** Milestone 1's `script` kind (D5 removed it). */
+const oldScriptDep = {
   key: "dep:hook:h1:script:/opt/x.sh",
   owner: "hook:h1",
   kind: "script",
@@ -123,7 +124,7 @@ describe("lock v2", () => {
       ["item via", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "bulk" } } })],
       ["item restriction", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: "no", approvedAt: "t", via: "prompt" } } })],
       ["deps not a list", lockWith({ deps: {} })],
-      ["dep contentSha256", lockWith({ deps: [{ ...scriptDep, contentSha256: "d".repeat(10) }] })],
+      ["dep kind script (D5: a milestone 1 lock)", lockWith({ deps: [oldScriptDep] })],
       ["dep treeHash", lockWith({ deps: [{ ...npmDep, artifact: { ...npmDep.artifact, treeHash: "nothex" } }] })],
       ["dep kind", lockWith({ deps: [{ ...npmDep, kind: "cargo" }] })],
       ["dep launchPath", lockWith({ deps: [{ ...hostDep, launchPath: 7 }] })],
@@ -147,7 +148,7 @@ describe("lock v2", () => {
           origin: { kind: "remote", source: "https://example.com/suits.git", ref: "main", commit: "abc" },
           sourceManifestHash: H,
           items: { "skills:s": { hash: H, detail: "d", restriction: true, approvedAt: "2026-12-01T00:00:00.000Z", via: "prompt" } },
-          deps: [ociDep, npmDep, hostDep, scriptDep],
+          deps: [ociDep, npmDep, hostDep],
           inactive: [{ key: "mcp:z", reason: "literal secret" }],
           snapshot: { suit: "a", id: "20261201-1", digest: "e".repeat(64) },
         },
@@ -172,7 +173,7 @@ describe("lock v2", () => {
       ["revision 1", { revision: 1 }],
       ["unknown origin", { origin: { kind: "unknown" } }],
       ["with items", { items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "prompt" } } }],
-      ["with deps", { deps: [scriptDep] }],
+      ["with deps", { deps: [hostDep] }],
       ["with inactive", { inactive: [{ key: "k", reason: "r" }] }],
       ["with snapshot", { snapshot: { suit: "a", id: "1", digest: H } }],
     ];

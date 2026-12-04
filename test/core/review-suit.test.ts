@@ -357,11 +357,12 @@ describe("reviewSuit", () => {
   });
 
   it("a refusal escapes control characters from the manifest in its message", async () => {
-    writeSuit("esc", 'version: 2\nname: esc\nhooks:\n  - {event: stop, command: "npx gh\\x1b[2Jhook"}\n');
+    // ESC c (a terminal reset) in a package name: no shell syntax, so the name reaches the reason.
+    writeSuit("esc", 'version: 2\nname: esc\nhooks:\n  - {event: stop, command: "npx gh\\x1bchook"}\n');
     const err = await reviewSuit("esc", quiet).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RejectedRestrictionError);
     expect((err as Error).message).not.toContain("\u001b");
-    expect((err as Error).message).toContain("\\x1b[2Jhook");
+    expect((err as Error).message).toContain("\\x1bchook");
   });
 
   it("a missing pinned snapshot is republished; a tampered one is refused and left as it is", async () => {

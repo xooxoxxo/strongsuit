@@ -24,7 +24,7 @@
  * and requires every named test to pass, so a test that already fails can't
  * count as a kill.
  *
- * Prints a Markdown table and `N/18 killed`; exits non-zero unless all are killed.
+ * Prints a Markdown table and `N/<rows> killed`; exits non-zero unless all are killed.
  *
  * Usage: node scripts/mutation-check.mjs [--only 3,7]
  */
@@ -164,14 +164,6 @@ const MUTATIONS = [
     replace: 'const state = fs.existsSync(path.join(depsDir(), a.id)) ? "ok" : "missing";',
     testFile: "test/core/deps-resolve.test.ts",
     test: "verifyDepArtifact catches a changed and a missing copy",
-  },
-  {
-    file: "src/core/deps/resolve.ts",
-    what: "drop `contentSha256` for outside scripts",
-    find: "return { ...rest, resolvedPath: real, contentSha256: sha256Hex(bytes) };",
-    replace: "return { ...rest, resolvedPath: real };",
-    testFile: "test/core/deps-resolve.test.ts",
-    test: "a script outside the suit tree is content-hashed…",
   },
   {
     file: "src/core/prepare.ts",

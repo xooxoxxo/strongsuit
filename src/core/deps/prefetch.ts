@@ -60,7 +60,7 @@ export function youngReason(name: string, version: string): string {
 
 /** The record without any resolution fields, marked unpinned. */
 export function unpin(dep: DepRecord, reason: string): DepRecord {
-  const { artifact: _a, closure: _c, ageOverride: _o, resolvedPath: _r, launchPath: _l, contentSha256: _h, inTree: _t, ...rest } = dep;
+  const { artifact: _a, closure: _c, ageOverride: _o, resolvedPath: _r, launchPath: _l, ...rest } = dep;
   return { ...rest, status: "unpinned", reason };
 }
 

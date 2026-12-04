@@ -7,7 +7,7 @@
  * `needs-review` before anything else runs); warn about live drift; resolve
  * and build from the snapshots; probe and inventory the harness; pick the
  * model; check every dependency the launch would run (prefetched copies, host
- * programs by their launch path, scripts outside the suit tree); assess and
+ * programs by their launch path); assess and
  * classify the suit as it will launch; block an untested version without a
  * native validator (anything blocked returns before compile); compile;
  * validate, with the validator the probe reported; estimate the context cost.
@@ -117,37 +117,28 @@ function modelError(err: ManifestError, resolved: ResolvedSuit, snapshots: Recor
  * - an installed program is looked up again by the path launch runs
  *   (`launchPath`, else `resolvedPath`), never through PATH: that path must
  *   still resolve to the approved realpath (Q2). A different PATH at launch
- *   changes nothing, because launch runs the absolute path;
- * - a script outside the suit tree must still have its reviewed content (Q2).
- * Scripts inside a suit tree run from the snapshot, which `loadSnapshot`
- * verified. A lookup that throws counts as a change (fail closed).
+ *   changes nothing, because launch runs the absolute path.
+ * Programs and paths inside a suit tree run from the snapshot, which
+ * `loadSnapshot` verified; files outside it aren't pinned (D5). A lookup
+ * that throws counts as a change (fail closed).
  */
 async function depProblem(records: DepRecord[], resolver: IntegrityResolver): Promise<string | undefined> {
   for (const d of records) {
     if (d.artifact !== undefined && !verifyDepArtifact(d).ok) return DEP_COPY_REASON;
   }
   for (const d of records) {
-    if (d.status !== "pinned" || d.addedFor !== undefined) continue;
     const runs = d.launchPath ?? d.resolvedPath;
-    const host = d.kind === "host" && runs !== undefined;
-    const script = d.kind === "script" && d.inTree === undefined && d.contentSha256 !== undefined;
-    if (!host && !script) continue;
-    // A host is looked up by its explicit path, so PATH plays no part.
-    const lookup: DepRecord = host ? { ...d, spec: runs! } : d;
+    if (d.status !== "pinned" || d.addedFor !== undefined || d.kind !== "host" || runs === undefined) continue;
+    // Looked up by its explicit path, so PATH plays no part.
     let again: DepRecord[];
     try {
-      again = await resolver.resolve([lookup], { mode: "check", previous: [d], suitRoots: {} });
+      again = await resolver.resolve([{ ...d, spec: runs }], { mode: "check", previous: [d] });
     } catch {
       again = [];
     }
     const now = again.length === 1 ? again[0] : undefined;
-    const same =
-      now !== undefined &&
-      now.status === "pinned" &&
-      now.kind === d.kind &&
-      now.resolvedPath === d.resolvedPath &&
-      (host || now.contentSha256 === d.contentSha256);
-    if (!same) return `${host ? "program" : "script"} '${d.spec}' changed since review; run suit review`;
+    const same = now !== undefined && now.status === "pinned" && now.kind === "host" && now.resolvedPath === d.resolvedPath;
+    if (!same) return `program '${d.spec}' changed since review; run suit review`;
   }
   return undefined;
 }

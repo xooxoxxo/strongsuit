@@ -139,14 +139,14 @@ describe("reviewState", () => {
     expect((await reviewState("g", readLockV2(), fakeResolver)).state).toBe("current");
   });
 
-  it("a changed outside script shows its owner as changed", async () => {
+  it("an edited outside script is not drift: D5 approves the command text, not the file", async () => {
     const script = path.join(outsideDir(), "outside", "srv.js");
     fs.mkdirSync(path.dirname(script), { recursive: true });
     fs.writeFileSync(script, "one");
     await reviewedLocal("sc", `mcp:\n  b: {command: node, args: [${JSON.stringify(script)}]}\n`, {});
     expect((await reviewState("sc", readLockV2(), fakeResolver)).state).toBe("current");
     fs.writeFileSync(script, "two");
-    expect(await reviewState("sc", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["mcp:b"], added: [], removed: [], unreadable: [] });
+    expect((await reviewState("sc", readLockV2(), fakeResolver)).state).toBe("current");
   });
 
   it("a component the lock lists inactive that comes back with its pinned bytes is drift", async () => {
