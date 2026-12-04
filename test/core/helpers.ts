@@ -20,20 +20,26 @@ export { makeWritableRecursive };
 export { fakeCaps, makeFakeAdapter, type DeepPartial, type FakeAdapter, type FakeAdapterOptions } from "./fixtures/fake-adapter.js";
 
 /**
- * Points STRONGSUIT_HOME at a fresh temp dir. `restore()` puts back the
- * previous value (test/setup.ts always sets one, so it is never deleted
- * unless it was unset before) and removes the dir.
+ * Points STRONGSUIT_HOME at a fresh temp dir and STRONGSUIT_CACHE at
+ * `<temp>/cache`. `restore()` puts back both previous values (test/setup.ts
+ * always sets a home, so it is never deleted unless it was unset before) and
+ * removes the dir.
  */
 export function enterTempHome(): { dir: string; restore(): void } {
   const had = Object.prototype.hasOwnProperty.call(process.env, "STRONGSUIT_HOME");
   const prev = process.env.STRONGSUIT_HOME;
+  const hadCache = Object.prototype.hasOwnProperty.call(process.env, "STRONGSUIT_CACHE");
+  const prevCache = process.env.STRONGSUIT_CACHE;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-core-"));
   process.env.STRONGSUIT_HOME = dir;
+  process.env.STRONGSUIT_CACHE = path.join(dir, "cache");
   return {
     dir,
     restore() {
       if (had) process.env.STRONGSUIT_HOME = prev;
       else delete process.env.STRONGSUIT_HOME;
+      if (hadCache) process.env.STRONGSUIT_CACHE = prevCache;
+      else delete process.env.STRONGSUIT_CACHE;
       makeWritableRecursive(dir);
       fs.rmSync(dir, { recursive: true, force: true });
     },
@@ -191,6 +197,7 @@ export async function reviewedLocal(
   const outcome = await reviewSuit(name, {
     interactive: true,
     confirm: async () => true,
+    confirmBatch: async () => true,
     print: () => {},
     resolver: fakeResolver,
     ...opts,

@@ -28,10 +28,12 @@ import { CLOSURE_CHANGED, MIN_RELEASE_AGE_DAYS } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { commandNotes, shellSpans } from "../launch-rules.js";
 import { formatHookV2 } from "../manifest/hooks.js";
-import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
+import { narrowsOrEqual, newlyGrants, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
 import { HARNESSES, type McpServerV2 } from "../manifest/types.js";
+import type { Snapshot } from "../snapshot-types.js";
 import type { Stage, StagedTree } from "../stage.js";
+import { walkTree } from "../tree.js";
 
 export type ItemType = "file" | "mcp" | "hook" | "xhook" | "x" | "permissions" | "settings" | "manifest";
 export type RiskClass = "red" | "orange" | "yellow";
@@ -74,8 +76,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 /** "limits" only when the value grants nothing an empty one doesn't and holds no `allow` or `full`. */
 function permissionsReason(p: Permissions): string {
-  const grants = p.filesystem === "full" || p.network === "allow" || p.shell === "allow";
-  return narrowsOrEqual({}, p) && !grants ? REASONS.permissionsLimit : REASONS.permissionsChange;
+  return narrowsOrEqual({}, p) && !newlyGrants({}, p) ? REASONS.permissionsLimit : REASONS.permissionsChange;
 }
 
 /** Indented JSON with keys sorted at every depth. */
@@ -303,6 +304,36 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
 
   return items;
+}
+
+/**
+ * The plan of a published snapshot: `buildPlan` over its approved manifest,
+ * trees (walked again with `walkTree`), hook ids, dependency records and
+ * inactive list. It gives the details the lock's hashes were taken from, so
+ * the lock holds hashes only (D7). The snapshot must be loaded and verified
+ * (`loadSnapshot`) first.
+ */
+export function planOfSnapshot(snap: Snapshot): ReviewItemV2[] {
+  const trees: Record<string, StagedTree> = Object.create(null);
+  for (const [key, t] of Object.entries(snap.trees)) {
+    const single = fs.lstatSync(t.root).isFile();
+    const entries = walkTree(t.root, single ? { logicalName: path.basename(t.root) } : {});
+    trees[key] = { kind: t.kind, name: t.name, root: t.root, entries, hash: t.hash };
+  }
+  const { manifest, hookIds, deps, inactive, sourceManifestHash } = snap.body;
+  const stage: Stage = {
+    dir: "",
+    suit: snap.ref.suit,
+    origin: "unknown",
+    manifest,
+    sourceManifestHash,
+    trees,
+    hookIds,
+    deps,
+    inactive: inactive.map((i) => ({ ...i })),
+    warnings: [],
+  };
+  return buildPlan(stage);
 }
 
 /**

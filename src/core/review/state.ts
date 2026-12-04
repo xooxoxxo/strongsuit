@@ -43,22 +43,43 @@ function typeOfKey(key: string): ItemType {
   return "x";
 }
 
+/** The detail a removed item shows when the previous snapshot's plan doesn't have it. */
+const UNKNOWN_DETAIL = "(previous detail unknown)";
+
 /**
  * The items to decide: `new` (not pinned), `changed` (pinned with another
- * hash; carries the approved detail), then `removed` (pinned keys the plan no
- * longer has, in lock order). A removed item keeps the pinned detail, hash and
- * `restriction`, which is all `decide` looks at for it (C25).
+ * hash), then `removed` (pinned keys the plan no longer has, in lock order).
+ * A removed item keeps the pinned hash and `restriction`, which is all
+ * `decide` looks at for it (C25).
+ *
+ * The lock holds hashes only (D7): the approved detail of a changed or
+ * removed item comes from `previous`, the plan of the entry's previous
+ * snapshot (`planOfSnapshot`), keyed by item key, and only when its hash is
+ * the pinned one. Otherwise the previous detail is unknown.
  *
  * `held` names the owners the stage holds inactive: they are still listed,
  * so a pin for one is not `removed` (its pin is carried forward).
  */
-export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined, held: Iterable<string> = []): Pending[] {
+export function pendingFrom(
+  items: ReviewItemV2[],
+  lock: SuitLock | undefined,
+  held: Iterable<string> = [],
+  previous: Map<string, ReviewItemV2> = new Map(),
+): Pending[] {
   const pinned = lock?.items ?? {};
   const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
+  /** The approved detail of pinned `key`: only one whose hash is the pin's. */
+  const approved = (key: string): string | undefined => {
+    const p = previous.get(key);
+    return p !== undefined && p.hash === pinned[key].hash ? p.detail : undefined;
+  };
   const out: Pending[] = [];
   for (const item of items) {
     if (!has(item.key)) out.push({ item, state: "new" });
-    else if (pinned[item.key].hash !== item.hash) out.push({ item, state: "changed", previousDetail: pinned[item.key].detail });
+    else if (pinned[item.key].hash !== item.hash) {
+      const before = approved(item.key);
+      out.push(before === undefined ? { item, state: "changed" } : { item, state: "changed", previousDetail: before });
+    }
   }
   const live = new Set([...items.map((i) => i.key), ...held]);
   for (const key of Object.keys(pinned)) {
@@ -66,7 +87,7 @@ export function pendingFrom(items: ReviewItemV2[], lock: SuitLock | undefined, h
     const p = pinned[key];
     const type = typeOfKey(key);
     out.push({
-      item: { key, type, risk: RISK[type], reason: "removed", detail: p.detail, hash: p.hash, restriction: p.restriction },
+      item: { key, type, risk: RISK[type], reason: "removed", detail: approved(key) ?? UNKNOWN_DETAIL, hash: p.hash, restriction: p.restriction },
       state: "removed",
     });
   }

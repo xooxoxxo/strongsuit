@@ -3,10 +3,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { DepRecord } from "../../src/core/deps/detect.js";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
-import { depsDir, lockFilePath, stagingDir } from "../../src/core/home.js";
+import { depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import { LockUnreadableError, readLockV2, recordLocalOrigin, type LockRead, type SuitLock } from "../../src/core/lock.js";
 import { publishDir } from "../../src/core/publish.js";
-import type { ReviewItemV2 } from "../../src/core/review/plan.js";
+import { loadSnapshot } from "../../src/core/snapshot.js";
+import { planOfSnapshot, type ReviewItemV2 } from "../../src/core/review/plan.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { pendingFrom, reviewState } from "../../src/core/review/state.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
@@ -159,18 +160,20 @@ describe("reviewState", () => {
   });
 
   it("a refused change reverted to its pinned bytes is still drift (the snapshot lacks it)", async () => {
-    const { roots } = await reviewedLocal("rf", "skills: [s, t]\n", { s: "s", t: "one" });
-    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "two");
-    await reviewSuit("rf", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
-    expect(entry("rf").inactive).toEqual([{ key: "skills:t", reason: "not approved" }]);
-    fs.writeFileSync(path.join(roots.t, "SKILL.md"), "one");
-    expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["skills:t"], added: [], removed: [] });
+    // A local suit approves content changes itself (D6), so the refused change is to an MCP server.
+    const body = (cmd: string): string => `skills: [s]\nmcp:\n  t: {command: ${cmd}}\n`;
+    await reviewedLocal("rf", body("jq"), { s: "s" });
+    writeSuit("rf", `version: 2\nname: rf\n${body("node")}`);
+    await reviewSuit("rf", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
+    expect(entry("rf").inactive).toEqual([{ key: "mcp:t", reason: "not approved" }]);
+    writeSuit("rf", `version: 2\nname: rf\n${body("jq")}`);
+    expect(await reviewState("rf", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: ["mcp:t"], added: [], removed: [] });
   });
 
   it("a refused new item is added", async () => {
     await reviewedLocal("ra", "skills: [s]\n", { s: "s" });
     writeSuit("ra", "version: 2\nname: ra\nskills: [s]\nmcp:\n  n: {command: jq}\n");
-    await reviewSuit("ra", { interactive: true, confirm: async () => false, print: () => {}, resolver: fakeResolver });
+    await reviewSuit("ra", { interactive: true, confirmBatch: async () => false, print: () => {}, resolver: fakeResolver });
     expect(entry("ra").inactive).toEqual([{ key: "mcp:n", reason: "not approved" }]);
     expect(await reviewState("ra", readLockV2(), fakeResolver)).toMatchObject({ state: "drifted", changed: [], added: ["mcp:n"] });
   });
@@ -294,7 +297,7 @@ describe("pendingFrom", () => {
     restriction: false,
     ...extra,
   });
-  const pin = (i: ReviewItemV2) => ({ hash: i.hash, detail: i.detail, restriction: i.restriction, approvedAt: "t", via: "prompt" as const });
+  const pin = (i: ReviewItemV2) => ({ hash: i.hash, restriction: i.restriction, approvedAt: "t", via: "prompt" as const });
 
   it("a pinned key the stage holds inactive is not removed", () => {
     const lock: SuitLock = {
@@ -311,6 +314,25 @@ describe("pendingFrom", () => {
   it("no lock entry: every item is new", () => {
     const items = [item("skills:a", "a"), item("mcp:b", "b", { type: "mcp", risk: "orange" })];
     expect(pendingFrom(items, undefined)).toEqual(items.map((i) => ({ item: i, state: "new" })));
+  });
+
+  it("without the previous snapshot's plan, a changed item's previous detail is unknown", () => {
+    const lock: SuitLock = {
+      revision: 1,
+      origin: { kind: "unknown" },
+      sourceManifestHash: "0".repeat(64),
+      items: { "skills:c": pin(item("skills:c", "c1")), "rules:gone": pin(item("rules:gone", "g")) },
+      deps: [],
+      inactive: [],
+    };
+    const out = pendingFrom([item("skills:c", "c2")], lock);
+    expect(out[0]).toEqual({ item: item("skills:c", "c2"), state: "changed" });
+    expect(out[1].state).toBe("removed");
+    expect(out[1].item.detail).toBe("(previous detail unknown)");
+    expect(out[1].item.hash).toBe(lock.items["rules:gone"].hash);
+    // A previous plan item whose hash isn't the pin's is not what was approved.
+    const other = new Map([["skills:c", item("skills:c", "c0")]]);
+    expect(pendingFrom([item("skills:c", "c2")], lock, [], other)[0].previousDetail).toBeUndefined();
   });
 
   it("unchanged items are not pending; changed carry previousDetail; removed come from pinned keys (C25)", () => {
@@ -336,7 +358,8 @@ describe("pendingFrom", () => {
       deps: [],
       inactive: [],
     };
-    const out = pendingFrom([keep, changedNew], lock);
+    const previous = new Map([changedOld, item("rules:gone", "g")].map((i) => [i.key, i]));
+    const out = pendingFrom([keep, changedNew], lock, [], previous);
     expect(out[0]).toEqual({ item: changedNew, state: "changed", previousDetail: "c1" });
     const removed = out.slice(1);
     expect(removed.every((p) => p.state === "removed" && p.previousDetail === undefined)).toBe(true);
@@ -352,5 +375,51 @@ describe("pendingFrom", () => {
     ]);
     const gone = removed[0].item;
     expect(gone).toEqual({ key: "rules:gone", type: "file", risk: "orange", reason: "removed", detail: "g", hash: lock.items["rules:gone"].hash, restriction: false });
+  });
+});
+
+describe("previous detail from the snapshot", () => {
+  useTempHome();
+
+  /** Reviews suit `r` (no origin recorded: one item at a time) approving everything; returns what was printed. */
+  async function reviewRemote(): Promise<{ printed: string[]; warnings: string[] }> {
+    const printed: string[] = [];
+    const outcome = await reviewSuit("r", { interactive: true, confirm: async () => true, print: (l) => printed.push(l), resolver: fakeResolver });
+    return { printed, warnings: outcome.warnings };
+  }
+
+  it("planOfSnapshot gives the hashes the lock pinned", async () => {
+    const { outcome } = await reviewedLocal("s", "skills: [a]\nmcp:\n  m: { command: jq }\n", { a: "A" });
+    const plan = planOfSnapshot(loadSnapshot(outcome.snapshot));
+    const pins = entry("s").items;
+    expect(plan.map((i) => i.key).sort()).toEqual(Object.keys(pins).sort());
+    for (const i of plan) expect(i.hash).toBe(pins[i.key].hash);
+  });
+
+  it("a changed remote item still shows a diff, from the previous snapshot", async () => {
+    writeLibraryFile("skills", "a", { "SKILL.md": "UNIQUE-BODY-123\n" });
+    writeSuit("r", "version: 2\nname: r\nskills: [a]\n");
+    await reviewRemote();
+    writeLibraryFile("skills", "a", { "SKILL.md": "UNIQUE-BODY-456\n" });
+    const { printed } = await reviewRemote();
+    const text = printed.join("\n");
+    expect(text).toContain("- | UNIQUE-BODY-123");
+    expect(text).toContain("+ | UNIQUE-BODY-456");
+    expect(text).not.toContain("previous detail unknown");
+  });
+
+  it("a tampered previous snapshot is a warning, and the previous detail is unknown", async () => {
+    writeLibraryFile("skills", "a", { "SKILL.md": "UNIQUE-BODY-123\n" });
+    writeSuit("r", "version: 2\nname: r\nskills: [a]\n");
+    await reviewRemote();
+    const snap = entry("r").snapshot!;
+    const file = path.join(snapshotsDir(), snap.suit, snap.id, "trees", "skills", "a", "SKILL.md");
+    makeWritableRecursive(path.join(snapshotsDir(), snap.suit, snap.id));
+    fs.writeFileSync(file, "tampered\n");
+    writeLibraryFile("skills", "a", { "SKILL.md": "UNIQUE-BODY-456\n" });
+    const { printed, warnings } = await reviewRemote();
+    expect(printed.join("\n")).toContain("previous detail unknown");
+    expect(printed.join("\n")).not.toContain("tampered");
+    expect(warnings.some((w) => w.includes("previous snapshot") && w.includes(snap.id))).toBe(true);
   });
 });

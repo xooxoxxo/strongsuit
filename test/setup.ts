@@ -14,6 +14,12 @@ if (!process.env.STRONGSUIT_HOME) {
 }
 
 /**
+ * The cache (D7) is always a fresh temp dir: an exported STRONGSUIT_CACHE
+ * would otherwise point tests at the real cache.
+ */
+process.env.STRONGSUIT_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-cache-"));
+
+/**
  * Same net for the materializer's temp root: tests must never create or sweep
  * dirs in the shared OS temp dir.
  */

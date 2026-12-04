@@ -23,7 +23,7 @@ import { parse } from "yaml";
 import { detectDeps, detectHookDeps, type DepRecord } from "./deps/detect.js";
 import type { DepResolveOptions, IntegrityResolver } from "./deps/resolve.js";
 import { sha256Hex } from "./hash.js";
-import { defaultStrongsuitHome, libraryDir, stagingDir, strongsuitHome } from "./home.js";
+import { defaultStrongsuitCache, defaultStrongsuitHome, libraryDir, stagingDir, strongsuitCache, strongsuitHome } from "./home.js";
 import { readComponent } from "./library.js";
 import { launchProblem, type LaunchTarget } from "./launch-rules.js";
 import { hookOccurrenceIds } from "./manifest/hooks.js";
@@ -363,8 +363,8 @@ export async function stageSuit(
   removeOwners(manifest, new Set(policy.inactive.map((i) => i.key)), hookIds);
 
   // 3. x-block file references (spec gap 11).
-  // The default home counts too, even when STRONGSUIT_HOME points elsewhere.
-  const owned = [loaded.suitDir, strongsuitHome(), defaultStrongsuitHome()];
+  // The default home counts too, even when STRONGSUIT_HOME points elsewhere; so does the cache (D7).
+  const owned = [loaded.suitDir, strongsuitHome(), defaultStrongsuitHome(), strongsuitCache(), defaultStrongsuitCache()];
   refuseXFileRefs(manifest, [loaded.suitDir, libraryDir()], owned, manifestFile);
 
   // 4 and 5 create files: from here on every failure removes the stage.

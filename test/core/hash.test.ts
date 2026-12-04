@@ -31,9 +31,10 @@ describe("home", () => {
   });
   it("makes a relative STRONGSUIT_HOME absolute (I7)", () => {
     process.env.STRONGSUIT_HOME = path.join("rel", "home");
+    delete process.env.STRONGSUIT_CACHE;
     expect(strongsuitHome()).toBe(path.resolve("rel", "home"));
     expect(path.isAbsolute(cacheDir())).toBe(true);
-    expect(cacheDir()).toBe(path.join(path.resolve("rel", "home"), "cache"));
+    expect(cacheDir()).toBe(path.join(path.resolve("rel", "home"), "cache", "artifacts"));
   });
   it("defaults to ~/.strongsuit", () => {
     delete process.env.STRONGSUIT_HOME;
@@ -45,8 +46,8 @@ describe("home", () => {
     expect(libraryDir()).toBe(path.join(h, "library"));
     expect(stagingDir()).toBe(path.join(h, "staging"));
     expect(snapshotsDir()).toBe(path.join(h, "snapshots"));
-    expect(cacheDir()).toBe(path.join(h, "cache"));
-    expect(depsDir()).toBe(path.join(h, "deps"));
+    expect(cacheDir()).toBe(path.join(h, "cache", "artifacts"));
+    expect(depsDir()).toBe(path.join(h, "cache", "deps"));
   });
 });
 

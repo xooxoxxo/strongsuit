@@ -6,7 +6,7 @@
  */
 
 // Home and hashing.
-export { cacheDir, depsDir, libraryDir, lockFilePath, snapshotsDir, strongsuitHome, suitsDir } from "./home.js";
+export { cacheDir, depsDir, libraryDir, lockFilePath, snapshotsDir, strongsuitCache, strongsuitHome, suitsDir } from "./home.js";
 export { canonicalJson, digestOf, sha256Hex } from "./hash.js";
 
 // Manifest v2.
@@ -68,5 +68,6 @@ export {
 export { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput, type LaunchEntry } from "./build.js";
 export { classifySupport, lossDigest, type Finding, type SupportReport } from "./support.js";
 export { SecretInOutputError, cacheKey, compile, type CompileResult } from "./compile.js";
+export { pruneCache, type PruneOptions, type PruneReport } from "./prune.js";
 export { estimateCost, formatTokens, type CostEstimate, type SchemaInventory } from "./cost.js";
 export { DEP_COPY_REASON, prepare, type PrepareInput, type PrepareResult } from "./prepare.js";

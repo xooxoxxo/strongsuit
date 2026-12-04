@@ -1,33 +1,55 @@
 /**
- * Review decisions (plan Task 15): which pending items are approved
- * automatically, which ask the owner, and which are refused.
+ * Review decisions (plan Task 15; D6 for local suits): which pending items
+ * are approved automatically, which ask the owner, and which are refused.
  *
- * Principle 7: restrictions fail closed, conveniences fail open. There is no
- * bulk path. Each item is printed in full, then decided on its own:
+ * Principle 7: restrictions fail closed, conveniences fail open. Everything
+ * printed from an item goes through `renderItem`/`escapeText`.
  *
- * - A `removed` item without `restriction` is approved automatically (taking
- *   away something optional only narrows the suit) and printed.
- * - Otherwise a prompt is needed when the item is red, orange, `changed`, a
- *   removed restriction, or the suit is not of local origin. Two conveniences
- *   skip it: `yes` covers a `new` non-red item, and local origin covers a
- *   `new` yellow item. So `--yes` never re-approves drifted content (the rule
- *   of legacy `sync.ts`/`up.ts`).
+ * In every suit, a `removed` item without `restriction` is approved
+ * automatically (taking away something optional only narrows the suit) and
+ * printed.
+ *
+ * A suit of local origin (D6) asks at most once:
+ * - A `file` item (new or changed) is approved, `via: "local-origin"`, and
+ *   printed as one line (`added skills:x`, `updated skills:x`).
+ * - A `permissions` item that grants nothing the previous verified snapshot's
+ *   permissions didn't (`narrowsOrEqual`) and newly holds no explicit `allow`
+ *   or `full` (`newlyGrants`, ruling R24) is approved, `via: "restrict-only"`.
+ *   A removed one, or one without a known previous value, is a widening.
+ * - Everything else (MCP servers, hooks, native hooks, `x:`, `settings`,
+ *   `manifest`, widening permissions, removed restrictions) goes into one
+ *   batch: each item printed in full, then one heading and one `confirmBatch`.
+ *   Yes approves all (`local-batch`), no refuses all (`refused`). With no TTY
+ *   the batch is refused (`refused-noninteractive`). `--yes` never approves a
+ *   local batch: what starts processes needs the one confirmation.
+ *
+ * A remote or unknown suit is decided one item at a time:
+ * - A prompt is needed when the item is red, orange, `changed`, or a removed
+ *   restriction. `yes` covers a `new` non-red item. So `--yes` never
+ *   re-approves drifted content (the rule of legacy `sync.ts`/`up.ts`).
  * - With no TTY, a needed prompt refuses the item and says why. It never throws.
  *
- * Everything printed from an item goes through `renderItem`/`escapeText`.
+ * A `confirm` or `confirmBatch` that throws (Ctrl-C) rejects `decide`.
  */
 
 import chalk from "chalk";
+import { narrowsOrEqual, newlyGrants, parsePermissions, type Permissions } from "../manifest/permissions.js";
 import { escapeText, renderItem, type ReviewItemV2 } from "./plan.js";
 
 export type ItemState = "new" | "changed" | "removed";
-export type Via = "prompt" | "yes" | "local-origin" | "refused-noninteractive";
+export type Via = "prompt" | "yes" | "local-origin" | "restrict-only" | "local-batch" | "refused" | "refused-noninteractive";
 
 export interface Pending {
   item: ReviewItemV2;
   state: ItemState;
   /** The detail approved before, for a `changed` item. */
   previousDetail?: string;
+  /**
+   * For a `permissions` item: the permissions of the previous verified
+   * snapshot, `{}` when there was none. Absent when unknown (the snapshot
+   * didn't load): then no permissions change counts as narrowing.
+   */
+  previousPermissions?: Permissions;
 }
 
 export interface DecisionV2 {
@@ -38,12 +60,16 @@ export interface DecisionV2 {
 }
 
 export interface DecideOptions {
+  /** The suit's name, for the batch heading. */
+  name: string;
   origin: "local" | "remote" | "unknown";
   yes?: boolean;
   /** Whether a human can answer. Defaults to whether stdin is a TTY. */
   interactive?: boolean;
   /** Asks the owner about one item. Defaults to a prompt that defaults to no. */
   confirm?: (p: Pending) => Promise<boolean>;
+  /** Asks the owner about a local suit's batch, once. Defaults to a prompt that defaults to no. */
+  confirmBatch?: (items: Pending[]) => Promise<boolean>;
   print?: (l: string) => void;
 }
 
@@ -52,6 +78,14 @@ async function defaultConfirm(p: Pending): Promise<boolean> {
   const verb = p.state === "removed" ? "Approve removing" : p.state === "changed" ? "Approve the change to" : "Approve";
   const { approved } = await inquirer.prompt<{ approved: boolean }>([
     { type: "confirm", name: "approved", message: `${verb} ${escapeText(p.item.key)}?`, default: false },
+  ]);
+  return approved;
+}
+
+async function defaultConfirmBatch(items: Pending[]): Promise<boolean> {
+  const inquirer = (await import("inquirer")).default;
+  const { approved } = await inquirer.prompt<{ approved: boolean }>([
+    { type: "confirm", name: "approved", message: items.length === 1 ? "Approve it?" : `Approve all ${items.length}?`, default: false },
   ]);
   return approved;
 }
@@ -66,19 +100,89 @@ function render(p: Pending): string {
   return renderItem(p.item);
 }
 
-/** Which convenience, if any, approves this item without a prompt. */
+const REMOVING = "approved: removing an optional item";
+
+/** Which convenience, if any, approves this item of a remote or unknown suit without a prompt. */
 function autoVia(p: Pending, opts: DecideOptions): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
   if (state !== "new") return undefined;
-  if (opts.origin === "local" && item.risk === "yellow") return "local-origin";
   if (opts.yes === true && item.risk !== "red") return "yes";
   return undefined;
+}
+
+/**
+ * True when a live `permissions` item grants nothing its previous value
+ * didn't, and holds no explicit `allow`/`full` the previous value didn't. The detail is the approved value as JSON; one that doesn't parse
+ * back, or an unknown previous value, is not narrowing (fail closed).
+ */
+function narrows(p: Pending): boolean {
+  if (p.previousPermissions === undefined) return false;
+  try {
+    const next = parsePermissions(JSON.parse(p.item.detail), "review");
+    return narrowsOrEqual(p.previousPermissions, next) && !newlyGrants(p.previousPermissions, next);
+  } catch {
+    return false;
+  }
+}
+
+/** Which rule approves this item of a local suit on its own; undefined puts it into the batch. */
+function localVia(p: Pending): Via | undefined {
+  const { item, state } = p;
+  if (state === "removed") return item.restriction ? undefined : "yes";
+  if (item.type === "file") return "local-origin";
+  if (item.type === "permissions" && narrows(p)) return "restrict-only";
+  return undefined;
+}
+
+async function decideLocal(pending: Pending[], opts: DecideOptions, print: (l: string) => void, interactive: boolean): Promise<DecisionV2[]> {
+  const out: DecisionV2[] = [];
+  const batch: number[] = [];
+  pending.forEach((p, i) => {
+    const via = localVia(p);
+    if (via === undefined) {
+      batch.push(i);
+      return;
+    }
+    if (via === "local-origin") {
+      print(`${p.state === "new" ? "added" : "updated"} ${escapeText(p.item.key)}`);
+    } else {
+      print(render(p));
+      print(chalk.dim(`  ${via === "restrict-only" ? "approved: grants nothing the previous permissions didn't" : REMOVING}`));
+    }
+    out[i] = { item: p.item, state: p.state, approved: true, via };
+  });
+  if (batch.length === 0) return out;
+
+  const items = batch.map((i) => pending[i]);
+  for (const p of items) print(render(p));
+  const suit = escapeText(opts.name);
+  let approved = false;
+  let via: Via;
+  if (!interactive) {
+    print(
+      chalk.red(
+        (items.length === 1
+          ? `Refused 1 change to suit '${suit}': it starts processes or widens permissions, and there is no interactive terminal. ` +
+            "--yes doesn't approve it. Run this again in an interactive terminal to review it."
+          : `Refused ${items.length} changes to suit '${suit}': they start processes or widen permissions, and there is no interactive terminal. ` +
+            "--yes doesn't approve them. Run this again in an interactive terminal to review them."),
+      ),
+    );
+    via = "refused-noninteractive";
+  } else {
+    print(chalk.bold(`Approve these ${items.length} changes to suit '${suit}'? They start processes or widen permissions.`));
+    approved = (await (opts.confirmBatch ?? defaultConfirmBatch)(items)) === true;
+    via = approved ? "local-batch" : "refused";
+  }
+  for (const i of batch) out[i] = { item: pending[i].item, state: pending[i].state, approved, via };
+  return out;
 }
 
 export async function decide(pending: Pending[], opts: DecideOptions): Promise<DecisionV2[]> {
   const print = opts.print ?? ((l: string) => console.log(l));
   const interactive = opts.interactive ?? Boolean(process.stdin.isTTY);
+  if (opts.origin === "local") return decideLocal(pending, opts, print, interactive);
   const confirm = opts.confirm ?? defaultConfirm;
   const out: DecisionV2[] = [];
 
@@ -86,8 +190,7 @@ export async function decide(pending: Pending[], opts: DecideOptions): Promise<D
     print(render(p));
     const via = autoVia(p, opts);
     if (via !== undefined) {
-      const why = via === "local-origin" ? "approved: new instructions in a suit you created" : p.state === "removed" ? "approved: removing an optional item" : "approved by --yes";
-      print(chalk.dim(`  ${why}`));
+      print(chalk.dim(`  ${p.state === "removed" ? REMOVING : "approved by --yes"}`));
       out.push({ item: p.item, state: p.state, approved: true, via });
       continue;
     }

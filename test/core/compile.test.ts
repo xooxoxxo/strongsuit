@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -7,7 +8,8 @@ import type { Adapter } from "../../src/core/adapter.js";
 import { compileInputHash, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { cacheKey, compile, SecretInOutputError, type CompileResult } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
-import { cacheDir, strongsuitHome } from "../../src/core/home.js";
+import { pruneCache } from "../../src/core/prune.js";
+import { cacheDir, depsDir, strongsuitCache, strongsuitHome } from "../../src/core/home.js";
 import { setReadOnlyModes } from "../../src/core/publish.js";
 import { treeHash, walkTree } from "../../src/core/tree.js";
 import { builtFrom, makeFakeAdapter, makeWritableRecursive, useTempHome } from "./helpers.js";
@@ -142,6 +144,26 @@ describe("compile", () => {
     expect(JSON.parse(fs.readFileSync(path.join(entry, "result.json"), "utf8")).args).toEqual(r.args);
     expect(badNames().length).toBe(1);
     expect(tmpNames()).toEqual([]);
+  });
+
+  it("an old entry moved aside just now gets a full day before prune removes it", async () => {
+    const a = makeFakeAdapter();
+    const input = await sampleInput();
+    const r = compile(input, a);
+    const entry = path.dirname(r.artifactDir);
+    makeWritableRecursive(entry);
+    fs.writeFileSync(path.join(entry, "result.json"), "{}");
+    setReadOnlyModes(entry);
+    const weeksAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(entry, weeksAgo, weeksAgo);
+    compile(input, a);
+    const [bad] = badNames();
+    expect(bad).toBeDefined();
+    expect(Date.now() - fs.lstatSync(path.join(cacheDir(), bad)).mtimeMs).toBeLessThan(60_000);
+    expect(pruneCache({}).removed).not.toContain(`artifacts/${bad}`);
+    expect(badNames()).toEqual([bad]);
+    expect(pruneCache({ now: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000) }).removed).toContain(`artifacts/${bad}`);
+    expect(badNames()).toEqual([]);
   });
 
   it("an entry that is a link, or has an extra file, is moved aside and never followed", async () => {
@@ -320,6 +342,49 @@ describe("compile", () => {
     expect(index[r.key].digest).toBe(treeHash(walkTree(r.artifactDir)));
     expect(Number.isNaN(Date.parse(index[r.key].lastUsed))).toBe(false);
     expect(fs.readdirSync(cacheDir()).filter((n) => n.startsWith("index.json") && n !== "index.json")).toEqual([]);
+  });
+});
+
+describe("cache location (D7)", () => {
+  useTempHome();
+  // useTempHome restores STRONGSUIT_HOME and STRONGSUIT_CACHE.
+  const xdg = process.env.XDG_CACHE_HOME;
+  afterEach(() => {
+    if (xdg === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = xdg;
+  });
+
+  it("cache dir follows STRONGSUIT_CACHE, then STRONGSUIT_HOME, then XDG", () => {
+    const home = strongsuitHome();
+    process.env.STRONGSUIT_CACHE = path.join("rel", "c");
+    process.env.XDG_CACHE_HOME = path.join(home, "xdg");
+    expect(strongsuitCache()).toBe(path.resolve("rel", "c"));
+    expect(cacheDir()).toBe(path.join(path.resolve("rel", "c"), "artifacts"));
+    expect(depsDir()).toBe(path.join(path.resolve("rel", "c"), "deps"));
+
+    delete process.env.STRONGSUIT_CACHE;
+    expect(strongsuitCache()).toBe(path.join(home, "cache"));
+
+    const saved = process.env.STRONGSUIT_HOME;
+    delete process.env.STRONGSUIT_HOME;
+    try {
+      expect(strongsuitCache()).toBe(path.join(home, "xdg", "strongsuit"));
+      delete process.env.XDG_CACHE_HOME;
+      expect(strongsuitCache()).toBe(path.join(os.homedir(), ".cache", "strongsuit"));
+    } finally {
+      process.env.STRONGSUIT_HOME = saved;
+    }
+  });
+
+  it("index.json with lastUsed sits beside the artifacts, never inside one", async () => {
+    const r = compile(await sampleInput(), makeFakeAdapter());
+    expect(cacheDir()).toBe(path.join(strongsuitCache(), "artifacts"));
+    expect(path.dirname(r.artifactDir)).toBe(path.join(cacheDir(), r.key));
+    const index = JSON.parse(fs.readFileSync(path.join(cacheDir(), "index.json"), "utf8"));
+    expect(Object.keys(index[r.key]).sort()).toEqual(["digest", "lastUsed"]);
+    const inside = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? inside(path.join(dir, e.name)) : [e.name]));
+    expect(inside(path.join(cacheDir(), r.key)).filter((n) => n.includes("index") || n.includes("lastUsed"))).toEqual([]);
   });
 });
 

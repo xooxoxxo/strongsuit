@@ -14,7 +14,7 @@ import {
   type IntegrityResolver,
   type Runner,
 } from "../../src/core/deps/resolve.js";
-import { depsDir, libraryDir } from "../../src/core/home.js";
+import { defaultStrongsuitCache, depsDir, libraryDir } from "../../src/core/home.js";
 import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
 import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
 
@@ -610,6 +610,19 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     const link = path.join(outside(), "tool");
     fs.symlinkSync(inHome, link);
     expect((await resolve(r, link, []))[0]).toMatchObject({ status: "unpinned", reason: OWNED_PROGRAM });
+    // R25: the default cache too, when STRONGSUIT_CACHE points elsewhere.
+    const xdg = process.env.XDG_CACHE_HOME;
+    try {
+      process.env.XDG_CACHE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(outside(), "xdg-")));
+      const inDefault = path.join(defaultStrongsuitCache(), "deps", "x", "tool");
+      fs.mkdirSync(path.dirname(inDefault), { recursive: true });
+      fs.writeFileSync(inDefault, "#!/bin/sh\n");
+      fs.chmodSync(inDefault, 0o755);
+      expect((await resolve(r, inDefault, []))[0]).toMatchObject({ kind: "host", status: "unpinned", reason: OWNED_PROGRAM });
+    } finally {
+      if (xdg === undefined) delete process.env.XDG_CACHE_HOME;
+      else process.env.XDG_CACHE_HOME = xdg;
+    }
   });
 
   it("host lookup: a path is used directly; a missing program is not found", async () => {

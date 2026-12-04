@@ -15,7 +15,7 @@ import {
   type Origin,
   type SuitLock,
 } from "../../src/core/lock.js";
-import { useTempHome } from "./helpers.js";
+import { reviewedLocal, useTempHome } from "./helpers.js";
 
 const H = "a".repeat(64);
 const entry = (over: Partial<Omit<SuitLock, "revision">> = {}): Omit<SuitLock, "revision"> => ({
@@ -120,9 +120,9 @@ describe("lock v2", () => {
       ["remote ref not a string", lockWith({ origin: { kind: "remote", source: "s", ref: 1 } })],
       ["short manifest hash", lockWith({ sourceManifestHash: "a".repeat(63) })],
       ["uppercase manifest hash", lockWith({ sourceManifestHash: "A".repeat(64) })],
-      ["item hash", lockWith({ items: { "skills:s": { hash: "x", detail: "d", restriction: false, approvedAt: "t", via: "prompt" } } })],
-      ["item via", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "bulk" } } })],
-      ["item restriction", lockWith({ items: { "skills:s": { hash: H, detail: "d", restriction: "no", approvedAt: "t", via: "prompt" } } })],
+      ["item hash", lockWith({ items: { "skills:s": { hash: "x", restriction: false, approvedAt: "t", via: "prompt" } } })],
+      ["item via", lockWith({ items: { "skills:s": { hash: H, restriction: false, approvedAt: "t", via: "bulk" } } })],
+      ["item restriction", lockWith({ items: { "skills:s": { hash: H, restriction: "no", approvedAt: "t", via: "prompt" } } })],
       ["deps not a list", lockWith({ deps: {} })],
       ["dep kind script (D5: a milestone 1 lock)", lockWith({ deps: [oldScriptDep] })],
       ["dep treeHash", lockWith({ deps: [{ ...npmDep, artifact: { ...npmDep.artifact, treeHash: "nothex" } }] })],
@@ -150,7 +150,7 @@ describe("lock v2", () => {
           revision: 3,
           origin: { kind: "remote", source: "https://example.com/suits.git", ref: "main", commit: "abc" },
           sourceManifestHash: H,
-          items: { "skills:s": { hash: H, detail: "d", restriction: true, approvedAt: "2026-12-01T00:00:00.000Z", via: "prompt" } },
+          items: { "skills:s": { hash: H, restriction: true, approvedAt: "2026-12-01T00:00:00.000Z", via: "prompt" } },
           deps: [
             ociDep,
             npmDep,
@@ -171,6 +171,17 @@ describe("lock v2", () => {
     expect(revisionOf(readLockV2(), "missing-suit")).toBeNull();
   });
 
+  it("the lock accepts every new via on reopen", () => {
+    const vias = ["prompt", "yes", "local-origin", "restrict-only", "local-batch", "refused", "refused-noninteractive"] as const;
+    const items: SuitLock["items"] = {};
+    for (const via of vias) items[`skills:${via}`] = { hash: H, restriction: false, approvedAt: "t", via };
+    commitSuitLock("a", null, entry({ items }));
+    const read = readLockV2();
+    expect(read.state).toBe("ok");
+    if (read.state !== "ok") return;
+    expect(Object.values(read.lock.suits.a.items).map((i) => i.via)).toEqual([...vias]);
+  });
+
   it("an empty sourceManifestHash is valid only in the pre-review local entry (C7)", () => {
     const pre = { revision: 0, origin: { kind: "local", createdBy: "migrate" }, sourceManifestHash: "", items: {}, deps: [], inactive: [] };
     writeRaw({ version: 2, suits: { a: pre } });
@@ -181,7 +192,7 @@ describe("lock v2", () => {
     const variants: [string, Record<string, unknown>][] = [
       ["revision 1", { revision: 1 }],
       ["unknown origin", { origin: { kind: "unknown" } }],
-      ["with items", { items: { "skills:s": { hash: H, detail: "d", restriction: false, approvedAt: "t", via: "prompt" } } }],
+      ["with items", { items: { "skills:s": { hash: H, restriction: false, approvedAt: "t", via: "prompt" } } }],
       ["with deps", { deps: [hostDep] }],
       ["with inactive", { inactive: [{ key: "k", reason: "r" }] }],
       ["with snapshot", { snapshot: { suit: "a", id: "1", digest: H } }],
@@ -190,6 +201,25 @@ describe("lock v2", () => {
       writeRaw({ version: 2, suits: { a: { ...pre, ...over } } });
       expect({ label, state: readLockV2().state }).toEqual({ label, state: "unreadable" });
     }
+  });
+
+  it("the lock holds no file text", async () => {
+    await reviewedLocal("s", "skills: [a]\n", { a: "UNIQUE-BODY-123" });
+    const text = fs.readFileSync(lockFilePath(), "utf8");
+    expect(text).not.toContain("UNIQUE-BODY-123");
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error(read.state);
+    expect(Object.keys(read.lock.suits.s.items["skills:a"]).sort()).toEqual(["approvedAt", "hash", "restriction", "via"]);
+  });
+
+  it("a read ignores a stored detail, and the next write drops it", () => {
+    const old = { hash: H, detail: "OLD-FILE-TEXT", restriction: false, approvedAt: "t", via: "prompt" };
+    writeRaw({ version: 2, suits: { a: { revision: 1, ...entry(), items: { "skills:s": old } }, b: { revision: 1, ...entry() } } });
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error(read.state);
+    expect(read.lock.suits.a.items["skills:s"]).toEqual({ hash: H, restriction: false, approvedAt: "t", via: "prompt" });
+    commitSuitLock("b", 1, entry());
+    expect(fs.readFileSync(lockFilePath(), "utf8")).not.toContain("OLD-FILE-TEXT");
   });
 
   it("never overwrites an unreadable lock", () => {
