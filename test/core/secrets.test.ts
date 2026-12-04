@@ -88,16 +88,9 @@ describe("parseSecretRefs", () => {
     }
   });
 
-  it("rejects a malformed ref in a hook command at manifest parse, naming the field", () => {
-    try {
-      v2m({ hooks: [{ event: "stop", command: "echo ok" }, { event: "stop", command: "run sk-abcdefghijklmnopqrstu ${}" }] });
-      expect.unreachable();
-    } catch (e) {
-      expect(e).toBeInstanceOf(ManifestError);
-      expect((e as ManifestError).field).toBe("hooks[1].command");
-      expect((e as ManifestError).message).not.toContain("sk-abcdefghijklmnopqrstu");
-    }
-    expect(v2m({ hooks: [{ event: "stop", command: "notify ${keychain:slack/bot}" }] }).hooks).toHaveLength(1);
+  it("a hook command is shell text: ${…} forms parse, never a secret-reference error (R19)", () => {
+    const commands = ["run ${}", "x ${VAR:-x}", "${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh", "notify ${keychain:slack/bot}"];
+    expect(v2m({ hooks: commands.map((command) => ({ event: "stop", command })) }).hooks.map((h) => h.command)).toEqual(commands);
   });
 });
 

@@ -6,8 +6,8 @@
  * trees), never from the live library. Owners the stage holds inactive are
  * left out; `stage.inactive` itself is not touched, so later steps still see
  * them. Each item's hash is the sha256 of its detail, so anything that
- * changes what the reviewer is shown (a file, a dependency resolution, a
- * script's content) asks again.
+ * changes what the reviewer is shown (a file, the exact command, a
+ * dependency resolution) asks again (D5).
  *
  * Details are tied to bytes and can't be forged: a file header carries its
  * mode, line count, size and sha256, and every line of untrusted text (file
@@ -24,10 +24,13 @@ import fs from "node:fs";
 import path from "node:path";
 import chalk from "chalk";
 import type { DepRecord } from "../deps/detect.js";
+import { CLOSURE_CHANGED, MIN_RELEASE_AGE_DAYS } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
+import { commandNotes, shellSpans } from "../launch-rules.js";
 import { formatHookV2 } from "../manifest/hooks.js";
+import { narrowsOrEqual, type Permissions } from "../manifest/permissions.js";
 import { serializeManifestV2 } from "../manifest/serialize.js";
-import { HARNESSES } from "../manifest/types.js";
+import { HARNESSES, type McpServerV2 } from "../manifest/types.js";
 import type { Stage, StagedTree } from "../stage.js";
 
 export type ItemType = "file" | "mcp" | "hook" | "xhook" | "x" | "permissions" | "settings" | "manifest";
@@ -57,7 +60,8 @@ const REASONS = {
   hook: "runs an arbitrary command on your machine",
   xhook: "a native hook: runs a command on your machine",
   x: "harness-native settings, passed through as written",
-  permissions: "grants tool access without prompting",
+  permissionsLimit: "limits what the agent and its subagents may do",
+  permissionsChange: "changes what the agent and its subagents may do",
   settings: "changes what the session can see, reach or swap to",
   manifest: "pulls in other suits or sets the model",
 } as const;
@@ -66,6 +70,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
   return proto === Object.prototype || proto === null;
+}
+
+/** "limits" only when the value grants nothing an empty one doesn't and holds no `allow` or `full`. */
+function permissionsReason(p: Permissions): string {
+  const grants = p.filesystem === "full" || p.network === "allow" || p.shell === "allow";
+  return narrowsOrEqual({}, p) && !grants ? REASONS.permissionsLimit : REASONS.permissionsChange;
 }
 
 /** Indented JSON with keys sorted at every depth. */
@@ -138,12 +148,31 @@ function treeDetail(t: StagedTree): { detail: string; markdownOnly: boolean } {
   return { detail: blocks.join("\n"), markdownOnly };
 }
 
-/** One block per dependency record: everything its approval rests on. */
-function depLines(d: DepRecord): string[] {
-  const out = field(`dependency ${d.kind}`, d.spec);
+/**
+ * What the manifest says about a floating package: the command's words up to
+ * and including the package (or the program it names), else all of them.
+ */
+function manifestSays(d: DepRecord, words: string[]): string {
+  const at = words.indexOf(d.bin ?? d.spec, 1);
+  return (at < 0 ? words : words.slice(0, at + 1)).join(" ");
+}
+
+/**
+ * The head line of a floating record review pinned (D2): the pin, how it was
+ * chosen and what the manifest says. A moved pin changes it.
+ */
+function floatingHead(d: DepRecord, words: string[]): string[] {
+  // The spec after the name, its extras and an `@`: empty, `latest` or a range.
+  const rest = d.spec.slice(d.name!.length).replace(/^\[[^\]]*\]/, "").replace(/^@/, "");
+  const range = rest === "" || rest === "latest" ? "" : ` matching '${rest}'`;
+  const how = `newest release${range} at least ${MIN_RELEASE_AGE_DAYS} days old`;
+  return field(`${d.kind} ${d.name} ${d.version}`, `(${how}; the manifest says '${manifestSays(d, words)}')`);
+}
+
+/** One block per dependency record: everything its approval rests on. `words`: the owner's command, for a floating record. */
+function depLines(d: DepRecord, words: string[]): string[] {
+  const out = d.floating === true && d.status === "pinned" && d.version !== undefined ? floatingHead(d, words) : field(`dependency ${d.kind}`, d.spec);
   if (d.resolvedPath !== undefined) out.push(...field("  resolved", d.resolvedPath));
-  if (d.contentSha256 !== undefined) out.push(`  content sha256 ${d.contentSha256}`);
-  if (d.inTree !== undefined) out.push(...field("  in the suit tree at", d.inTree));
   if (d.digest !== undefined) out.push(...field("  digest", d.digest));
   if (d.artifact !== undefined) {
     out.push(...field(`  copy tree ${d.artifact.treeHash}, runs`, d.artifact.entry));
@@ -151,17 +180,46 @@ function depLines(d: DepRecord): string[] {
     out.push("  install scripts not run");
   }
   if (d.ageOverride === true) out.push("  younger than 5 days: allowed by --allow-young-deps");
+  if (d.closureChange !== undefined) {
+    out.push(`  ${CLOSURE_CHANGED}`);
+    for (const a of d.closureChange.added) out.push(...field("  +", a));
+    for (const r of d.closureChange.removed) out.push(...field("  -", r));
+  }
   return out;
 }
 
+/** A hook line's words, or the line as one word when it can't be split. */
+function hookWords(command: string): string[] {
+  try {
+    return shellSpans(command).map((w) => w.text);
+  } catch {
+    return [command];
+  }
+}
+
 /**
- * `head`, then the owner's dependency records. A multi-line head (server JSON,
- * a hook command with a newline) goes under `label` with every line quoted.
+ * `head`, then the owner's dependency records, then `notes` (D5). A
+ * multi-line head (a hook command with a newline) goes under `label` with
+ * every line quoted.
  */
-function withDeps(label: "hook:" | "server:", head: string, owner: string, deps: DepRecord[]): string {
+function withDeps(label: string, head: string, owner: string, deps: DepRecord[], words: string[], notes: string[] = []): string {
   const lines = head.includes("\n") ? [label, ...quoted(head)] : [head];
-  for (const d of deps) if (d.owner === owner) lines.push(...depLines(d));
+  for (const d of deps) if (d.owner === owner) lines.push(...depLines(d, words));
+  for (const n of notes) lines.push(...field("note:", n));
   return lines.join("\n");
+}
+
+/**
+ * An MCP server's detail (D5: the exact command is what is approved):
+ * `server: <name as JSON>`, the server in full as JSON (command, args, cwd,
+ * env names with their values as written), its records, then the review
+ * notes for its arguments. JSON escapes quotes and line ends, so every
+ * value prints on its own line and in full.
+ */
+function serverDetail(name: string, server: McpServerV2, owner: string, deps: DepRecord[]): string {
+  const notes = server.transport === "stdio" ? commandNotes(server.command, server.args, server.cwd) : [];
+  const words = server.transport === "stdio" ? [server.command, ...server.args] : [];
+  return withDeps(`server: ${JSON.stringify(name)}`, pretty(server), owner, deps, words, notes);
 }
 
 /** Review items for everything in the stage that isn't in `stage.inactive`. */
@@ -186,7 +244,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
 
   for (const name of Object.keys(m.mcp)) {
     const key = `mcp:${name}`;
-    push(make(key, "mcp", "orange", REASONS.mcp, withDeps("server:", pretty(m.mcp[name]), key, stage.deps), false));
+    push(make(key, "mcp", "orange", REASONS.mcp, serverDetail(name, m.mcp[name], key, stage.deps), false));
   }
 
   if (stage.hookIds.length !== m.hooks.length) {
@@ -194,7 +252,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
   m.hooks.forEach((h, i) => {
     const key = `hook:${stage.hookIds[i]}`;
-    push(make(key, "hook", "red", REASONS.hook, withDeps("hook:", formatHookV2(h), key, stage.deps), !h.optional));
+    push(make(key, "hook", "red", REASONS.hook, withDeps("hook:", formatHookV2(h), key, stage.deps, hookWords(h.command)), !h.optional));
   });
 
   for (const h of HARNESSES) {
@@ -226,7 +284,7 @@ export function buildPlan(stage: Stage): ReviewItemV2[] {
   }
 
   if (Object.keys(m.permissions).length > 0) {
-    push(make("permissions", "permissions", "red", REASONS.permissions, pretty(m.permissions), true));
+    push(make("permissions", "permissions", "red", permissionsReason(m.permissions), pretty(m.permissions), true));
   }
 
   const settings: string[] = [];

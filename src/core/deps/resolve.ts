@@ -6,35 +6,59 @@
  *   Check mode (`reviewState`) never downloads: it reuses the lock's record
  *   after verifying its copy.
  * - oci images: the digest is the integrity; no prefetch, no age gate.
- * - host programs are approved by resolved path only (Q2).
- * - scripts outside the suit tree are content-hashed; inside, the
- *   component's tree hash covers them (Q2).
+ * - host programs are approved by resolved path only (Q2). A program
+ *   inside a suit tree has no record (D5): its tree hash covers it.
  *
- * Records that are not `pinned` on input (unknown forms, unpinned specs)
- * pass through unchanged. Every failure unpins the record with a reason.
+ * D2: the lock pins. A `floating` package (no exact version in the
+ * manifest) is resolved at its first review to the newest release at least
+ * 5 days old and recorded `pinned`. A later review reuses the lock's record
+ * for the same key (pinned or floating) while its copy verifies; `update`
+ * re-resolves floating records instead. A copy that no longer verifies is
+ * repaired: the same request is fetched again, limited to the recorded
+ * top-level publish time plus one second. The same dependency set keeps the
+ * record as it was; a different one replaces it and names the change
+ * (CLOSURE_CHANGED), so the review asks again.
+ *
+ * Records that are neither `pinned` nor `floating` on input (unknown forms,
+ * unpinned specs) pass through unchanged. Every failure unpins the record
+ * with a reason.
  */
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { sha256Hex } from "../hash.js";
 import { defaultStrongsuitHome, depsDir, libraryDir, strongsuitHome } from "../home.js";
-import { ownedForms, placeUnder, segmentsBelow, within } from "../owned-path.js";
+import { expandHome, ownedForms, placeUnder } from "../owned-path.js";
 import type { DepRecord } from "./detect.js";
-import { checkCopy, prefetchNpm, prefetchPypi, unpin, type Fetcher, type PrefetchContext, type Runner } from "./prefetch.js";
+import {
+  checkCopy,
+  prefetchNpm,
+  prefetchPypi,
+  unpin,
+  type Fetcher,
+  type PrefetchContext,
+  type PrefetchOptions,
+  type Runner,
+} from "./prefetch.js";
 
 export { INSTALL_SCRIPTS_NOTE, MIN_RELEASE_AGE_DAYS, type Fetcher, type Runner } from "./prefetch.js";
 
 export interface DepResolveOptions {
   /** `prefetch` at review; `check` in reviewState (no downloads). */
   mode: "prefetch" | "check";
-  /** The lock's records for this owner, matched by `key` (check mode). */
+  /**
+   * The lock's records, matched by `key`. Check mode reuses them; prefetch
+   * mode reuses a package's record while its copy verifies, and repairs it
+   * when it doesn't.
+   */
   previous?: DepRecord[];
+  /** --update: re-resolve floating records instead of reusing previous ones. */
+  update?: boolean;
+  /** Receives warnings (a failed --update that kept the recorded pin). */
+  warn?: (message: string) => void;
   /** --allow-young-deps */
   allowYoungDeps?: boolean;
   now?: Date;
-  /** Component key → live library root, to recognise in-tree scripts. */
-  suitRoots: Record<string, string>;
 }
 
 export interface IntegrityResolver {
@@ -43,6 +67,9 @@ export interface IntegrityResolver {
 }
 
 const NOT_PREFETCHED = "not prefetched yet; run suit review";
+
+/** The review detail of a repaired record whose dependency set differs from the recorded one. */
+export const CLOSURE_CHANGED = "its dependency set changed when it was fetched again; review it";
 const COPY_ID = /^[0-9a-f]{32}$/;
 
 /**
@@ -95,12 +122,13 @@ function programExts(platform: NodeJS.Platform, pathExt: string | undefined): st
 }
 
 /**
- * A program: the command itself when it names a path, else the first PATH
- * hit. On Windows a bare name is also tried with each PATHEXT suffix
- * (`node` finds `node.exe`). `launch` is that path as found (absolute,
- * links not resolved); `real` is its realpath.
+ * A program: the command itself when it names a path (`~/` expanded), else
+ * the first PATH hit. On Windows a bare name is also tried with each PATHEXT
+ * suffix (`node` finds `node.exe`). `launch` is that path as found
+ * (absolute, links not resolved); `real` is its realpath.
  */
-function findProgram(command: string, search: ProgramSearch): { launch: string; real: string } | undefined {
+function findProgram(spec: string, search: ProgramSearch): { launch: string; real: string } | undefined {
+  const command = spec.startsWith("~/") ? expandHome(spec)! : spec;
   const names = [command, ...(path.extname(command) === "" ? search.exts.map((e) => `${command}${e}`) : [])];
   const candidates = /[\\/]/.test(command)
     ? names
@@ -123,45 +151,18 @@ function findProgram(command: string, search: ProgramSearch): { launch: string; 
 export const OWNED_PROGRAM = "a program inside strongsuit's home must come from a suit tree";
 
 /**
- * `<key>/<path>` when `real` is inside one of the suit's component roots
- * (both sides real paths, compared without case on darwin and win32; the
- * deepest root wins), else undefined.
+ * Q2: a host program is approved by realpath and launched by the path it was
+ * found at. One inside the library, the dependency store or the strongsuit
+ * home is refused: a program inside a suit tree has no record at all (D5,
+ * `detectDeps`), so one found there through PATH or a link is not the
+ * tree's reviewed copy. The interpreter of a pypi environment (`addedFor`) is
+ * only looked up again: it is never launched directly.
  */
-function inTreeOf(real: string, suitRoots: Record<string, string>): string | undefined {
-  const roots = Object.entries(suitRoots)
-    .flatMap(([key, root]) => {
-      try {
-        return [[key, fs.realpathSync.native(root)] as const];
-      } catch {
-        return [];
-      }
-    })
-    .sort((a, b) => b[1].length - a[1].length);
-  for (const [key, root] of roots) {
-    if (!within(root, real)) continue;
-    const segs = segmentsBelow(root, real);
-    return `${key}/${segs.length === 0 ? path.basename(real) : segs.join("/")}`;
-  }
-  return undefined;
-}
-
-/**
- * Q2: a host program (and a script, `resolveScript`) is approved by realpath and launched by the path it was
- * found at. One that lands inside a suit tree is an in-tree script instead
- * (covered by the tree hash, run from the artifact); one inside the library,
- * the dependency store or the strongsuit home but outside the suit's trees is
- * refused. The interpreter of a pypi environment (`addedFor`) is only looked
- * up again: it is never launched directly.
- */
-function resolveHost(dep: DepRecord, search: ProgramSearch, suitRoots: Record<string, string>): DepRecord {
+function resolveHost(dep: DepRecord, search: ProgramSearch): DepRecord {
   const found = findProgram(dep.spec, search);
   if (found === undefined) return unpin(dep, "not found");
-  const { contentSha256: _h, inTree: _t, launchPath: _l, ...rest } = dep;
+  const { launchPath: _l, ...rest } = dep;
   if (dep.addedFor !== undefined) return { ...rest, resolvedPath: found.real };
-  const inTree = inTreeOf(found.real, suitRoots);
-  if (inTree !== undefined) {
-    return { ...rest, key: `dep:${dep.owner}:script:${dep.spec}`, kind: "script", resolvedPath: found.real, inTree };
-  }
   let owned: string[];
   try {
     owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
@@ -172,34 +173,82 @@ function resolveHost(dep: DepRecord, search: ProgramSearch, suitRoots: Record<st
   return { ...rest, launchPath: found.launch, resolvedPath: found.real };
 }
 
-function resolveScript(dep: DepRecord, suitRoots: Record<string, string>): DepRecord {
-  let real: string;
-  try {
-    // native, like the suit roots in inTreeOf: on Windows the JS realpath keeps
-    // 8.3 short names (RUNNER~1), so the two forms would never compare equal.
-    real = fs.realpathSync.native(dep.spec);
-  } catch {
-    return unpin(dep, "not found");
+type Closure = NonNullable<DepRecord["closure"]>;
+
+/** A record a review resolves: pinned, or floating (resolved to a pin). */
+const resolvable = (d: DepRecord): boolean => d.status === "pinned" || d.status === "floating";
+
+/** PEP 503 name normalization (npm names are compared as they are). */
+const pypiName = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, "-");
+
+/** `name@version` lines added and removed between two dependency sets (an integrity change counts as both), or undefined when equal. */
+function closureChange(before: Closure, after: Closure): DepRecord["closureChange"] {
+  const id = (c: Closure[number]) => `${c.name}@${c.version} ${c.integrity}`;
+  const had = new Set(before.map(id));
+  const has = new Set(after.map(id));
+  const added = after.filter((c) => !had.has(id(c))).map((c) => `${c.name}@${c.version}`);
+  const removed = before.filter((c) => !has.has(id(c))).map((c) => `${c.name}@${c.version}`);
+  return added.length + removed.length === 0 ? undefined : { added, removed };
+}
+
+/**
+ * The newest publish time of the recorded top-level packages (`prev`, one
+ * environment), as found in the recorded dependency set; the newest of the
+ * whole set when one is not there.
+ */
+function topPublishedAt(prev: DepRecord[]): number | undefined {
+  const closure = prev[0].closure!;
+  // Nothing recorded to date the repair by: the caller fails closed.
+  if (closure.length === 0) return undefined;
+  const norm = (d: DepRecord, n: string) => (d.kind === "pypi" ? pypiName(n) : n);
+  const times = prev.map((p) => closure.find((c) => norm(p, c.name) === norm(p, p.name!) && c.version === p.version)?.publishedAt);
+  const all = times.every((t) => t !== undefined) ? (times as string[]) : closure.map((c) => c.publishedAt);
+  return Math.max(...all.map((t) => Date.parse(t)));
+}
+
+/**
+ * Prefetch mode for one environment's records (`group`: one npm record, or
+ * every pypi record of an owner). `fetch` prefetches them, returning the
+ * records then any added ones (the interpreter); `carried` gives the added
+ * records of a reused environment.
+ */
+async function prefetchGroup(
+  group: DepRecord[],
+  previous: Map<string, DepRecord>,
+  update: boolean,
+  fetch: (deps: DepRecord[], opts: PrefetchOptions) => Promise<DepRecord[]>,
+  carried: (prev: DepRecord[]) => DepRecord[],
+  warn: (message: string) => void,
+): Promise<DepRecord[]> {
+  const found = group.map((d) => previous.get(d.key));
+  const usable = found.every((p) => p !== undefined && p.status === "pinned" && p.artifact !== undefined && p.version !== undefined && p.closure !== undefined);
+  if (!usable) return fetch(group, {});
+  const prev = found as DepRecord[];
+  const n = group.length;
+  /** Fresh records that resolved to exactly the recorded ones keep the recorded records (with the new copy). */
+  const settle = (fresh: DepRecord[]): DepRecord[] => {
+    if (fresh.slice(0, n).some((r) => r.status !== "pinned")) return fresh;
+    const change = closureChange(prev[0].closure!, fresh[0].closure!);
+    if (change === undefined && fresh.slice(0, n).every((r, i) => r.version === prev[i].version)) {
+      return [...prev.map((p, i) => ({ ...p, artifact: fresh[i].artifact! })), ...fresh.slice(n)];
+    }
+    return change === undefined ? fresh : [...fresh.slice(0, n).map((r) => ({ ...r, closureChange: change })), ...fresh.slice(n)];
+  };
+  if (update && group.some((d) => d.status === "floating")) {
+    const fresh = await fetch(group, {});
+    // Principle 7: --update is a convenience. When it fails, the recorded pin stays, if its copy still verifies.
+    if (fresh.slice(0, n).some((r) => r.status !== "pinned") && verifyDepArtifact(prev[0]).ok) {
+      for (const p of prev) if (p.floating === true) warn(`--update couldn't resolve ${p.kind} '${p.name}'; keeping the reviewed pin ${p.version}`);
+      return [...prev, ...carried(prev)];
+    }
+    // A moved pin is a new resolution: no change list. The same pin is settled like a repair.
+    return fresh.slice(0, n).every((r, i) => r.version === prev[i].version) ? settle(fresh) : fresh;
   }
-  if (!fs.statSync(real).isFile()) return unpin(dep, "not a file");
-  const { contentSha256: _h, inTree: _t, ...rest } = dep;
-  const inTree = inTreeOf(real, suitRoots);
-  if (inTree !== undefined) return { ...rest, resolvedPath: real, inTree };
-  // The same rule as a host program: inside strongsuit's home only from a suit tree.
-  let owned: string[];
-  try {
-    owned = ownedForms([libraryDir(), depsDir(), strongsuitHome(), defaultStrongsuitHome()]);
-  } catch {
-    return unpin(dep, "can't check whether the script is inside strongsuit's home");
-  }
-  if (placeUnder(owned, { abs: path.resolve(dep.spec), real }) !== undefined) return unpin(dep, OWNED_PROGRAM);
-  let bytes: Buffer;
-  try {
-    bytes = fs.readFileSync(real);
-  } catch {
-    return unpin(dep, "can't be read");
-  }
-  return { ...rest, resolvedPath: real, contentSha256: sha256Hex(bytes) };
+  if (verifyDepArtifact(prev[0]).ok) return [...prev, ...carried(prev)];
+  // Repair: the same request, limited to what was published when the recorded version was.
+  const top = topPublishedAt(prev);
+  if (top === undefined) return group.map((d) => unpin(d, "the lock records no dependency set for this package; its copy can't be repaired"));
+  return settle(await fetch(group, { before: new Date(top + 1000) }));
 }
 
 /** Check mode for a package: the lock's record for the same key, if its copy verifies. */
@@ -233,6 +282,11 @@ export function defaultResolver(
         if (!added.some((a) => a.key === r.key)) added.push(r);
       };
       const pypiGroups = new Map<string, number[]>();
+      /** The added records (the interpreter) of a reused environment; a host record is looked up again. */
+      const carried = (prev: DepRecord[]): DepRecord[] =>
+        (o.previous ?? []).filter((p) => p.addedFor === prev[0].key).map((p) => (p.kind === "host" ? resolveHost(p, search) : p));
+      const update = o.update === true;
+      const warn = o.warn ?? (() => {});
 
       for (let i = 0; i < deps.length; i++) {
         const dep = deps[i];
@@ -243,16 +297,13 @@ export function defaultResolver(
           pypiGroups.set(dep.owner, g);
           continue;
         }
-        if (dep.status !== "pinned") {
+        if (!resolvable(dep)) {
           out[i] = dep;
           continue;
         }
         switch (dep.kind) {
           case "host":
-            out[i] = resolveHost(dep, search, o.suitRoots);
-            break;
-          case "script":
-            out[i] = resolveScript(dep, o.suitRoots);
+            out[i] = resolveHost(dep, search);
             break;
           case "oci":
             out[i] = dep;
@@ -261,12 +312,10 @@ export function defaultResolver(
           case "pypi":
             if (o.mode === "check") {
               out[i] = fromPrevious(dep, previous);
-              if (out[i] === previous.get(dep.key)) {
-                // A carried-over host record (the interpreter) is looked up again: it must still be there.
-                for (const p of o.previous ?? []) if (p.addedFor === dep.key) addOnce(p.kind === "host" ? resolveHost(p, search, o.suitRoots) : p);
-              }
+              // A carried-over host record (the interpreter) is looked up again: it must still be there.
+              if (out[i] === previous.get(dep.key)) for (const p of carried([dep])) addOnce(p);
             } else {
-              out[i] = await prefetchNpm(dep, ctx);
+              [out[i]] = await prefetchGroup([dep], previous, update, async (g, po) => [await prefetchNpm(g[0], ctx, po)], () => [], warn);
             }
             break;
         }
@@ -274,16 +323,16 @@ export function defaultResolver(
 
       for (const idx of pypiGroups.values()) {
         const group = idx.map((i) => deps[i]);
-        const blocker = group.find((d) => d.status !== "pinned");
+        const blocker = group.find((d) => !resolvable(d));
         if (blocker !== undefined) {
           for (const i of idx) {
-            out[i] = deps[i].status === "pinned"
+            out[i] = resolvable(deps[i])
               ? unpin(deps[i], `shares an environment with '${blocker.spec}', which is not pinned`)
               : deps[i];
           }
           continue;
         }
-        const resolved = await prefetchPypi(group, ctx);
+        const resolved = await prefetchGroup(group, previous, update, (g, po) => prefetchPypi(g, ctx, po), carried, warn);
         idx.forEach((i, k) => (out[i] = resolved[k]));
         for (const extra of resolved.slice(group.length)) addOnce(extra);
       }

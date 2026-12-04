@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
-import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
+import { depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
+import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
+import { CLOSURE_CHANGED, defaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
+import type { Pending } from "../../src/core/review/decide.js";
 import { LockConflictError, LockUnreadableError, readLockV2, type SuitLock } from "../../src/core/lock.js";
 import { hookOccurrenceIds } from "../../src/core/manifest/hooks.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../src/core/review/review-suit.js";
@@ -229,13 +231,13 @@ describe("reviewSuit", () => {
   it("a required hook held inactive by an unpinned dependency refuses the suit (C10)", async () => {
     await reviewedLocal("dep", "", {});
     const before = lockBytes();
-    writeSuit("dep", "version: 2\nname: dep\nhooks:\n  - {event: stop, command: npx gh-hook}\n");
+    writeSuit("dep", "version: 2\nname: dep\nhooks:\n  - {event: stop, command: npx gh-hook@next}\n");
     const err = await reviewSuit("dep", { ...quiet, interactive: true, confirm: async () => true }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RejectedRestrictionError);
     expect((err as Error).message).toContain("unpinned");
     expect(lockBytes().equals(before)).toBe(true);
     // The same hook as optional is only held inactive, with its reason.
-    writeSuit("dep", "version: 2\nname: dep\nhooks:\n  - {event: stop, command: npx gh-hook, optional: true}\n");
+    writeSuit("dep", "version: 2\nname: dep\nhooks:\n  - {event: stop, command: npx gh-hook@next, optional: true}\n");
     const out = await reviewSuit("dep", quiet);
     expect(out.inactive).toEqual([{ key: expect.stringMatching(/^hook:/), reason: expect.stringContaining("unpinned") }]);
     expect(loadSnapshot(out.snapshot).body.manifest.hooks).toEqual([]);
@@ -357,11 +359,12 @@ describe("reviewSuit", () => {
   });
 
   it("a refusal escapes control characters from the manifest in its message", async () => {
-    writeSuit("esc", 'version: 2\nname: esc\nhooks:\n  - {event: stop, command: "npx gh\\x1b[2Jhook"}\n');
+    // ESC c (a terminal reset) in a package name: no shell syntax, so the name reaches the reason.
+    writeSuit("esc", 'version: 2\nname: esc\nhooks:\n  - {event: stop, command: "npx gh\\x1bchook"}\n');
     const err = await reviewSuit("esc", quiet).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RejectedRestrictionError);
     expect((err as Error).message).not.toContain("\u001b");
-    expect((err as Error).message).toContain("\\x1b[2Jhook");
+    expect((err as Error).message).toContain("\\x1bchook");
   });
 
   it("a missing pinned snapshot is republished; a tampered one is refused and left as it is", async () => {
@@ -381,5 +384,109 @@ describe("reviewSuit", () => {
     expect(lockBytes().equals(before)).toBe(true);
     expect(fs.readFileSync(path.join(dir, "trees", "skills", "s", "SKILL.md"), "utf8")).toBe("tampered");
     expect(staged()).toEqual([]);
+  });
+
+  describe("floating packages and repairs (D2)", () => {
+    const SERVERS = {
+      npm: "mcp:\n  s:\n    command: npx\n    args: [-y, pkg]\n",
+      pypi: "mcp:\n  s:\n    command: uvx\n    args: [pkg]\n",
+    } as const;
+    const resolverOf = (reg: FakeRegistry): IntegrityResolver => defaultResolver({ run: reg.run, fetch: reg.fetch, pathEnv: reg.pythonDir });
+    const asking = (reg: FakeRegistry, seen: Pending[]): ReviewSuitOptions => ({
+      ...quiet,
+      resolver: resolverOf(reg),
+      interactive: true,
+      confirm: async (p) => {
+        seen.push(p);
+        return true;
+      },
+    });
+    const removeCopy = (suit: string): void => {
+      const dir = path.join(depsDir(), entry(suit).deps.find((d) => d.owner === "mcp:s" && d.addedFor === undefined)!.artifact!.id);
+      makeWritableRecursive(dir);
+      fs.rmSync(dir, { recursive: true });
+    };
+
+    it("review passes the lock's previous deps into staging", async () => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" } });
+      const seen: Pending[] = [];
+      const { outcome } = await reviewedLocal("pv", SERVERS.npm, {}, asking(reg, seen));
+      expect(outcome.inactive).toEqual([]);
+      expect(seen.map((p) => p.item.detail)).toEqual([
+        expect.stringContaining("npm pkg 3.2.0 (newest release at least 5 days old; the manifest says 'npx -y pkg')"),
+      ]);
+      expect(reg.calls.filter((c) => c[0] === "npm")).toHaveLength(1);
+      reg.latest.pkg = "3.4.0";
+      reg.calls.length = 0;
+      const again = await reviewSuit("pv", asking(reg, seen));
+      expect(reg.calls).toEqual([]);
+      expect(again.state).toBe("current");
+      expect(seen).toHaveLength(1);
+      expect(entry("pv").deps[0]).toMatchObject({ version: "3.2.0", floating: true });
+    });
+
+    it("--update moves a floating pin, and the moved pin is a changed item", async () => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" } });
+      await reviewedLocal("up", SERVERS.npm, {}, asking(reg, []));
+      reg.latest.pkg = "3.4.0";
+      const seen: Pending[] = [];
+      const out = await reviewSuit("up", { ...asking(reg, seen), update: true });
+      expect(out.state).toBe("updated");
+      expect(seen.map((p) => p.state)).toEqual(["changed"]);
+      expect(seen[0].item.detail).toContain("npm pkg 3.4.0 (newest release");
+      expect(entry("up").deps[0]).toMatchObject({ version: "3.4.0", floating: true });
+    });
+
+    it("a failed --update keeps the server on its approved pin and warns", async () => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" } });
+      await reviewedLocal("uf", SERVERS.npm, {}, asking(reg, []));
+      const before = entry("uf");
+      const broken: IntegrityResolver = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "" }), fetch: reg.fetch, pathEnv: reg.pythonDir });
+      const seen: Pending[] = [];
+      const out = await reviewSuit("uf", { ...asking(reg, seen), resolver: broken, update: true });
+      expect(out.state).toBe("current");
+      expect(out.inactive).toEqual([]);
+      expect(out.warnings).toEqual(["--update couldn't resolve npm 'pkg'; keeping the reviewed pin 3.2.0"]);
+      expect(seen).toEqual([]);
+      expect(entry("uf")).toEqual(before);
+    });
+
+    it.each(["npm", "pypi"] as const)("%s repair at the same top-level version with a new transitive needs review (Review Focus 4)", async (kind) => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" }, deps: { dep: "1.0.0" } });
+      await reviewedLocal("rp", SERVERS[kind], {}, asking(reg, []));
+      expect(entry("rp").deps[0].closure!.map((c) => `${c.name}@${c.version}`)).toEqual(["dep@1.0.0", "pkg@3.2.0"]);
+      removeCopy("rp");
+      reg.deps.dep = "1.0.1";
+      const seen: Pending[] = [];
+      const out = await reviewSuit("rp", asking(reg, seen));
+      expect(seen.map((p) => [p.item.key, p.state])).toEqual([["mcp:s", "changed"]]);
+      expect(seen[0].item.detail).toContain(CLOSURE_CHANGED);
+      expect(seen[0].item.detail).toContain("+ dep@1.0.1");
+      expect(seen[0].item.detail).toContain("- dep@1.0.0");
+      expect(out.inactive).toEqual([]);
+      expect(entry("rp").deps[0]).toMatchObject({ version: "3.2.0", closureChange: { added: ["dep@1.0.1"], removed: ["dep@1.0.0"] } });
+      // Approved: the next review is current.
+      expect((await reviewSuit("rp", asking(reg, seen))).state).toBe("current");
+      expect(seen).toHaveLength(1);
+    });
+
+    it.each(["npm", "pypi"] as const)("%s: a repair with the same closure is silent", async (kind) => {
+      const reg = fakeRegistry({ latest: { pkg: "3.2.0" }, deps: { dep: "1.0.0" } });
+      await reviewedLocal("sl", SERVERS[kind], {}, asking(reg, []));
+      const before = entry("sl");
+      removeCopy("sl");
+      reg.calls.length = 0;
+      const seen: Pending[] = [];
+      const out = await reviewSuit("sl", asking(reg, seen));
+      expect(seen).toEqual([]);
+      expect(out.state).toBe("current");
+      expect(entry("sl")).toEqual(before);
+      expect(reg.calls.some((c) => c[0] === "npm" || c[2] === "compile")).toBe(true);
+    });
+
+    it("npx -y pkg and uvx pkg servers are active after review", async () => {
+      const { outcome } = await reviewedLocal("s", "mcp:\n  fs:\n    command: npx\n    args: [-y, pkg]\n  fetch:\n    command: uvx\n    args: [mcp-server-fetch]\n", {});
+      expect(outcome.inactive).toEqual([]);
+    });
   });
 });

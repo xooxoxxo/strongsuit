@@ -12,7 +12,11 @@
  *   under the home (the rest of the library, the dependency store, suits,
  *   snapshots…) is refused, because it would run live, unreviewed bytes;
  * - at most one npm package, and a `--` after the package only where the
- *   runner's handling of it is known.
+ *   runner's handling of it is known;
+ * - no secret reference (`${ENV}`, `${keychain:…}`) in a server's command,
+ *   args or cwd, and no `${keychain:…}` in a hook line: a secret is
+ *   delivered only through a server's env (pending question 1). Any other
+ *   `${…}` in a hook line is the shell's own expansion (ruling R19).
  *
  * At review a failing MCP server or optional hook is held inactive with the
  * reason; a failing required hook refuses the stage (principle 7).
@@ -21,10 +25,17 @@
 import type { DepRecord } from "./deps/detect.js";
 import { defaultStrongsuitHome, libraryDir, strongsuitHome } from "./home.js";
 import type { FileKind, McpServerV2 } from "./manifest/types.js";
+import { parseSecretRefs } from "./manifest/secrets.js";
 import { expandHome, ownedForms, placePath, placeUnder } from "./owned-path.js";
 
 /** Every `${STRONGSUIT_…}` name is reserved for strongsuit's own placeholders. */
 export const RESERVED = "${STRONGSUIT_";
+
+/** Why an MCP server with a secret reference in its command, args or cwd is inactive. */
+export const SECRET_IN_COMMAND = "move secret references to env: they can't be delivered in command, args or cwd";
+
+/** Why a hook line with a secret reference is refused (a required hook) or inactive (an optional one). */
+export const SECRET_IN_HOOK = "a hook command can't hold a secret reference: secrets are delivered only through an MCP server's env";
 
 const FILE_KINDS: readonly FileKind[] = ["skills", "commands", "agents", "rules"];
 
@@ -224,6 +235,65 @@ export function foldedKey(keys: string[], key: string): string | undefined {
   return keys.find((k) => k.toLowerCase() === folded);
 }
 
+/** True when `value` holds a secret reference; a malformed `${…}` counts as one (fail closed). */
+function holdsSecretRef(value: string): boolean {
+  try {
+    return parseSecretRefs(value).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** A `${keychain:…}` reference, well-formed or not: strongsuit can't deliver it into a hook line. */
+const KEYCHAIN_REF = /\$\{keychain:/;
+
+/**
+ * Why `target` can't carry its secret references, or undefined. An MCP
+ * server's env and a remote server's headers and url may. In a hook line
+ * only `${keychain:…}` counts: `${NAME}` and `${VAR:-x}` are shell text the
+ * shell expands from the session env (ruling R19).
+ */
+function secretProblem(target: LaunchTarget): string | undefined {
+  if ("hook" in target) return KEYCHAIN_REF.test(target.hook) ? SECRET_IN_HOOK : undefined;
+  const s = target.server;
+  if (s.transport !== "stdio") return undefined;
+  const values = [s.command, ...s.args, ...(s.cwd === undefined ? [] : [s.cwd])];
+  return values.some(holdsSecretRef) ? SECRET_IN_COMMAND : undefined;
+}
+
+const SCRIPT_EXT = /\.(m?js|cjs|m?ts|cts|jsx|tsx|py|rb|pl|php|sh|bash|zsh|fish|lua|ps1)$/i;
+/** A URL or module specifier (`https:`, `npm:`), not a path. */
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]+:/;
+
+/**
+ * Review notes for an MCP server's arguments (D5). They are printed under the
+ * item and never refuse it:
+ * - a relative path argument (it has a `/` or a script extension, and isn't
+ *   an option, a package `@scope/…` or a URL) with no `cwd`;
+ * - an absolute or `~/` path (alone or after `--opt=`) that `placeValue`
+ *   puts outside strongsuit's home: its content isn't pinned.
+ * A value the launch rules refuse (`..`, inside the home) is theirs to report.
+ */
+export function commandNotes(_command: string, args: string[], cwd: string | undefined): string[] {
+  const notes: string[] = [];
+  for (const a of args) {
+    const p = pathInWord(a);
+    if (p !== undefined) {
+      let place: Place;
+      try {
+        place = placeValue(`'${p.value}'`, p.value);
+      } catch {
+        continue;
+      }
+      if ("outside" in place) notes.push(`'${p.value}' is outside the suit: its content isn't pinned`);
+      continue;
+    }
+    if (cwd !== undefined || a.startsWith("-") || a.startsWith("@") || SCHEME.test(a)) continue;
+    if (a.includes("/") || SCRIPT_EXT.test(a)) notes.push(`'${a}' is relative: it resolves against the session's working directory`);
+  }
+  return notes;
+}
+
 /** Why a placed value can't launch, or undefined. `what` names it. */
 export function placeProblem(what: string, place: Place, treeKeys: string[]): string | undefined {
   if ("tree" in place) {
@@ -241,6 +311,8 @@ export function placeProblem(what: string, place: Place, treeKeys: string[]): st
 export function launchProblem(owner: string, target: LaunchTarget, deps: DepRecord[], treeKeys: string[]): string | undefined {
   try {
     refuseReservedIn(owner, target);
+    const secret = secretProblem(target);
+    if (secret !== undefined) return secret;
     if ("server" in target && target.server.transport === "stdio" && target.server.cwd !== undefined) {
       const what = `cwd '${target.server.cwd}'`;
       const problem = placeProblem(what, placeValue(what, target.server.cwd), treeKeys);

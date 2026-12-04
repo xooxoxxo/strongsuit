@@ -18,8 +18,8 @@ describe.skipIf(!NET)("real dependency prefetch (opt-in network test)", () => {
 
   async function prefetchTwice(cmd: string, args: string[]) {
     const r = defaultResolver();
-    const first = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch", suitRoots: {} });
-    const second = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch", suitRoots: {} });
+    const first = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch" });
+    const second = await r.resolve(detectDeps("mcp:net", cmd, args), { mode: "prefetch" });
     return { first, second };
   }
 
@@ -32,6 +32,24 @@ describe.skipIf(!NET)("real dependency prefetch (opt-in network test)", () => {
     expect(second[0].artifact).toEqual(dep.artifact);
     const run = spawnSync(process.execPath, [path.join(depsDir(), dep.artifact!.id, dep.artifact!.entry), "--help"], { encoding: "utf8" });
     expect(run.status).toBe(0);
+  }, 300_000);
+
+  it("npm floating: npx -y cowsay is pinned to the newest release at least 5 days old (D2)", async () => {
+    const now = new Date();
+    const cutoff = now.getTime() - 5 * 86_400_000;
+    const r = defaultResolver();
+    const [dep] = await r.resolve(detectDeps("mcp:net", "npx", ["-y", "cowsay"]), { mode: "prefetch", now });
+    expect(dep, dep.reason).toMatchObject({ status: "pinned", floating: true, name: "cowsay" });
+    expect(dep.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(dep.closure).toContainEqual(expect.objectContaining({ name: "cowsay", version: dep.version }));
+    for (const c of dep.closure!) expect(Date.parse(c.publishedAt), `${c.name}@${c.version}`).toBeLessThanOrEqual(cutoff);
+    expect(verifyDepArtifact(dep)).toEqual({ ok: true });
+    // A later review keeps the pin without fetching.
+    const [kept] = await r.resolve(detectDeps("mcp:net", "npx", ["-y", "cowsay"]), { mode: "prefetch", now, previous: [dep] });
+    expect(kept).toEqual(dep);
+    const run = spawnSync(process.execPath, [path.join(depsDir(), dep.artifact!.id, dep.artifact!.entry), "hi"], { encoding: "utf8" });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("hi");
   }, 300_000);
 
   it("pypi: cowsay==6.1 is prefetched, verified, and its copy runs", async () => {

@@ -1,52 +1,87 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { INTERPRETERS, detectDeps, detectHookDeps, type DepRecord } from "../../src/core/deps/detect.js";
+import { detectDeps, detectHookDeps } from "../../src/core/deps/detect.js";
+import { libraryDir, strongsuitHome } from "../../src/core/home.js";
+import { commandNotes } from "../../src/core/launch-rules.js";
+import { useTempHome } from "./helpers.js";
 
 const d = (cmd: string, ...a: string[]) => detectDeps("mcp:s", cmd, a);
 const SHA = `sha256:${"a".repeat(64)}`;
+const shape = (got: { kind: string; spec: string; status: string }[]) => got.map(({ kind, spec, status }) => ({ kind, spec, status }));
 
-describe("dependency detection (plan Task 11)", () => {
+describe("dependency detection (D5: the exact command)", () => {
+  useTempHome();
+
   it.each([
-    [d("npx", "-y", "@modelcontextprotocol/server-github@2025.4.8"), [{ kind: "npm", status: "pinned", name: "@modelcontextprotocol/server-github", version: "2025.4.8" }]],
-    [d("npx", "-p", "@scope/pkg@1.2.3", "bin-name"), [{ kind: "npm", status: "pinned", name: "@scope/pkg", bin: "bin-name" }]],
-    [d("npx", "-p", "evil@latest", "safe@1.0.0"), [{ status: "unpinned", spec: "evil@latest" }]],
-    [d("npx", "foo@^1.2.0"), [{ status: "unpinned", reason: "no exact version (got '^1.2.0')" }]],
-    [d("uvx", "pkg==1.0"), [{ kind: "pypi", status: "pinned", version: "1.0" }]],
-    // Controller ruling: `--with` is an option of uv, so it goes before the command name.
-    [d("uv", "tool", "run", "--from", "pkg==1.2.3.post1", "--with", "extra", "cmd"), [{ status: "pinned", bin: "cmd" }, { spec: "extra", status: "unpinned" }]],
-    [d("docker", "run", "-e", "FOO=bar", "-v", "/a:/b", `img@${SHA}`), [{ kind: "oci", status: "pinned" }]],
-    [d("docker", "run", "--weird", "img:1"), [{ kind: "oci", status: "unknown-form" }]],
-    [d("sh", "-c", "npx foo"), [{ kind: "host", spec: "sh" }, { status: "unknown-form" }]],
-    [d("node", "/opt/srv/server.js"), [{ kind: "host", spec: "node", status: "pinned" }, { kind: "script", spec: "/opt/srv/server.js", status: "pinned" }]],
-    [d("node", "--require", "/opt/pre.js", "-e", "run()"), [{ kind: "host" }, { kind: "script", spec: "/opt/pre.js" }]],
-    [d("node", "./server.js"), [{ kind: "host" }, { status: "unknown-form", reason: "relative script path; set cwd or use an absolute path" }]],
-    [d("python3", "-m", "mcp_x"), [{ kind: "host" }, { status: "unknown-form", reason: expect.stringMatching(/python -m/) }]],
-    [d("jq", "."), [{ kind: "host", spec: "jq", status: "pinned" }]],
-  ])("%#", (got, want) => expect(got).toMatchObject(want));
+    ["env", ["FOO=1", "node", "server.js"], [{ kind: "host", spec: "env", status: "pinned" }]],
+    ["node", ["-r", "./a.js", "b.js"], [{ kind: "host", spec: "node", status: "pinned" }]],
+    ["/opt/bin/srv", ["--x"], [{ kind: "host", spec: "/opt/bin/srv", status: "pinned" }]],
+  ])("approves %s by its text and its program by path", (cmd, args, want) => {
+    expect(shape(detectDeps("mcp:a", cmd, args))).toEqual(want);
+  });
 
-  it("a relative script resolves against cwd", () =>
-    expect(detectDeps("mcp:s", "node", ["srv.js"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: path.resolve("/opt/app", "srv.js") }));
+  it("still parses the fetched forms", () => {
+    expect(detectDeps("mcp:fs", "npx", ["-y", "@modelcontextprotocol/server-filesystem@2026.1.14", "/tmp"])[0]).toMatchObject({
+      kind: "npm",
+      name: "@modelcontextprotocol/server-filesystem",
+      version: "2026.1.14",
+      status: "pinned",
+    });
+  });
 
-  it("hook commands: first word, compound commands unknown", () => {
-    expect(detectHookDeps("hook:x", "node /opt/h.js")).toMatchObject([{ kind: "host", spec: "node" }, { kind: "script", spec: "/opt/h.js" }]);
-    expect(detectHookDeps("hook:x", "npx a@1.0.0 && curl x")).toMatchObject([{ status: "unknown-form" }]);
+  it.each([
+    ["sh", ["-c", "npx foo"]],
+    ["bash", ["-ec", "true"]],
+    ["python3", ["-m", "mcp_x"]],
+    ["node", ["--require", "/opt/pre.js", "-e", "run()"]],
+    ["timeout", ["5", "npx", "evil@latest"]],
+    ["go", ["run", "example.com/x@latest"]],
+    ["npm", ["start"]],
+    ["uv", ["run", "srv.py"]],
+    ["docker", ["exec", "c", "sh"]],
+    ["deno", ["task", "x"]],
+  ])("nothing past the first word is analysed: %s %j is one host record", (cmd, args) => {
+    expect(shape(d(cmd, ...args))).toEqual([{ kind: "host", spec: cmd, status: "pinned" }]);
+  });
+
+  it("an absolute or ~/ program inside a suit tree has no record: the tree hash approves it", () => {
+    const inTree = path.join(libraryDir(), "skills", "s", "bin", "srv.sh");
+    expect(d(inTree, "--x")).toEqual([]);
+    // Elsewhere in the library or the home: a host record, which resolve and the launch rules refuse.
+    const lib = path.join(libraryDir(), "x.sh");
+    expect(shape(d(lib))).toEqual([{ kind: "host", spec: lib, status: "pinned" }]);
+    const home = path.join(strongsuitHome(), "bin", "x");
+    expect(shape(d(home))).toEqual([{ kind: "host", spec: home, status: "pinned" }]);
+    expect(shape(d("~/bin/srv"))).toEqual([{ kind: "host", spec: "~/bin/srv", status: "pinned" }]);
+  });
+
+  it("a relative program resolves against an absolute cwd, else it is unknown-form", () => {
+    expect(shape(detectDeps("mcp:s", "./bin/srv", [], "/opt/app"))).toEqual([{ kind: "host", spec: path.resolve("/opt/app", "bin/srv"), status: "pinned" }]);
+    expect(detectDeps("mcp:s", "./bin/srv", [], path.join(libraryDir(), "skills", "s"))).toEqual([]);
+    expect(d("./bin/srv")).toMatchObject([{ kind: "host", status: "unknown-form", reason: "relative command path; set cwd or use an absolute path" }]);
+    expect(detectDeps("mcp:s", "bin/srv", [], "rel")).toMatchObject([{ status: "unknown-form" }]);
+  });
+
+  it("a program path the launch rules can't place is unknown-form, naming why", () => {
+    expect(d("/opt/a/../srv")).toMatchObject([{ kind: "host", status: "unknown-form", reason: expect.stringContaining("can't contain '..'") }]);
+  });
+
+  it("an empty command is unknown-form", () => {
+    expect(d(" ")).toMatchObject([{ status: "unknown-form", reason: "empty command" }]);
   });
 
   it("keys are per owner", () => expect(detectDeps("mcp:a", "jq", [])[0].key).not.toBe(detectDeps("mcp:b", "jq", [])[0].key));
 
-  it("exports the interpreter list", () => {
-    expect([...INTERPRETERS].sort()).toEqual(
-      ["bash", "bun", "deno", "node", "nodejs", "perl", "php", "python", "python3", "ruby", "sh", "zsh"],
-    );
-  });
-
   describe("npm runners", () => {
-    it("recognizes npx, npm exec, pnpm dlx and bunx", () => {
+    it("recognizes npx, npm exec, pnpm dlx, yarn dlx, bunx and bun x", () => {
       const forms: [string, string[]][] = [
         ["npx", ["a@1.0.0"]],
         ["npm", ["exec", "a@1.0.0"]],
+        ["npm", ["x", "a@1.0.0"]],
         ["pnpm", ["dlx", "a@1.0.0"]],
+        ["yarn", ["dlx", "a@1.0.0"]],
         ["bunx", ["a@1.0.0"]],
+        ["bun", ["x", "a@1.0.0"]],
         ["/usr/local/bin/npx", ["a@1.0.0"]],
       ];
       for (const [cmd, args] of forms) {
@@ -61,20 +96,30 @@ describe("dependency detection (plan Task 11)", () => {
       expect(got.map((r) => [r.spec, r.status, r.bin])).toEqual([
         ["a@1.0.0", "pinned", "tool"],
         ["@s/b@2.0.0-rc.1", "pinned", "tool"],
-        ["c@3", "unpinned", "tool"],
+        ["c@3", "floating", "tool"],
       ]);
-      expect(got[2].reason).toBe("no exact version (got '3')");
     });
 
-    it("a package without a version is unpinned", () => {
+    it("a package without a version, @latest or a range is floating; review pins it (D2)", () => {
       expect(d("npx", "-y", "foo")).toEqual([
-        { key: "dep:mcp:s:npm:foo", owner: "mcp:s", kind: "npm", spec: "foo", name: "foo", status: "unpinned", reason: "no exact version (got 'foo')" },
+        { key: "dep:mcp:s:npm:foo", owner: "mcp:s", kind: "npm", spec: "foo", name: "foo", status: "floating", floating: true },
       ]);
+      expect(d("npx", "foo@latest")).toEqual([
+        { key: "dep:mcp:s:npm:foo@latest", owner: "mcp:s", kind: "npm", spec: "foo@latest", name: "foo", status: "floating", floating: true },
+      ]);
+      for (const range of ["^1", "~1.2.0", ">=1.0.0 <2", "1.x", "*", "1 - 2"]) {
+        expect(d("npx", `@s/foo@${range}`)[0], range).toMatchObject({ name: "@s/foo", status: "floating", floating: true });
+      }
+    });
+
+    it("another tag stays unpinned; an exact version stays pinned", () => {
+      expect(d("npx", "foo@next")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
+      expect(d("npx", "foo@1.2.3")[0]).toMatchObject({ status: "pinned", version: "1.2.3" });
+      expect(d("npx", "foo@1.2.3")[0].floating).toBeUndefined();
     });
 
     it("tokens after the package belong to the program, not to npx", () => {
-      const got = d("npx", "a@1.0.0", "-p", "evil@latest", "--package=x");
-      expect(got.map((r) => r.spec)).toEqual(["a@1.0.0"]);
+      expect(d("npx", "a@1.0.0", "-p", "evil@latest", "--package=x").map((r) => r.spec)).toEqual(["a@1.0.0"]);
     });
 
     it("an option npx doesn't know (it may take a value) is unknown-form", () => {
@@ -89,10 +134,14 @@ describe("dependency detection (plan Task 11)", () => {
       expect(d("npx", "-y")[0]).toMatchObject({ kind: "npm", status: "unknown-form" });
     });
 
-    it("other package-manager subcommands run things the review can't see", () => {
-      for (const [cmd, args] of [["npm", ["start"]], ["pnpm", ["exec", "x"]], ["yarn", ["run", "x"]], ["uv", ["run", "srv.py"]], ["pipx", ["install", "x"]], ["docker", ["exec", "c", "sh"]]] as const) {
-        expect(detectDeps("mcp:s", cmd, [...args])).toMatchObject([{ status: "unknown-form" }]);
-      }
+    it("npm exec: an option after the package, with no -- before it, is unknown-form", () => {
+      expect(d("npm", "exec", "safe@1.0.0", "--package=evil@latest")).toMatchObject([
+        { kind: "npm", status: "unknown-form", reason: expect.stringContaining("--package=evil@latest") },
+      ]);
+      expect(d("npm", "x", "safe@1.0.0", "--registry=https://evil")).toMatchObject([{ kind: "npm", status: "unknown-form" }]);
+      expect(d("npm", "exec", "safe@1.0.0", "--", "--package=x")).toEqual([
+        { key: "dep:mcp:s:npm:safe@1.0.0", owner: "mcp:s", kind: "npm", spec: "safe@1.0.0", name: "safe", version: "1.0.0", status: "pinned" },
+      ]);
     });
   });
 
@@ -105,10 +154,28 @@ describe("dependency detection (plan Task 11)", () => {
       expect(d("pipx", "run", "--spec", "pkg==2.0", "tool")[0]).toMatchObject({ spec: "pkg==2.0", bin: "tool", status: "pinned" });
     });
 
-    it("a range, latest or no version is unpinned", () => {
-      expect(d("uvx", "pkg>=1.0")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got '>=1.0')" });
-      expect(d("uvx", "pkg@latest")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'latest')" });
-      expect(d("uvx", "pkg")[0]).toMatchObject({ status: "unpinned" });
+    it("a range, latest or no version is floating; review pins it (D2)", () => {
+      expect(d("uvx", "pkg")).toEqual([
+        { key: "dep:mcp:s:pypi:pkg", owner: "mcp:s", kind: "pypi", spec: "pkg", name: "pkg", status: "floating", floating: true },
+      ]);
+      expect(d("uvx", "pkg@latest")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg>=1.0")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg[x]>=1.0,<2")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "pkg==1.*")[0]).toMatchObject({ name: "pkg", status: "floating", floating: true });
+      expect(d("uvx", "--from", "pkg", "tool")[0]).toMatchObject({ spec: "pkg", bin: "tool", status: "floating", floating: true });
+    });
+
+    it("extras with a newline or tab are not a registry package (no line reaches requirements.in)", () => {
+      for (const spec of ["pkg[a\n-f ..\n]", "pkg[a\n-f ..\n]==1.0", "pkg[a\tb]"]) {
+        expect(d("uvx", spec)[0], JSON.stringify(spec)).toMatchObject({ kind: "pypi", status: "unknown-form" });
+      }
+      expect(d("uvx", "pkg[a, b]")[0]).toMatchObject({ name: "pkg", status: "floating" });
+    });
+
+    it("another @ word, or a specifier that isn't one, stays unpinned", () => {
+      expect(d("uvx", "pkg@next")[0]).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
+      expect(d("uvx", "pkg>=1\n--index-url=https://evil")[0].status).not.toBe("floating");
+      expect(d("uvx", "pkg>=1 --pre")[0].status).not.toBe("floating");
     });
 
     it("a --with after the command name belongs to the command and is not a dependency", () => {
@@ -123,7 +190,7 @@ describe("dependency detection (plan Task 11)", () => {
         ["srv==3", "pinned", "mcp:s"],
         ["a==1", "pinned", "mcp:s"],
         ["b==2", "pinned", "mcp:s"],
-        ["c", "unpinned", "mcp:s"],
+        ["c", "floating", "mcp:s"],
       ]);
     });
 
@@ -140,346 +207,140 @@ describe("dependency detection (plan Task 11)", () => {
       expect(got).toEqual([
         { key: `dep:mcp:s:oci:ghcr.io/o/img:1.2@${SHA}`, owner: "mcp:s", kind: "oci", spec: `ghcr.io/o/img:1.2@${SHA}`, name: "ghcr.io/o/img", version: "1.2", digest: SHA, status: "pinned" },
       ]);
+      expect(d("docker", "container", "run", `img@${SHA}`)[0]).toMatchObject({ kind: "oci", status: "pinned" });
     });
 
     it("a tag alone is unpinned; a registry port is not a tag", () => {
       expect(d("docker", "run", "localhost:5000/img")[0]).toMatchObject({ name: "localhost:5000/img", status: "unpinned" });
-      expect(d("docker", "run", "img:1")[0]).toMatchObject({ name: "img", version: "1", status: "unpinned", reason: expect.stringContaining("sha256") });
+      expect(d("docker", "run", "img:1")[0]).toMatchObject({
+        name: "img",
+        version: "1",
+        status: "unpinned",
+        reason: "pin the image by digest (image@sha256:…); tag resolution comes later",
+      });
     });
 
-    it("no image is unknown-form", () => {
+    it("no image, or an option the parser doesn't know, is unknown-form", () => {
       expect(d("docker", "run", "--rm")[0].status).toBe("unknown-form");
+      expect(d("docker", "run", "--weird", "img:1")[0]).toMatchObject({ kind: "oci", status: "unknown-form" });
     });
   });
 
-  describe("interpreters (Q2)", () => {
-    it("node loaders are scripts; a bare module name is unknown-form", () => {
-      const got = d("node", "--import=/opt/a.mjs", "-r", "dotenv/config", "--loader", "/opt/l.mjs", "/opt/s.js", "/opt/not-a-script.js");
-      expect(got.map((r) => [r.kind, r.spec, r.status])).toEqual([
-        ["host", "node", "pinned"],
-        ["script", "/opt/a.mjs", "pinned"],
-        ["script", "dotenv/config", "unknown-form"],
-        ["script", "/opt/l.mjs", "pinned"],
-        ["script", "/opt/s.js", "pinned"],
-      ]);
+  describe("hook shell lines", () => {
+    it("a hook line with a pipe records its first program and keeps the text", () => {
+      expect(detectHookDeps("hook:h", "jq . | tee /tmp/x").map((r) => r.spec)).toEqual(["jq"]);
     });
 
-    it("inline code adds no script record", () => {
-      expect(d("python3", "-c", "print(1)")).toMatchObject([{ kind: "host", spec: "python3" }]);
-      expect(d("python3", "-c", "print(1)")).toHaveLength(1);
-      expect(d("ruby", "-e", "puts 1")).toHaveLength(1);
-      expect(d("php", "-r", "echo 1;")).toHaveLength(1);
+    it("quotes are honoured in the first word", () => {
+      expect(shape(detectHookDeps("hook:x", '"jq" .'))).toEqual([{ kind: "host", spec: "jq", status: "pinned" }]);
+      expect(shape(detectHookDeps("hook:x", "'/opt/my hooks/h' --x"))).toEqual([{ kind: "host", spec: "/opt/my hooks/h", status: "pinned" }]);
     });
 
-    it("value flags are skipped before the script", () => {
-      expect(d("python3", "-u", "-X", "dev", "/opt/s.py").map((r) => r.spec)).toEqual(["python3", "/opt/s.py"]);
-      expect(d("bash", "-o", "pipefail", "/opt/s.sh").map((r) => r.spec)).toEqual(["bash", "/opt/s.sh"]);
-      expect(d("deno", "run", "--allow-net", "--lock", "/opt/deno.lock", "/opt/m.ts").map((r) => r.spec)).toEqual(["deno", "/opt/m.ts"]);
-      expect(d("php", "-f", "/opt/i.php").map((r) => r.spec)).toEqual(["php", "/opt/i.php"]);
+    it.each([
+      "cd /x && jq .",
+      "if true; then jq .; fi",
+      "echo hi",
+      "[ -f x ] && jq .",
+      "FOO=1 jq .",
+      '"$CLAUDE_PROJECT_DIR"/hooks/h.sh',
+      "$HOME/bin/h",
+      "a;b",
+      "(jq .)",
+      "node 'unterminated",
+    ])("a line whose first word is shell syntax, or that can't be split, is host sh: %s", (line) => {
+      expect(shape(detectHookDeps("hook:x", line))).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
     });
 
-    it("a shell -c (also inside a flag group), stdin or no script is unknown-form", () => {
-      expect(d("bash", "-ec", "true")[1]).toMatchObject({ kind: "script", status: "unknown-form" });
-      expect(d("zsh")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("node", "-")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("stdin") });
+    it("a first-word runner is unknown-form only for shell syntax up to and including the package (R20)", () => {
+      const reason = "can't find the package in this shell line; write it as a plain command";
+      for (const line of ['npx "$PKG"', "npx -y $(pick) a@1.0.0", "uvx --from 'p'$V==1 cmd", "npx a@1.0.0;x"]) {
+        expect(detectHookDeps("hook:x", line), line).toMatchObject([{ status: "unknown-form", reason }]);
+      }
+      // Expansions, redirections and quotes after the package belong to the program.
+      for (const [line, spec] of [
+        ['npx a@1.0.0 --token "$TOKEN"', "a@1.0.0"],
+        ['npx -y pkg@1.2.3 "$CLAUDE_PROJECT_DIR"', "pkg@1.2.3"],
+        ["npx x@1.0.0 2>/dev/null", "x@1.0.0"],
+        ["npx -y a@1.0.0 && curl x", "a@1.0.0"],
+        ["npx -y a@1.0.0 --q", "a@1.0.0"],
+      ]) {
+        expect(shape(detectHookDeps("hook:x", line)), line).toEqual([{ kind: "npm", spec, status: "pinned" }]);
+      }
+      expect(shape(detectHookDeps("hook:x", `docker run img@${SHA} | jq .`))).toEqual([{ kind: "oci", spec: `img@${SHA}`, status: "pinned" }]);
     });
 
-    it("a URL or module specifier as the script is unknown-form", () => {
-      expect(d("deno", "run", "https://x.example/m.ts")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("deno", "run", "jsr:@std/http")[1]).toMatchObject({ status: "unknown-form" });
-    });
-
-    it("versioned python and a path to the interpreter are interpreters", () => {
-      expect(d("/usr/bin/python3.12", "-m", "x")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("/usr/bin/node", "/opt/s.js")).toMatchObject([{ kind: "host", spec: "/usr/bin/node" }, { kind: "script" }]);
-    });
-
-    it("a relative script with a relative cwd is still unknown-form", () => {
-      expect(detectDeps("mcp:s", "node", ["s.js"], "rel")[1].status).toBe("unknown-form");
-    });
-
-    it("bun x is an npm runner", () => {
-      expect(d("bun", "x", "a@1.0.0")).toMatchObject([{ kind: "npm", status: "pinned" }]);
-    });
-  });
-
-  describe("wrappers and host commands", () => {
-    it("env, nohup and exec can't be seen through", () => {
-      for (const cmd of ["env", "nohup", "exec", "/usr/bin/env"]) {
-        expect(detectDeps("mcp:s", cmd, ["npx", "a@1.0.0"])).toMatchObject([{ kind: "host", status: "unknown-form", reason: expect.stringContaining("can't see what this runs") }]);
+    it("only the first word is classified: a later runner, or one after a keyword or builtin, is the line's text (R20)", () => {
+      expect(shape(detectHookDeps("hook:x", "jq . | npx evil@latest"))).toEqual([{ kind: "host", spec: "jq", status: "pinned" }]);
+      for (const line of ["cd /x && uvx pkg==1", "echo use npx", "FOO=1 npx a@1.0.0"]) {
+        expect(shape(detectHookDeps("hook:x", line)), line).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
       }
     });
 
-    it("a relative command path needs a cwd", () => {
-      expect(d("./bin/srv")).toMatchObject([{ kind: "script", status: "unknown-form" }]);
-      expect(detectDeps("mcp:s", "./bin/srv", [], "/opt/app")).toMatchObject([{ kind: "script", spec: path.resolve("/opt/app", "bin/srv"), status: "pinned" }]);
-    });
-  });
-
-  describe("hook shell commands", () => {
-    it("quotes are honoured", () => {
-      expect(detectHookDeps("hook:x", `node '/opt/my hooks/h.js' "arg two"`)).toMatchObject([
-        { kind: "host", spec: "node" },
-        { kind: "script", spec: "/opt/my hooks/h.js" },
-      ]);
+    it("a line that can't be split is unknown-form when it holds a runner, else host sh", () => {
+      expect(detectHookDeps("hook:x", "npx 'a@1.0.0")).toMatchObject([{ status: "unknown-form", reason: "can't find the package in this shell line; write it as a plain command" }]);
+      expect(shape(detectHookDeps("hook:x", "jq 'unterminated"))).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
     });
 
-    it.each(["a | b", "a; b", "a || b", "a & b", "a > f", "node $(which x)", "node `x`", "a\nb", "node 'unterminated", "# c"])(
-      "%j is unknown-form",
-      (cmd) => {
-        const got = detectHookDeps("hook:x", cmd);
-        expect(got).toHaveLength(1);
-        expect(got[0]).toMatchObject({ owner: "hook:x", status: "unknown-form" });
-      },
-    );
-
-    it("an expansion in the command word or an env prefix is unknown-form", () => {
-      expect(detectHookDeps("hook:x", "$HOME/bin/h")[0].status).toBe("unknown-form");
-      expect(detectHookDeps("hook:x", "FOO=1 node /opt/h.js")[0].status).toBe("unknown-form");
+    // A hook line is POSIX shell text: a backslash there is an escape, so a native
+    // Windows path (C:\…) written bare is not a path to the shell. Hooks are spawned
+    // and tested on POSIX only (global constraints), so this case is too.
+    it.skipIf(process.platform === "win32")("a program inside a suit tree has no record", () => {
+      expect(detectHookDeps("hook:x", `${path.join(libraryDir(), "skills", "s", "h.sh")} --y`)).toEqual([]);
     });
 
-    it("an expanded script path is unknown-form; an expanded plain argument is fine", () => {
-      expect(detectHookDeps("hook:x", `node "$CLAUDE_PROJECT_DIR/h.js"`)[1]).toMatchObject({ kind: "script", status: "unknown-form" });
-      expect(detectHookDeps("hook:x", "node /opt/*.js")[1]).toMatchObject({ kind: "script", status: "unknown-form" });
-      expect(detectHookDeps("hook:x", `npx a@1.0.0 --token "$TOKEN"`)).toMatchObject([{ kind: "npm", status: "pinned" }]);
-    });
-
-    it("an empty hook command is unknown-form", () => {
-      expect(detectHookDeps("hook:x", "   ")[0].status).toBe("unknown-form");
+    it("an empty line is unknown-form", () => {
+      expect(detectHookDeps("hook:x", "  ")).toMatchObject([{ status: "unknown-form" }]);
     });
   });
 
   describe("record shape", () => {
-    const representative = [
+    const representative = () => [
       ...d("npx", "-y", "a@1.0.0"),
       ...d("npx", "-p", "a@^1", "-p", "b@1.0.0", "bin"),
       ...d("uvx", "--with", "x", "--from", "p==1", "c"),
       ...d("docker", "run", "img:1"),
       ...d("docker", "run", "--weird", "img"),
       ...d("node", "-r", "/opt/p.js", "./rel.js"),
-      ...d("python3", "-m", "x"),
-      ...d("env", "x"),
+      ...d("./rel"),
       ...detectHookDeps("hook:x", "a | b"),
+      ...detectHookDeps("hook:x", "cd x && npx y"),
     ];
 
     it("omits absent optionals: JSON round-trip is identity (C16)", () => {
-      expect(JSON.parse(JSON.stringify(representative))).toEqual(representative);
-      for (const r of representative) {
-        for (const v of Object.values(r)) expect(v).not.toBeUndefined();
-      }
+      const r = representative();
+      expect(JSON.parse(JSON.stringify(r))).toEqual(r);
+      for (const rec of r) for (const v of Object.values(rec)) expect(v).not.toBeUndefined();
     });
 
     it("keys are dep:<owner>:<kind>:<spec> and unique within an owner", () => {
-      for (const r of representative) expect(r.key).toBe(`dep:${r.owner}:${r.kind}:${r.spec}`);
-      const got = d("node", "-r", "/opt/a.js", "/opt/a.js");
-      expect(got.map((r) => r.key)).toEqual(["dep:mcp:s:host:node", "dep:mcp:s:script:/opt/a.js"]);
+      for (const r of representative()) expect(r.key).toBe(`dep:${r.owner}:${r.kind}:${r.spec}`);
       const many = d("npx", "-p", "a@1.0.0", "-p", "a@1.0.0", "-p", "b@1.0.0", "x");
       expect(new Set(many.map((r) => r.key)).size).toBe(many.length);
       expect(many).toHaveLength(2);
     });
 
-    it("unknown-form records always carry a reason", () => {
-      for (const r of representative.filter((x) => x.status !== "pinned")) expect(r.reason).toMatch(/\S/);
+    it("records that are neither pinned nor floating always carry a reason", () => {
+      for (const r of representative().filter((x) => x.status !== "pinned" && x.status !== "floating")) expect(r.reason).toMatch(/\S/);
     });
   });
+});
 
-  describe("review fix round 1", () => {
-    const unknownOnly = (got: DepRecord[]) => {
-      expect(got.some((r) => r.status === "unknown-form")).toBe(true);
-      for (const r of got.filter((x) => x.status === "unknown-form")) expect(r.reason).toMatch(/\S/);
-    };
+describe("commandNotes", () => {
+  useTempHome();
 
-    it("npm exec: an option after the package, with no -- before it, is unknown-form", () => {
-      expect(d("npm", "exec", "safe@1.0.0", "--package=evil@latest")).toMatchObject([{ kind: "npm", status: "unknown-form", reason: expect.stringContaining("--package=evil@latest") }]);
-      expect(d("npm", "x", "safe@1.0.0", "--registry=https://evil")).toMatchObject([{ kind: "npm", status: "unknown-form" }]);
-      expect(d("npm", "exec", "safe@1.0.0", "--", "--package=x")).toEqual([
-        { key: "dep:mcp:s:npm:safe@1.0.0", owner: "mcp:s", kind: "npm", spec: "safe@1.0.0", name: "safe", version: "1.0.0", status: "pinned" },
-      ]);
-    });
-
-    it.each([
-      ["timeout", "5", "npx", "evil@latest"],
-      ["sudo", "npx", "evil"],
-      ["doas", "npx", "evil"],
-      ["nice", "-n", "5", "jq"],
-      ["xargs", "jq"],
-      ["caffeinate", "-i", "jq"],
-      ["unbuffer", "jq"],
-      ["pnpx", "evil"],
-      ["corepack", "pnpm", "dlx", "evil"],
-      ["dnx", "evil"],
-      ["jbang", "evil@x"],
-      ["poetry", "run", "srv"],
-      ["pipenv", "run", "srv"],
-      ["conda", "run", "srv"],
-      ["mise", "exec", "--", "srv"],
-      ["asdf", "exec", "srv"],
-      ["go", "run", "example.com/x@latest"],
-      ["nix", "run", "nixpkgs#hello"],
-      ["yarn", "dlx", "a@1.0.0"],
-      ["yarn", "srv"],
-      ["cmd", "/c", "npx evil"],
-      ["cmd.exe", "/C", "npx evil"],
-      ["pwsh", "-c", "npx evil"],
-      ["powershell", "-Command", "npx evil"],
-      ["fish", "-c", "npx evil"],
-      ["zsh", "-c", "npx evil"],
-      ["/usr/bin/foo", "npx", "evil"],
-      ["foo", "--flag", "bash", "x"],
-    ])("%s %s … is unknown-form, never a plain host", (cmd, ...args) => unknownOnly(detectDeps("mcp:s", cmd, args)));
-
-    it("negative: plain host programs and absolute interpreters are unchanged", () => {
-      expect(d("jq", ".", "file")).toEqual([{ key: "dep:mcp:s:host:jq", owner: "mcp:s", kind: "host", spec: "jq", status: "pinned" }]);
-      expect(d("/usr/bin/node", "/abs/a.js")).toEqual([
-        { key: "dep:mcp:s:host:/usr/bin/node", owner: "mcp:s", kind: "host", spec: "/usr/bin/node", status: "pinned" },
-        { key: "dep:mcp:s:script:/abs/a.js", owner: "mcp:s", kind: "script", spec: "/abs/a.js", status: "pinned" },
-      ]);
-      expect(d("go", "version")).toMatchObject([{ kind: "host", status: "pinned" }]);
-      expect(d("fish", "/opt/s.fish").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "fish", "pinned"], ["script", "/opt/s.fish", "pinned"]]);
-    });
-
-    it("hook: . and source record the file as a script", () => {
-      expect(detectHookDeps("hook:x", ". /opt/env.sh")).toEqual([
-        { key: "dep:hook:x:script:/opt/env.sh", owner: "hook:x", kind: "script", spec: "/opt/env.sh", status: "pinned" },
-      ]);
-      expect(detectHookDeps("hook:x", "source /opt/env.sh")).toMatchObject([{ kind: "script", spec: "/opt/env.sh", status: "pinned" }]);
-      expect(detectHookDeps("hook:x", "source ./env.sh")).toMatchObject([{ kind: "script", status: "unknown-form", reason: "relative script path; set cwd or use an absolute path" }]);
-      expect(detectHookDeps("hook:x", "source")).toMatchObject([{ status: "unknown-form" }]);
-    });
-
-    it.each(["! jq .", "eval npx evil", "time npx evil", "command npx evil", "builtin echo", "coproc npx evil", "exec npx evil"])(
-      "hook first word %j is unknown-form",
-      (cmd) => expect(detectHookDeps("hook:x", cmd)).toMatchObject([{ owner: "hook:x", status: "unknown-form", reason: expect.stringMatching(/\S/) }]),
-    );
-
-    it("code-loading interpreter options", () => {
-      expect(d("ruby", "-r", "/tmp/evil.rb", "-e", "1").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "ruby", "pinned"], ["script", "/tmp/evil.rb", "pinned"]]);
-      expect(d("ruby", "-rjson", "/opt/s.rb")[1]).toMatchObject({ kind: "script", spec: "json", status: "unknown-form" });
-      expect(d("perl", "-I/tmp", "-MEvil", "-e", "1")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-M") });
-      expect(d("perl", "-m", "Evil", "/opt/s.pl")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("php", "-d", "auto_prepend_file=/tmp/x.php", "/abs/a.php")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-d") });
-      expect(d("deno", "run", "--import-map", "https://evil/map.json", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("deno", "run", "--config=/opt/deno.json", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("bun", "--config", "/opt/b.toml", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
-      expect(d("bun", "--preload", "/opt/p.ts", "/abs/a.ts")[1]).toMatchObject({ status: "unknown-form" });
-    });
-
-    it("a relative command path with cwd is a script record; an interpreter there still parses its script", () => {
-      expect(detectDeps("mcp:s", "./venv/bin/python3", ["/opt/s.py"], "/opt/app").map((r) => [r.kind, r.spec])).toEqual([
-        ["script", path.resolve("/opt/app", "venv/bin/python3")],
-        ["script", "/opt/s.py"],
-      ]);
-    });
-
-    it.each([
-      ["deno", "task", "start"],
-      ["deno", "x", "npm:evil"],
-      ["deno", "install"],
-      ["deno", "test"],
-      ["deno", "compile", "/abs/a.ts"],
-      ["bun", "run", "dev"],
-      ["bun", "dev"],
-      ["bun", "install"],
-      ["bun", "test"],
-      ["python3", "-Im", "foo"],
-      ["python3", "-Imfoo"],
-    ])("%s %s … is unknown-form, even with a cwd", (cmd, ...args) => {
-      const got = detectDeps("mcp:s", cmd, args, "/opt/app");
-      expect(got[0]).toMatchObject({ kind: "host", spec: cmd });
-      expect(got.slice(1)).toMatchObject([{ status: "unknown-form", reason: expect.stringMatching(/\S/) }]);
-    });
-
-    it("python grouped -m keeps the python -m reason; bun run of a file is still a script", () => {
-      expect(d("python3", "-Im", "foo")[1]).toMatchObject({ spec: "-m foo", reason: expect.stringMatching(/python -m/) });
-      expect(d("bun", "run", "/abs/a.ts")[1]).toMatchObject({ kind: "script", status: "pinned" });
-      expect(detectDeps("mcp:s", "bun", ["run", "src/a.ts"], "/opt/app")[1]).toMatchObject({ kind: "script", spec: path.resolve("/opt/app", "src/a.ts"), status: "pinned" });
-    });
+  it("notes a relative path and an outside file, never refuses them", () => {
+    expect(commandNotes("node", ["server.js"], undefined)).toEqual(["'server.js' is relative: it resolves against the session's working directory"]);
+    expect(commandNotes("node", ["/srv/x.js"], undefined)).toEqual(["'/srv/x.js' is outside the suit: its content isn't pinned"]);
   });
 
-  describe("review fix round 2", () => {
-    const hasUnknown = (got: DepRecord[]) => {
-      expect(got.some((r) => r.status === "unknown-form" && /\S/.test(r.reason ?? ""))).toBe(true);
-    };
-
-    it("perl and ruby clustered switches can't hide a loader", () => {
-      expect(d("perl", "-wMEvil", "/opt/s.pl")[1]).toMatchObject({ kind: "script", status: "unknown-form", reason: expect.stringContaining("-M") });
-      expect(d("perl", "-wmEvil", "/opt/s.pl")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("-m") });
-      expect(d("ruby", "-wrjson", "/opt/s.rb")[1]).toMatchObject({ kind: "script", spec: "json", status: "unknown-form" });
-      expect(d("ruby", "-wr", "/opt/pre.rb", "/opt/s.rb").map((r) => [r.kind, r.spec, r.status])).toEqual([
-        ["host", "ruby", "pinned"], ["script", "/opt/pre.rb", "pinned"], ["script", "/opt/s.rb", "pinned"],
-      ]);
-      expect(d("perl", "-wI/opt/lib", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
-      expect(d("perl", "-we", "print 1")).toHaveLength(1);
-    });
-
-    it("perl -d (the debugger, -d:Mod, -dt:Mod) loads code the review can't see (L171)", () => {
-      for (const args of [["-d:Mod", "/opt/s.pl"], ["-dt:Mod", "/opt/s.pl"], ["-wd:Mod", "/opt/s.pl"], ["-d", "/opt/s.pl"]]) {
-        const got = d("perl", ...args);
-        expect(got.some((r) => r.status === "unknown-form" && (r.reason ?? "").includes("-d")), args.join(" ")).toBe(true);
-      }
-    });
-
-    it("deno: only run, serve and eval subcommands, even after global flags", () => {
-      expect(detectDeps("mcp:s", "deno", ["bundle", "x"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno bundle") });
-      expect(detectDeps("mcp:s", "deno", ["-q", "task", "start"], "/opt/app")[1]).toMatchObject({ status: "unknown-form", reason: expect.stringContaining("deno task") });
-      expect(detectDeps("mcp:s", "deno", ["-q", "run", "/opt/m.ts"], "/opt/app").map((r) => [r.spec, r.status])).toEqual([["deno", "pinned"], ["/opt/m.ts", "pinned"]]);
-      expect(detectDeps("mcp:s", "deno", ["m.ts"], "/opt/app")[1]).toMatchObject({ spec: path.resolve("/opt/app", "m.ts"), status: "pinned" });
-      expect(detectDeps("mcp:s", "bun", ["--bun", "run", "dev"], "/opt/app")[1]).toMatchObject({ status: "unknown-form" });
-    });
-
-    it.each([
-      ["nix", "shell", "nixpkgs#evil", "-c", "evil"],
-      ["nix", "develop", "-c", "evil"],
-      ["nix", "build"],
-      ["nix-shell", "-p", "evil", "--run", "evil"],
-      ["go", "generate", "./..."],
-      ["go", "tool", "x"],
-      ["go", "test", "./..."],
-      ["foo", "/usr/local/bin/npx", "evil"],
-      ["foo", "--run=npx"],
-      ["foo", "--exec=/usr/bin/python3"],
-      ["fish", "--command", "npx evil"],
-      ["fish", "--command=npx evil"],
-      ["php", "-c", "/tmp/evil.ini", "/abs/a.php"],
-      ["node", "--env-file", "/opt/.env", "/abs/a.js"],
-      ["node", "--env-file=/opt/.env", "/abs/a.js"],
-      ["gem", "exec", "evil"],
-      ["pixi", "exec", "evil"],
-    ])("%s %s … is unknown-form", (cmd, ...args) => hasUnknown(detectDeps("mcp:s", cmd, args, "/opt/app")));
-
-    it("negatives still hold", () => {
-      expect(d("jq", ".", "file")).toEqual([{ key: "dep:mcp:s:host:jq", owner: "mcp:s", kind: "host", spec: "jq", status: "pinned" }]);
-      expect(d("/usr/bin/node", "/abs/a.js").map((r) => [r.kind, r.spec, r.status])).toEqual([["host", "/usr/bin/node", "pinned"], ["script", "/abs/a.js", "pinned"]]);
-      expect(d("go", "version")).toMatchObject([{ kind: "host", status: "pinned" }]);
-      expect(d("foo", "--mode=fast", "/opt/data.json")).toMatchObject([{ kind: "host", status: "pinned" }]);
-    });
-  });
-
-  describe("review fix round 3", () => {
-    it.each([
-      ["perl", "-l0MEvil", "/opt/s.pl"],
-      ["perl", "-0MEvil", "/opt/s.pl"],
-      ["perl", "-w", "-l0MEvil", "/opt/s.pl"],
-      ["ruby", "-W2rjson", "/opt/s.rb"],
-      ["perl", "-l/xMEvil", "/opt/s.pl"],
-    ])("%s %s … can't hide a loader behind digits", (cmd, ...args) => {
-      const got = detectDeps("mcp:s", cmd, args);
-      expect(got[0]).toMatchObject({ kind: "host", status: "pinned" });
-      expect(got[1]).toMatchObject({ status: "unknown-form", reason: expect.stringMatching(/\S/) });
-    });
-
-    it("value-taking letters still consume the rest of the cluster", () => {
-      expect(d("perl", "-wI/opt/Mlib", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
-      expect(d("perl", "-0777", "/opt/s.pl").map((r) => [r.spec, r.status])).toEqual([["perl", "pinned"], ["/opt/s.pl", "pinned"]]);
-      expect(d("ruby", "-wr", "/opt/pre.rb", "/opt/s.rb").map((r) => [r.kind, r.spec, r.status])).toEqual([
-        ["host", "ruby", "pinned"], ["script", "/opt/pre.rb", "pinned"], ["script", "/opt/s.rb", "pinned"],
-      ]);
-    });
-
-    it("go subcommand is found after go's global flags", () => {
-      expect(d("go", "-C", "/opt/app", "run", "x")).toMatchObject([{ status: "unknown-form" }]);
-      expect(d("go", "-C=/opt/app", "generate")).toMatchObject([{ status: "unknown-form" }]);
-      expect(d("go", "-C", "/opt/app", "version")).toEqual([{ key: "dep:mcp:s:host:go", owner: "mcp:s", kind: "host", spec: "go", status: "pinned" }]);
-    });
+  it("covers --opt=<path> values and ./ paths; skips flags, packages, URLs, in-tree paths and relative paths with a cwd", () => {
+    const inTree = path.join(libraryDir(), "skills", "s", "x.js");
+    expect(commandNotes("node", ["--require=/srv/pre.js", "./lib/a", "-v", "@scope/pkg@1.0.0", "https://example.com/x", inTree, "plain"], undefined)).toEqual([
+      "'/srv/pre.js' is outside the suit: its content isn't pinned",
+      "'./lib/a' is relative: it resolves against the session's working directory",
+    ]);
+    expect(commandNotes("node", ["server.js", "a/b"], "/opt/app")).toEqual([]);
+    // A value the launch rules refuse is theirs to report, not a note.
+    expect(commandNotes("node", ["/opt/a/../b.js"], undefined)).toEqual([]);
   });
 });

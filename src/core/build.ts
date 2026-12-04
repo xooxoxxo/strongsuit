@@ -8,9 +8,9 @@
  * launch arguments) plus `launch`, the command each active consumer runs,
  * and hashes it all as the compile cache key.
  *
- * Launch (decision Q1): a prefetched package runs from its copy in the
- * dependency store, a script or working directory inside a suit tree is
- * taken from the artifact, an installed program runs from the path it was
+ * Launch (decision Q1, D5): a prefetched package runs from its copy in the
+ * dependency store, a program, path or working directory inside a suit tree
+ * is taken from the artifact, an installed program runs from the path it was
  * approved by (Q2), and everything else is unchanged. Adapters launch from
  * `launch` only, never from the manifest's `command` or `cwd`.
  */
@@ -125,7 +125,7 @@ function refuseReserved(m: ManifestV2): void {
  * layer; `inactive` is the layers' inactive owners that the merged suit
  * doesn't have active. Throws when a snapshot is missing, a listed component
  * has no tree, the manifest uses a reserved `${STRONGSUIT_…}` name, or a
- * consumer runs a script or uses a cwd from a tree other than the one it was
+ * consumer uses a path or a cwd from a tree other than the one it was
  * reviewed with.
  */
 export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snapshot>, opts: { strict?: boolean } = {}): BuiltSuit {
@@ -181,8 +181,8 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
     }
   }
 
-  // A script or cwd inside a suit tree is covered by that tree's hash: the
-  // tree the suit uses must be the one reviewed with the consumer.
+  // A program, path or cwd inside a suit tree is covered by that tree's hash:
+  // the tree the suit uses must be the one reviewed with the consumer.
   const sameTree = (owner: string, treeKey: string, what: string): void => {
     const from = ownerLayer(owner)!;
     const used = foldedKey(Object.keys(trees), treeKey);
@@ -192,10 +192,7 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
       throw new Error(`${owner} ${what}, reviewed with ${from}'s tree, but the suit uses ${trees[used].layer}'s`);
     }
   };
-  for (const d of deps) {
-    if (d.kind === "script" && d.inTree !== undefined) sameTree(d.owner, d.inTree.slice(0, d.inTree.indexOf("/")), `runs ${d.inTree}`);
-  }
-  // The same for a cwd, and for every path value launch takes from the artifact (ruling #5b).
+  // Every path value launch takes from the artifact (ruling #5b), and a cwd.
   const pathsInTrees = (owner: string, target: LaunchTarget): void => {
     let values;
     try {
@@ -251,10 +248,6 @@ export function buildSuit(resolved: ResolvedSuit, snapshots: Record<string, Snap
 
 // ---------------------------------------------------------------- launch
 
-function isAbsolutePath(p: string): boolean {
-  return path.posix.isAbsolute(p) || path.win32.isAbsolute(p);
-}
-
 function copyPath(d: DepRecord): string {
   const a = d.artifact!;
   return path.join(depsDir(), a.id, ...a.entry.split("/"));
@@ -279,40 +272,6 @@ function inArtifact(owner: string, trees: Trees, treeKey: string, sub: string[])
   return [ARTIFACT_VAR, trees[k].kind, trees[k].name, ...sub].join("/");
 }
 
-function scriptTarget(owner: string, trees: Trees, s: DepRecord): string {
-  const inTree = s.inTree!;
-  const slash = inTree.indexOf("/");
-  return inArtifact(owner, trees, inTree.slice(0, slash), inTree.slice(slash + 1).split("/"));
-}
-
-/**
- * The replacement for `word` if it names one of `scripts` (exactly, through
- * `cwd`, or as the value of `--opt=<path>`), marking that script as found.
- */
-function scriptWord(owner: string, trees: Trees, word: string, cwd: string | undefined, scripts: DepRecord[], found: Set<DepRecord>): string | undefined {
-  const names = (w: string, s: DepRecord): boolean =>
-    w === s.spec || (cwd !== undefined && !isAbsolutePath(w) && path.resolve(cwd, w) === s.spec);
-  for (const s of scripts) {
-    if (names(word, s)) {
-      found.add(s);
-      return scriptTarget(owner, trees, s);
-    }
-    const eq = word.indexOf("=");
-    if (word.startsWith("-") && eq > 0 && names(word.slice(eq + 1), s)) {
-      found.add(s);
-      return `${word.slice(0, eq + 1)}${scriptTarget(owner, trees, s)}`;
-    }
-  }
-  return undefined;
-}
-
-function checkAllFound(owner: string, scripts: DepRecord[], found: Set<DepRecord>): void {
-  const missing = scripts.find((s) => !found.has(s));
-  if (missing !== undefined) throw new Error(`${owner}: can't find the script '${missing.spec}' in its command to run it from the artifact`);
-}
-
-const inTreeScripts = (deps: DepRecord[]): DepRecord[] => deps.filter((d) => d.kind === "script" && d.inTree !== undefined);
-
 /** The launch cwd: a suit tree's is taken from the artifact; the rest of the library and the strongsuit home refuse. */
 function launchCwd(owner: string, trees: Trees, cwd: string): string {
   const place = cwdPlace(owner, cwd);
@@ -324,7 +283,9 @@ function launchCwd(owner: string, trees: Trees, cwd: string): string {
 /**
  * Ruling #5b: a path value (absolute or `~/`, alone or after `--opt=`) inside
  * a suit tree is taken from the artifact; one outside strongsuit's home is
- * left unchanged (undefined); anywhere else under the home refuses.
+ * left unchanged (undefined); anywhere else under the home refuses. This is
+ * also how a program inside a suit tree runs its reviewed copy (D5): no
+ * record claims it, so its word is mapped like any other.
  */
 function pathWord(owner: string, trees: Trees, word: string, envValue = false): string | undefined {
   const p = envValue ? (isPathValue(word) ? { prefix: "", value: word } : undefined) : pathInWord(word);
@@ -336,7 +297,7 @@ function pathWord(owner: string, trees: Trees, word: string, envValue = false): 
   throw new Error(`${owner}: ${placeProblem(what, place, Object.keys(trees))}`);
 }
 
-/** An MCP stdio server: program, arguments, cwd and env. */
+/** An MCP stdio server: program, arguments, cwd and env. Word 0 is fixed only when a package or host record claims it. */
 function launchArgv(owner: string, trees: Trees, server: { command: string; args: string[]; cwd?: string; env: Record<string, string> }, deps: DepRecord[]): LaunchEntry {
   let words = [server.command, ...server.args];
   const pkg = packageOf(owner, deps);
@@ -351,10 +312,7 @@ function launchArgv(owner: string, trees: Trees, server: { command: string; args
       fixed = 1;
     }
   }
-  const scripts = inTreeScripts(deps);
-  const found = new Set<DepRecord>();
-  const out = words.map((w, i) => (i < fixed ? w : (scriptWord(owner, trees, w, server.cwd, scripts, found) ?? pathWord(owner, trees, w) ?? w)));
-  checkAllFound(owner, scripts, found);
+  const out = words.map((w, i) => (i < fixed ? w : (pathWord(owner, trees, w) ?? w)));
   const entry: LaunchEntry = { command: out[0], args: out.slice(1) };
   if (server.cwd !== undefined) entry.cwd = launchCwd(owner, trees, server.cwd);
   const names = Object.keys(server.env);
@@ -374,7 +332,6 @@ function shellWord(s: string): string {
 /** A hook: its shell command line, with the rewritten words replaced and quoted; other words keep their source text. */
 function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[]): string {
   const pkg = packageOf(owner, deps);
-  const scripts = inTreeScripts(deps);
   // Always parsed: detect records the unquoted first word, so `"jq" .` is host `jq`.
   let words: Span[];
   try {
@@ -395,12 +352,10 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
       from = 1;
     }
   }
-  const found = new Set<DepRecord>();
   for (const w of words.slice(from)) {
-    const swapped = scriptWord(owner, trees, w.text, undefined, scripts, found) ?? pathWord(owner, trees, w.text);
+    const swapped = pathWord(owner, trees, w.text);
     if (swapped !== undefined) edits.push({ start: w.start, end: w.end, text: shellWord(swapped) });
   }
-  checkAllFound(owner, scripts, found);
   if (edits.length === 0) return line;
   let out = line;
   for (const e of edits.reverse()) out = out.slice(0, e.start) + e.text + out.slice(e.end);

@@ -7,6 +7,7 @@ import { sha256Hex } from "../../src/core/hash.js";
 import { lockFilePath, stagingDir } from "../../src/core/home.js";
 import { loadSnapshot } from "../../src/core/snapshot.js";
 import { ManifestError } from "../../src/core/manifest/types.js";
+import { SECRET_IN_COMMAND, SECRET_IN_HOOK } from "../../src/core/launch-rules.js";
 import { discardStage, LiteralSecretError, stageSuit } from "../../src/core/stage.js";
 import { TreeError, treeHash, walkTree } from "../../src/core/tree.js";
 import { fakeResolver, outsideDir, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
@@ -158,7 +159,7 @@ describe("stageSuit", () => {
   });
 
   it("unpinned or unknown-form deps inactivate only their owner", async () => {
-    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [gh-mcp]}\n  b: {command: node, args: [--version]}\n");
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: npx, args: [gh-mcp@next]}\n  b: {command: node, args: [--version]}\n");
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.inactive.map((i) => i.key)).toEqual(["mcp:a"]);
     expect(st.inactive[0].reason).toContain("gh-mcp");
@@ -177,11 +178,49 @@ describe("stageSuit", () => {
     expect(fs.readdirSync(st.dir)).not.toContain("deps");
   });
 
-  it("passes the live component roots as suitRoots", async () => {
+  it("a script an interpreter runs from a suit tree is no record: the tree hash covers it (D5)", async () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "run.sh": "echo\n" });
     writeSuit("t", `version: 2\nname: t\nskills: [s]\nhooks:\n  - {event: stop, command: ${JSON.stringify(`bash '${path.join(root, "run.sh")}'`)}}\n`);
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
-    expect(st.deps.find((d) => d.kind === "script")).toMatchObject({ inTree: "skills:s/run.sh" });
+    expect(st.deps.map((d) => [d.kind, d.spec])).toEqual([["host", "bash"]]);
+    expect(st.inactive).toEqual([]);
+  });
+
+  it.each(["${CLAUDE_PROJECT_DIR}/.claude/hooks/x.sh", "jq . ${VAR:-x}", "curl -H ${API_TOKEN} x"])(
+    "a ${NAME} or shell ${…} form in a required hook is shell text: active and approved as text (R19): %s",
+    async (line) => {
+      const { outcome } = await reviewedLocal("h", `hooks:\n  - {event: stop, command: ${JSON.stringify(line)}}\n`, {});
+      expect(outcome.inactive).toEqual([]);
+      const st = await stageSuit("h", { kind: "library" }, "local", fakeResolver);
+      expect(st.manifest.hooks[0].command).toBe(line);
+      expect(st.inactive).toEqual([]);
+    },
+  );
+
+  it("a secret reference in args makes the server inactive", async () => {
+    const { outcome } = await reviewedLocal("s", "mcp:\n  a:\n    command: srv\n    args: ['--token', '${API_TOKEN}']\n", {});
+    expect(outcome.inactive).toEqual([{ key: "mcp:a", reason: SECRET_IN_COMMAND }]);
+  });
+
+  it("a secret reference in command or cwd makes the server inactive; one in env doesn't", async () => {
+    writeSuit(
+      "t",
+      "version: 2\nname: t\nmcp:\n  a: {command: '${BIN}'}\n  b: {command: srv, cwd: '/opt/${DIR}'}\n  c: {command: srv, env: {TOKEN: '${API_TOKEN}'}}\n",
+    );
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([
+      { key: "mcp:a", reason: SECRET_IN_COMMAND },
+      { key: "mcp:b", reason: SECRET_IN_COMMAND },
+    ]);
+  });
+
+  it("a hook line with a keychain reference refuses the suit when required, and is inactive when optional (C10, R19)", async () => {
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${keychain:svc} x'}\n");
+    await expect(stageSuit("t", { kind: "library" }, "local", fakeResolver)).rejects.toThrow(`${SECRET_IN_HOOK}; a required hook can't be left out`);
+    expect(staged()).toEqual([]);
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: 'curl -H ${keychain:svc} x', optional: true}\n");
+    const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
+    expect(st.inactive).toEqual([{ key: `hook:${st.hookIds[0]}`, reason: SECRET_IN_HOOK, required: false }]);
   });
 
   it("a resolver failure removes the staging dir", async () => {
@@ -279,7 +318,7 @@ describe("stageSuit", () => {
   it("hooks made inactive by an unpinned dependency keep required true or false", async () => {
     writeSuit(
       "t",
-      "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: npx other-hook, optional: true}\n",
+      "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook@next}\n  - {event: stop, command: npx other-hook@next, optional: true}\n",
     );
     const st = await stageSuit("t", { kind: "library" }, "local", fakeResolver);
     expect(st.inactive).toEqual([

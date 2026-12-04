@@ -58,9 +58,31 @@ export function youngReason(name: string, version: string): string {
   return `${name}@${version} was published less than ${MIN_RELEASE_AGE_DAYS} days ago; pass --allow-young-deps to use it`;
 }
 
+/** Nothing a floating record asks for (`wanted`: `latest` or a range) is old enough. */
+function noOldRelease(name: string, wanted: string): string {
+  const what = wanted === "latest" ? name : `${name} matching '${wanted}'`;
+  return `no release of ${what} is at least ${MIN_RELEASE_AGE_DAYS} days old; pass --allow-young-deps to use a newer one`;
+}
+
+/**
+ * Options for one prefetch. `before` replaces the release-age cutoff as the
+ * newest publish time a resolution may use: a repair passes the recorded
+ * top-level publish time plus one second, so the same request resolves as it
+ * did then.
+ */
+export interface PrefetchOptions {
+  before?: Date;
+}
+
+/** The newest publish time a resolution may use: `before`, else the cutoff, else none (--allow-young-deps). */
+function limitOf(ctx: PrefetchContext, opts: PrefetchOptions): Date | undefined {
+  if (opts.before !== undefined) return opts.before;
+  return ctx.allowYoungDeps ? undefined : cutoffOf(ctx.now);
+}
+
 /** The record without any resolution fields, marked unpinned. */
 export function unpin(dep: DepRecord, reason: string): DepRecord {
-  const { artifact: _a, closure: _c, ageOverride: _o, resolvedPath: _r, launchPath: _l, contentSha256: _h, inTree: _t, ...rest } = dep;
+  const { artifact: _a, closure: _c, ageOverride: _o, resolvedPath: _r, launchPath: _l, ...rest } = dep;
   return { ...rest, status: "unpinned", reason };
 }
 
@@ -189,7 +211,7 @@ function readJson(file: string, what: string): any {
 }
 
 /** The program to run inside `node_modules/<name>`, as a path relative to the copy. */
-function npmEntry(tmp: string, dep: DepRecord): string {
+function npmEntry(tmp: string, dep: DepRecord & { version: string }): string {
   const name = dep.name!;
   const pkgDir = `node_modules/${name}`;
   const manifest = readJson(path.join(tmp, pkgDir, "package.json"), `package.json for ${name}`);
@@ -245,15 +267,25 @@ function npmClosure(lock: any): Omit<Closure[number], "publishedAt">[] {
   return out.sort(byNameVersion);
 }
 
-/** Prefetches one pinned npm record. Never throws: a failure unpins the record. */
-export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise<DepRecord> {
+/** What a floating record asks for: the range after `<name>@`, or `latest`. */
+function npmWanted(dep: DepRecord): string {
+  const prefix = `${dep.name}@`;
+  return dep.spec.startsWith(prefix) ? dep.spec.slice(prefix.length) : "latest";
+}
+
+/**
+ * Prefetches one npm record: pinned (its exact version) or floating (`latest`
+ * or its range; npm picks the newest release published by the cutoff, and the
+ * lockfile says which). Never throws: a failure unpins the record.
+ */
+export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext, opts: PrefetchOptions = {}): Promise<DepRecord> {
   try {
     return await inTmp(async (tmp) => {
       const name = dep.name!;
-      const version = dep.version!;
+      const wanted = dep.version ?? npmWanted(dep);
       // A fixed root name: npm would otherwise write the temporary directory's
       // name into both lockfiles, and equal content would hash differently.
-      const root = { name: NPM_ROOT_NAME, private: true, dependencies: { [name]: version } };
+      const root = { name: NPM_ROOT_NAME, private: true, dependencies: { [name]: wanted } };
       fs.writeFileSync(path.join(tmp, "package.json"), `${JSON.stringify(root, null, 2)}\n`);
       // Isolated from the user's and the global npmrc (registry, scopes, tokens):
       // each points at an empty file (npm refuses one file for both), and the
@@ -265,14 +297,21 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
       const args = ["install", "--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--package-lock=true", `--registry=${NPM_REGISTRY}`];
       const env: Record<string, string> = { npm_config_userconfig: userRc, npm_config_globalconfig: globalRc };
       if (ctx.allowYoungDeps) env.npm_config_min_release_age = "0";
-      else args.push(`--before=${cutoffOf(ctx.now).toISOString()}`);
+      const limit = limitOf(ctx, opts);
+      if (limit !== undefined) args.push(`--before=${limit.toISOString()}`);
       const res = ctx.run("npm", args, { cwd: tmp, env });
       if (res.status !== 0) {
-        if (/\bETARGET\b/.test(`${res.stderr}\n${res.stdout}`)) throw new Refusal(youngReason(name, version));
+        if (/\bETARGET\b/.test(`${res.stderr}\n${res.stdout}`)) {
+          throw new Refusal(dep.version !== undefined ? youngReason(name, dep.version) : noOldRelease(name, wanted));
+        }
         throw new Refusal(`npm install failed (exit ${res.status})`);
       }
-      const partial = npmClosure(readJson(path.join(tmp, "package-lock.json"), "package-lock.json"));
-      if (!partial.some((c) => c.name === name && c.version === version)) {
+      const lock = readJson(path.join(tmp, "package-lock.json"), "package-lock.json");
+      const partial = npmClosure(lock);
+      // The installed top-level version, from the lockfile: the one a floating record pins.
+      const installed: unknown = lock.packages?.[`node_modules/${name}`]?.version;
+      const version = dep.version ?? (typeof installed === "string" ? installed : undefined);
+      if (version === undefined || installed !== version || !partial.some((c) => c.name === name && c.version === version)) {
         throw new Refusal(`npm installed a different version of ${name}`);
       }
       const names = [...new Set(partial.map((c) => c.name))];
@@ -292,9 +331,9 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
         return { ...c, publishedAt: t };
       });
       const young = ageGate(closure, ctx);
-      const entry = npmEntry(tmp, dep);
+      const entry = npmEntry(tmp, { ...dep, version });
       const artifact = publishCopy(tmp, entry);
-      const out: DepRecord = { ...dep, artifact, closure };
+      const out: DepRecord = { ...dep, status: "pinned", version, artifact, closure };
       if (young) out.ageOverride = true;
       return out;
     });
@@ -305,11 +344,21 @@ export async function prefetchNpm(dep: DepRecord, ctx: PrefetchContext): Promise
 
 // ---------------------------------------------------------------- pypi
 
-/** `name[extras]==version` for a pinned pypi record (detect accepts `==` and `@`). */
+/**
+ * The requirement line of a pypi record (detect accepts `==` and `@`):
+ * `name[extras]==version` when it has a version, else `name[extras]` with the
+ * floating record's specifiers (none for `@latest`).
+ */
 function requirementOf(dep: DepRecord): string {
-  const extras = /^[^[=@<>!~\s]*(\[[^\]]*\])/.exec(dep.spec)?.[1] ?? "";
-  return `${dep.name}${extras}==${dep.version}`;
+  const m = /^[^[=@<>!~\s]*(\[[^\]]*\])?(.*)$/.exec(dep.spec);
+  const extras = m?.[1] ?? "";
+  if (dep.version !== undefined) return `${dep.name}${extras}==${dep.version}`;
+  const rest = (m?.[2] ?? "").trim();
+  return `${dep.name}${extras}${/^[<>=!~]/.test(rest) ? rest.replace(/ /g, "") : ""}`;
 }
+
+/** PEP 503 name normalization. */
+const pypiName = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, "-");
 
 function noWheel(name: string): Refusal {
   return new Refusal(`${name} has no wheel; strongsuit doesn't build packages at review`);
@@ -352,12 +401,13 @@ function parseRequirements(text: string): Omit<Closure[number], "publishedAt">[]
 }
 
 /**
- * Prefetches one environment holding every pypi record of an owner (all
- * pinned; the first is the main package). Returns the records with the shared
+ * Prefetches one environment holding every pypi record of an owner (pinned or
+ * floating; the first is the main package). A floating record is pinned to
+ * the version uv chose under the cutoff. Returns the records with the shared
  * copy, plus a host record for the interpreter. Never throws: a failure
  * unpins every record.
  */
-export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Promise<DepRecord[]> {
+export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext, opts: PrefetchOptions = {}): Promise<DepRecord[]> {
   const main = deps[0];
   try {
     return await inTmp(async (tmp) => {
@@ -367,7 +417,7 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
       if (bin.includes("/") || bin.includes("\\") || bin === "." || bin === "..") throw new Refusal("can't tell which program to run");
       const releases = new Map<string, Promise<unknown>>();
       const release = (name: string, version: string): Promise<unknown> => {
-        const id = `${name.toLowerCase().replace(/[-_.]+/g, "-")}/${version}`;
+        const id = `${pypiName(name)}/${version}`;
         if (!releases.has(id)) {
           const p = fetchJson(ctx.fetch, `${PYPI_JSON}/${id}/json`, `${name}@${version}`);
           p.catch(() => {}); // Awaited by the caller; never an unhandled rejection.
@@ -377,7 +427,7 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
       };
       // A requested package without a wheel is refused before anything runs.
       for (const d of deps) {
-        if (!releaseFiles(await release(d.name!, d.version!)).some((f) => f.wheel)) throw noWheel(d.name!);
+        if (d.version !== undefined && !releaseFiles(await release(d.name!, d.version)).some((f) => f.wheel)) throw noWheel(d.name!);
       }
       fs.writeFileSync(path.join(tmp, "requirements.in"), `${deps.map(requirementOf).join("\n")}\n`);
       // Relative paths with cwd = tmp keep the temporary name out of the files, so equal content hashes equal.
@@ -385,7 +435,8 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
       // config, the public index; UV_* and PIP_* are dropped by the runner.
       const isolated = ["--only-binary", ":all:", "--no-config", "--index-url", PYPI_INDEX];
       const compile = ["pip", "compile", "requirements.in", "--output-file", "requirements.txt", "--generate-hashes", "--no-header", "--python", python, ...isolated];
-      if (!ctx.allowYoungDeps) compile.push(`--exclude-newer=${cutoffOf(ctx.now).toISOString()}`);
+      const limit = limitOf(ctx, opts);
+      if (limit !== undefined) compile.push(`--exclude-newer=${limit.toISOString()}`);
       const c = ctx.run("uv", compile, { cwd: tmp });
       if (c.status !== 0) {
         throw new Refusal(
@@ -399,6 +450,13 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
         throw new Refusal("uv pip compile wrote no requirements.txt");
       }
       const partial = parseRequirements(reqText);
+      // The version uv chose for each requested package: what a floating record pins.
+      const versions = deps.map((d) => {
+        if (d.version !== undefined) return d.version;
+        const chosen = partial.find((p) => pypiName(p.name) === pypiName(d.name!))?.version;
+        if (chosen === undefined) throw new Refusal(`uv resolved no version of ${d.name}`);
+        return chosen;
+      });
       const closure: Closure = await mapLimit(partial, FETCH_LIMIT, async (p) => {
         const files = releaseFiles(await release(p.name, p.version));
         // Every allowed hash must be a file of this release: the gate is tied to the installed bytes.
@@ -426,8 +484,8 @@ export async function prefetchPypi(deps: DepRecord[], ctx: PrefetchContext): Pro
         throw new Refusal("can't tell which program to run");
       }
       const artifact = publishCopy(tmp, entry);
-      const records = deps.map((d) => {
-        const r: DepRecord = { ...d, artifact, closure };
+      const records = deps.map((d, i) => {
+        const r: DepRecord = { ...d, status: "pinned", version: versions[i], artifact, closure };
         if (young) r.ageOverride = true;
         return r;
       });

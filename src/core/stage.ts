@@ -332,7 +332,14 @@ export async function stageSuit(
   src: StageSource,
   origin: Stage["origin"],
   resolver: IntegrityResolver,
-  opts: { allowYoungDeps?: boolean; now?: Date } = {},
+  opts: {
+    allowYoungDeps?: boolean;
+    now?: Date;
+    /** The lock entry's deps: a package keeps its recorded pin while its copy verifies (D2). */
+    previous?: DepRecord[];
+    /** --update: re-resolve floating packages. */
+    update?: boolean;
+  } = {},
 ): Promise<Stage> {
   // 1. The manifest.
   const loaded = loadSource(name, src);
@@ -365,7 +372,6 @@ export async function stageSuit(
   const dir = fs.mkdtempSync(path.join(stagingDir(), "stage-"));
   try {
     const trees: Record<string, StagedTree> = Object.create(null);
-    const suitRoots: Record<string, string> = Object.create(null);
     /** Component key → the file carrying a token (its name only). */
     const tokenFiles = new Map<string, string>();
     const fileWarnings: string[] = [];
@@ -394,7 +400,6 @@ export async function stageSuit(
           continue;
         }
         trees[key] = { kind, name: comp, root: dest, entries, hash: treeHash(entries) };
-        suitRoots[key] = c.root;
       }
     }
     if (tokenFiles.size > 0) {
@@ -416,9 +421,13 @@ export async function stageSuit(
       const key = `hook:${keptHookIds[i]}`;
       owners.push({ key, records: detectHookDeps(key, h.command) });
     });
-    const resolveOpts: DepResolveOptions = { mode: "prefetch", suitRoots };
+    const resolveOpts: DepResolveOptions = { mode: "prefetch" };
     if (opts.allowYoungDeps !== undefined) resolveOpts.allowYoungDeps = opts.allowYoungDeps;
     if (opts.now !== undefined) resolveOpts.now = opts.now;
+    if (opts.previous !== undefined) resolveOpts.previous = opts.previous;
+    if (opts.update !== undefined) resolveOpts.update = opts.update;
+    const depWarnings: string[] = [];
+    resolveOpts.warn = (m) => depWarnings.push(m);
     const deps: DepRecord[] = [];
     for (const o of owners) {
       if (o.records.length === 0) continue;
@@ -455,7 +464,7 @@ export async function stageSuit(
       hookIds: keptHookIds,
       deps,
       inactive,
-      warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings],
+      warnings: [...loaded.warnings, ...policy.warnings, ...fileWarnings, ...depWarnings],
     };
   } catch (err) {
     try {

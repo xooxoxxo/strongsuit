@@ -70,9 +70,9 @@ describe("layer resolution (plan Task 9)", () => {
     });
     expect(() => resolveLayers(["ex", "wide"], load, { strict: true })).toThrow(/widen/);
   });
-  it("per-scope deny survives; strict turns the widening warning into an error", () => {
+  it("a deny survives; strict turns the widening warning into an error", () => {
     Object.assign(lib, { d: { permissions: perms({ network: "deny" }) }, w: { permissions: perms({ network: "allow" }) } });
-    expect(resolveLayers(["d", "w"], load).manifest.permissions.network?.mcp).toBe("deny");
+    expect(resolveLayers(["d", "w"], load).manifest.permissions.network).toBe("deny");
     expect(() => resolveLayers(["d", "w"], load, { strict: true })).toThrow(/widen/);
   });
 });

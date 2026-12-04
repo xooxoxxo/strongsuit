@@ -10,7 +10,6 @@ import { parseHooks } from "./hooks.js";
 import { parseMcpMap } from "./mcp.js";
 import { parseModel } from "./model.js";
 import { parsePermissions } from "./permissions.js";
-import { checkSecretRefs } from "./secrets.js";
 
 const TOP_KEYS = new Set([
   "version",
@@ -92,7 +91,7 @@ export function parseManifestV2(doc: unknown, file: string): ManifestV2 {
     x,
   };
 
-  out.hooks.forEach((h, i) => checkSecretRefs(h.command, `hooks[${i}].command`, file));
+  // A hook command is shell text: `${NAME}` and `${VAR:-x}` are the shell's, not secret references (R19).
 
   if (has(doc, "description") && doc.description !== null) {
     if (typeof doc.description !== "string") {

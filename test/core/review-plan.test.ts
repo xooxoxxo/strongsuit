@@ -114,16 +114,67 @@ describe("buildPlan", () => {
     const one = buildPlan(await stage(nodeAt("/opt/one/node"))).find((i) => i.key === "mcp:b")!;
     const two = buildPlan(await stage(nodeAt("/opt/two/node"))).find((i) => i.key === "mcp:b")!;
     expect(one).toMatchObject({ type: "mcp", risk: "orange", restriction: false });
-    // The server JSON is labelled as a server and quoted; its records follow.
-    expect(one.detail.split("\n").slice(0, 2)).toEqual(["server:", "| {"]);
+    // The server is named, its JSON quoted; its records and notes follow.
+    expect(one.detail.split("\n").slice(0, 2)).toEqual(['server: "b"', "| {"]);
     expect(one.detail).toContain("/opt/one/node");
     expect(two.detail).toContain("/opt/two/node");
     expect(one.hash).not.toBe(two.hash);
-    // Q2: the outside script is content-hashed, so editing it asks again.
-    expect(one.detail).toContain(sha256Hex("console.log(1)"));
+    // D5: the outside script is named as unpinned, not content-hashed, so editing it doesn't ask again.
+    expect(one.detail.split("\n").at(-1)).toBe(`note: '${script}' is outside the suit: its content isn't pinned`);
+    expect(one.detail).not.toContain(sha256Hex("console.log(1)"));
     fs.writeFileSync(script, "console.log(2)");
     const edited = buildPlan(await stage(nodeAt("/opt/one/node"))).find((i) => i.key === "mcp:b")!;
-    expect(edited.hash).not.toBe(one.hash);
+    expect(edited.hash).toBe(one.hash);
+  });
+
+  it("the server detail is the full argv as JSON, then one line per dependency, then the notes", async () => {
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: node, args: [server.js, --port, '8080'], env: {MODE: fast, TOKEN: '${API_TOKEN}'}}\n");
+    const [item] = buildPlan(await stage());
+    expect(item.detail.split("\n")).toEqual([
+      'server: "a"',
+      "| {",
+      '|   "args": [',
+      '|     "server.js",',
+      '|     "--port",',
+      '|     "8080"',
+      "|   ],",
+      '|   "command": "node",',
+      '|   "env": {',
+      '|     "MODE": "fast",',
+      '|     "TOKEN": "${API_TOKEN}"',
+      "|   },",
+      '|   "transport": "stdio"',
+      "| }",
+      "dependency host node",
+      "  resolved /usr/bin/node",
+      "note: 'server.js' is relative: it resolves against the session's working directory",
+    ]);
+  });
+
+  it("a review detail prints names with quotes and newlines escaped and in full (Review Focus 2)", async () => {
+    writeSuit("t", "version: 2\nname: t\nmcp:\n  a: {command: jq}\n");
+    const st = await stage();
+    // Names the manifest parser refuses can still reach a stage built another way: the detail must hold up.
+    const arg = `x\ny ${"z".repeat(300)}`;
+    st.manifest.mcp = { 'a"b': { ...st.manifest.mcp.a, args: [arg] } as typeof st.manifest.mcp.a };
+    st.deps = st.deps.map((d) => ({ ...d, owner: 'mcp:a"b' }));
+    const [item] = buildPlan(st);
+    expect(item.key).toBe('mcp:a"b');
+    const lines = item.detail.split("\n");
+    expect(lines[0]).toBe('server: "a\\"b"');
+    expect(lines).toContain(`|     ${JSON.stringify(arg)}`);
+    const shown = renderItem(item);
+    expect(shown).toContain('server: "a\\\\"b"');
+    expect(shown).toContain(`"x\\\\ny ${"z".repeat(300)}"`);
+    // One printed line per detail line, after the key and reason.
+    expect(shown.split("\n")).toHaveLength(lines.length + 2);
+  });
+
+  it("a hook line with a pipe shows the full line and records only its first program", async () => {
+    writeSuit("t", "version: 2\nname: t\nhooks: [{event: stop, command: 'jq . | tee /tmp/x'}]\n");
+    const st = await stage();
+    const [item] = buildPlan(st);
+    expect(item.detail.split("\n")).toEqual(["stop required: jq . | tee /tmp/x", "dependency host jq", "  resolved /usr/bin/jq"]);
   });
 
   it("a prefetched package shows its copy, closure and install-script note", async () => {
@@ -152,6 +203,13 @@ describe("buildPlan", () => {
     const items = buildPlan(await stage());
     expect(items.map((i) => [i.key, i.type, i.risk, i.restriction])).toEqual([["permissions", "permissions", "red", true]]);
     expect(items[0].detail).toContain("deny");
+    expect(items[0].reason).toBe("limits what the agent and its subagents may do");
+    for (const wide of ["{shell: allow}", "{filesystem: full}", "{network: allow, tool_deny: [Bash]}"]) {
+      writeSuit("t", `version: 2\nname: t\npermissions: ${wide}\n`);
+      expect(buildPlan(await stage())[0].reason, wide).toBe("changes what the agent and its subagents may do");
+    }
+    writeSuit("t", "version: 2\nname: t\npermissions: {tool_deny: [Bash], filesystem: workspace-write}\n");
+    expect(buildPlan(await stage())[0].reason).toBe("limits what the agent and its subagents may do");
     writeSuit("t", "version: 2\nname: t\n");
     expect(buildPlan(await stage())).toEqual([]);
   });
@@ -207,7 +265,7 @@ describe("buildPlan", () => {
   });
 
   it("a hook held inactive by a dependency problem is left out", async () => {
-    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook}\n  - {event: stop, command: jq .}\n");
+    writeSuit("t", "version: 2\nname: t\nhooks:\n  - {event: stop, command: npx gh-hook@next}\n  - {event: stop, command: jq .}\n");
     const st = await stage();
     expect(st.inactive.map((i) => i.key)).toEqual([`hook:${st.hookIds[0]}`]);
     expect(buildPlan(st).map((i) => i.key)).toEqual([`hook:${st.hookIds[1]}`]);
@@ -222,7 +280,7 @@ describe("buildPlan", () => {
   });
 
   it("omits inactive owners and leaves the stage's inactive list intact", async () => {
-    writeSuit("t", "version: 2\nname: t\nskills: [missing]\nmcp:\n  bad: {command: sh, args: [-c, 'echo hi']}\n");
+    writeSuit("t", "version: 2\nname: t\nskills: [missing]\nmcp:\n  bad: {command: npx, args: [gh-mcp@next]}\n");
     const st = await stage();
     const before = JSON.stringify(st.inactive);
     expect(buildPlan(st)).toEqual([]);

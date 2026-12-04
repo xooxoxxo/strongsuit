@@ -20,7 +20,6 @@ import {
 import type { CompileInput } from "../../../src/core/build.js";
 import { canonicalJson, digestOf } from "../../../src/core/hash.js";
 import { PORTABLE_HOOK_EVENTS } from "../../../src/core/manifest/hooks.js";
-import { ALL_SCOPES, type Scoped } from "../../../src/core/manifest/permissions.js";
 import { parseSecretRefs } from "../../../src/core/manifest/secrets.js";
 import type { Harness } from "../../../src/core/manifest/types.js";
 import { walkTree } from "../../../src/core/tree.js";
@@ -29,12 +28,6 @@ export type DeepPartial<T> = T extends readonly unknown[] ? T : T extends object
 
 const SURFACES: readonly SurfaceKind[] = ["skills", "commands", "agents", "rules", "mcp", "hooks"];
 const ENTRY_POINTS: readonly EntryPoint[] = ["interactive", "resume", "headless"];
-
-function everyScope(values: readonly string[]): Scoped<readonly string[]> {
-  const out: Scoped<readonly string[]> = {};
-  for (const scope of ALL_SCOPES) out[scope] = values;
-  return out;
-}
 
 /** Full support: every surface exclusive and live, rules append, every permission value, every portable hook event. */
 function fullSupport(): CapabilityTable {
@@ -45,10 +38,10 @@ function fullSupport(): CapabilityTable {
     surfaces,
     rulesMode: "append",
     permissions: {
-      filesystem: everyScope(["read-only", "workspace-write", "full"]),
-      network: everyScope(["deny", "allow"]),
-      shell: everyScope(["deny", "prompt", "allow"]),
-      tool_deny: everyScope(["*"]),
+      filesystem: ["read-only", "workspace-write", "full"],
+      network: ["deny", "allow"],
+      shell: ["deny", "prompt", "allow"],
+      tool_deny: ["*"],
     },
     hookEvents: [...PORTABLE_HOOK_EVENTS],
   };

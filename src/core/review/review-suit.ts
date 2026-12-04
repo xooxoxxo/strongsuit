@@ -47,6 +47,8 @@ export interface ReviewSuitOptions {
   resolver?: IntegrityResolver;
   /** --allow-young-deps */
   allowYoungDeps?: boolean;
+  /** --update: re-resolve floating packages instead of keeping their recorded pins (D2). */
+  update?: boolean;
 }
 
 export interface ReviewOutcome {
@@ -147,13 +149,11 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
 
   // 2. Stage.
   const resolver = opts.resolver ?? defaultResolver();
-  const stage = await stageSuit(
-    name,
-    opts.source ?? { kind: "library" },
-    origin.kind,
-    resolver,
-    opts.allowYoungDeps === undefined ? {} : { allowYoungDeps: opts.allowYoungDeps },
-  );
+  // D2: the lock's deps go in as `previous`, so a package keeps its recorded pin.
+  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: entry?.deps ?? [] };
+  if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
+  if (opts.update !== undefined) stageOpts.update = opts.update;
+  const stage = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, resolver, stageOpts);
   let consumed = false;
   try {
     const warnings = [...stage.warnings];

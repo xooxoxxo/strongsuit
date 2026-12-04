@@ -14,9 +14,9 @@ import {
   type IntegrityResolver,
   type Runner,
 } from "../../src/core/deps/resolve.js";
-import { sha256Hex } from "../../src/core/hash.js";
 import { depsDir, libraryDir } from "../../src/core/home.js";
 import { fakeResolver, makeWritableRecursive, useTempHome, writeLibraryFile } from "./helpers.js";
+import { fakeRegistry, type FakeRegistry } from "./fixtures/fake-registry.js";
 
 const home = useTempHome();
 const now = new Date("2026-12-03T00:00:00Z"), old = "2026-11-01T00:00:00Z", young = "2026-12-01T00:00:00Z";
@@ -80,7 +80,7 @@ const times = (t: Record<string, string>, integrity: (name: string) => string = 
   return { ok: true, status: 200, json: async () => ({ time: { [v]: t[name] }, versions: { [v]: { dist: { integrity: integrity(name) } } } }) };
 };
 const resolve = (r: IntegrityResolver, cmd: string, args: string[], over: Partial<DepResolveOptions> = {}) =>
-  r.resolve(detectDeps("mcp:s", cmd, args), { mode: "prefetch", now, suitRoots: {}, ...over });
+  r.resolve(detectDeps("mcp:s", cmd, args), { mode: "prefetch", now, ...over });
 
 /** Entries of depsDir(), or [] when it doesn't exist. */
 const depsEntries = () => (fs.existsSync(depsDir()) ? fs.readdirSync(depsDir()) : []);
@@ -484,7 +484,7 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       const again = await resolve(r, "uvx", ["--with", "extra==2.0", "cowsay==6.1"], { mode: "check", previous: out });
       expect(again[0]).toMatchObject({ status: "unpinned", reason: "dependency copy broken" });
       // The interpreter record is carried over only with a reused main record; check it directly too.
-      const [interp] = await r.resolve([out[2]], { mode: "check", suitRoots: {}, now, previous: out });
+      const [interp] = await r.resolve([out[2]], { mode: "check", now, previous: out });
       expect(interp).toMatchObject({ kind: "host", status: "unpinned", reason: "not found" });
     });
 
@@ -503,9 +503,9 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
       const py = fakePython();
       const calls: string[][] = [];
       const r = defaultResolver({ run: uvRun(calls), fetch: pypiTimes({}), pathEnv: path.dirname(py) });
-      const [main, extra] = await resolve(r, "uvx", ["--with", "extra", "cowsay==6.1"]);
-      expect(main).toMatchObject({ status: "unpinned", reason: "shares an environment with 'extra', which is not pinned" });
-      expect(extra).toMatchObject({ status: "unpinned", reason: "no exact version (got 'extra')" });
+      const [main, extra] = await resolve(r, "uvx", ["--with", "extra@next", "cowsay==6.1"]);
+      expect(main).toMatchObject({ status: "unpinned", reason: "shares an environment with 'extra@next', which is not pinned" });
+      expect(extra).toMatchObject({ status: "unpinned", reason: "no exact version (got 'next')" });
       expect(calls).toEqual([]);
     });
 
@@ -536,7 +536,6 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     fs.writeFileSync(tool, "v2");
     expect(await resolve(r, "tool", [])).toEqual(before);
     expect(before[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync.native(tool) });
-    expect(before[0].contentSha256).toBeUndefined();
     expect(await resolve(r, "tool", [], { mode: "check" })).toEqual(before);
   });
 
@@ -585,45 +584,32 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect(gone.resolvedPath).toBeUndefined();
   });
 
-  it.skipIf(!posix)("a program inside a suit tree is an in-tree script; elsewhere under strongsuit's home it is refused", async () => {
+  it.skipIf(!posix)("a program inside a suit tree has no record (D5); a bare name found in a tree, or one elsewhere under strongsuit's home, is refused", async () => {
     const tree = writeLibraryFile("skills", "s", { "SKILL.md": "x", "server.sh": "#!/bin/sh\n" });
-    const other = writeLibraryFile("skills", "t", { "run.sh": "#!/bin/sh\n" });
     const inHome = path.join(home(), "bin", "tool");
     fs.mkdirSync(path.dirname(inHome));
     fs.mkdirSync(depsDir(), { recursive: true });
     const inDeps = path.join(depsDir(), "tool");
-    for (const f of [path.join(tree, "server.sh"), path.join(other, "run.sh"), inHome, inDeps]) {
+    const loose = path.join(libraryDir(), "loose.sh");
+    for (const f of [path.join(tree, "server.sh"), loose, inHome, inDeps]) {
       fs.writeFileSync(f, "#!/bin/sh\n");
       fs.chmodSync(f, 0o755);
     }
-    const suitRoots = { "skills:s": tree };
     const r = defaultResolver({ pathEnv: "" });
     const server = path.join(tree, "server.sh");
-    const want = (owner: string, spec: string) => ({
-      key: `dep:${owner}:script:${spec}`,
-      owner,
-      kind: "script",
-      spec,
-      status: "pinned",
-      resolvedPath: fs.realpathSync(server),
-      inTree: "skills:s/server.sh",
-    });
-    // MCP form, as an absolute command and as a bare name found on PATH.
-    expect(await resolve(r, server, ["--x"], { suitRoots })).toEqual([want("mcp:s", server)]);
-    expect(await resolve(defaultResolver({ pathEnv: tree }), "server.sh", [], { suitRoots })).toEqual([want("mcp:s", "server.sh")]);
-    // Hook form.
-    const hookOut = await r.resolve(detectHookDeps("hook:h", `${server} --x`), { mode: "prefetch", now, suitRoots });
-    expect(hookOut).toEqual([want("hook:h", server)]);
-    expect(await r.resolve(detectHookDeps("hook:h", `${server} --x`), { mode: "check", now, suitRoots, previous: hookOut })).toEqual(hookOut);
-    // Inside the library outside the suit's trees, in the dependency store, elsewhere in the home.
-    const refused = "a program inside strongsuit's home must come from a suit tree";
-    for (const p of [path.join(other, "run.sh"), inDeps, inHome]) {
-      expect((await resolve(r, p, [], { suitRoots }))[0]).toMatchObject({ kind: "host", status: "unpinned", reason: refused });
+    // The tree hash approves it, in the MCP form and the hook form: nothing to resolve.
+    expect(await resolve(r, server, ["--x"])).toEqual([]);
+    expect(await r.resolve(detectHookDeps("hook:h", `${server} --x`), { mode: "prefetch", now })).toEqual([]);
+    // Found on PATH, a program in the library is not the tree's reviewed copy: refused.
+    expect((await resolve(defaultResolver({ pathEnv: tree }), "server.sh", []))[0]).toMatchObject({ kind: "host", status: "unpinned", reason: OWNED_PROGRAM });
+    // Inside the library outside a tree, in the dependency store, elsewhere in the home.
+    for (const p of [loose, inDeps, inHome]) {
+      expect((await resolve(r, p, []))[0], p).toMatchObject({ kind: "host", status: "unpinned", reason: OWNED_PROGRAM });
     }
     // A link outside the home that lands inside it is placed by where it lands.
     const link = path.join(outside(), "tool");
     fs.symlinkSync(inHome, link);
-    expect((await resolve(r, link, [], { suitRoots }))[0]).toMatchObject({ status: "unpinned", reason: refused });
+    expect((await resolve(r, link, []))[0]).toMatchObject({ status: "unpinned", reason: OWNED_PROGRAM });
   });
 
   it("host lookup: a path is used directly; a missing program is not found", async () => {
@@ -636,6 +622,16 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     expect((await resolve(r, tool, []))[0]).toMatchObject({ status: "pinned", resolvedPath: fs.realpathSync.native(tool) });
     expect((await resolve(r, "tool", []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
     expect((await resolve(r, path.join(bin, "gone"), []))[0]).toMatchObject({ status: "unpinned", reason: "not found" });
+    // A ~/ path is looked up under the user's home (HOME on POSIX) and launched by its absolute path.
+    if (posix) {
+      const savedHome = process.env.HOME;
+      process.env.HOME = outside();
+      try {
+        expect((await resolve(r, "~/bin/tool", []))[0]).toMatchObject({ status: "pinned", launchPath: tool, resolvedPath: fs.realpathSync.native(tool) });
+      } finally {
+        process.env.HOME = savedHome;
+      }
+    }
     if (posix) {
       const plain = path.join(bin, "plain");
       fs.writeFileSync(plain, "x");
@@ -645,87 +641,197 @@ describe("dependency prefetch and age gate (plan Task 12)", () => {
     }
   });
 
-  it("a script outside the suit tree is content-hashed; one inside is covered by the tree (Q2)", async () => {
-    const outsideScript = path.join(outside(), "srv.js");
-    fs.writeFileSync(outsideScript, "a");
-    const inside = writeLibraryFile("skills", "s", { "SKILL.md": "x", "srv.js": "b" });
-    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
-    const [host, out] = await resolve(r, "node", [outsideScript]);
-    expect(host).toMatchObject({ kind: "host", status: "pinned", resolvedPath: fs.realpathSync.native(process.execPath) });
-    expect(out).toMatchObject({ kind: "script", status: "pinned", resolvedPath: fs.realpathSync.native(outsideScript) });
-    expect(out.contentSha256).toBe(sha256Hex("a"));
-    expect(out.inTree).toBeUndefined();
-    fs.writeFileSync(outsideScript, "changed");
-    expect((await resolve(r, "node", [outsideScript]))[1].contentSha256).toBe(sha256Hex("changed"));
-    const [, inn] = await resolve(r, "node", [path.join(inside, "srv.js")], { suitRoots: { "skills:s": inside } });
-    expect(inn).toMatchObject({ inTree: "skills:s/srv.js" });
-    expect(inn.contentSha256).toBeUndefined();
-    // The same in check mode: reading local files is not a download.
-    expect((await resolve(r, "node", [outsideScript], { mode: "check" }))[1].contentSha256).toBe(sha256Hex("changed"));
-  });
-
-  it("a script inside strongsuit's home but outside the suit's trees is refused, like a host program (I5a)", async () => {
-    writeLibraryFile("skills", "other", { "SKILL.md": "x", "run.js": "// other\n" });
-    const mine = writeLibraryFile("skills", "mine", { "SKILL.md": "x", "run.js": "// mine\n" });
-    fs.mkdirSync(path.join(home(), "suits"), { recursive: true });
-    fs.writeFileSync(path.join(home(), "suits", "x.js"), "// in the home\n");
-    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
-    const roots = { suitRoots: { "skills:mine": mine } };
-    for (const script of [path.join(libraryDir(), "skills", "other", "run.js"), path.join(home(), "suits", "x.js")]) {
-      for (const mode of ["prefetch", "check"] as const) {
-        expect((await resolve(r, "node", [script], { ...roots, mode }))[1], script).toMatchObject({ status: "unpinned", reason: OWNED_PROGRAM });
-      }
-    }
-    expect((await resolve(r, "node", [path.join(mine, "run.js")], roots))[1]).toMatchObject({ status: "pinned", inTree: "skills:mine/run.js" });
-  });
-
-  it("a missing script is not found; a directory is not a script", async () => {
-    const r = defaultResolver({ pathEnv: path.dirname(process.execPath) });
-    expect((await resolve(r, "node", [path.join(home(), "nope.js")]))[1]).toMatchObject({ status: "unpinned", reason: "not found" });
-    expect((await resolve(r, "node", [home()]))[1]).toMatchObject({ status: "unpinned", reason: "not a file" });
-  });
-
   it("oci digests and records that aren't pinned pass through unchanged", async () => {
     const r = defaultResolver({ run: () => { throw new Error("no run"); }, fetch: async () => { throw new Error("no fetch"); } });
     const img = `img@sha256:${"a".repeat(64)}`;
     for (const mode of ["prefetch", "check"] as const) {
       expect(await resolve(r, "docker", ["run", img], { mode })).toEqual(detectDeps("mcp:s", "docker", ["run", img]));
-      expect(await resolve(r, "npx", ["foo@latest"], { mode })).toEqual(detectDeps("mcp:s", "npx", ["foo@latest"]));
-      expect((await resolve(r, "sh", ["-c", "x"], { mode, previous: [] }))[1]).toEqual(detectDeps("mcp:s", "sh", ["-c", "x"])[1]);
+      expect(await resolve(r, "npx", ["foo@next"], { mode })).toEqual(detectDeps("mcp:s", "npx", ["foo@next"]));
+      expect(await resolve(r, "./rel", [], { mode, previous: [] })).toEqual(detectDeps("mcp:s", "./rel", []));
     }
   });
 });
 
+describe("floating packages: the lock pins them (D2)", () => {
+  const NOW = now;
+  let reg: FakeRegistry;
+  const fakeNpm = (o: { installs: string; deps?: Record<string, string> }): FakeRegistry =>
+    (reg = fakeRegistry({ latest: { pkg: o.installs }, deps: o.deps ?? {} }));
+  const resolveWith = (r: FakeRegistry, deps: DepRecord[], opts: DepResolveOptions) =>
+    defaultResolver({ run: r.run, fetch: r.fetch, pathEnv: r.pythonDir }).resolve(deps, opts);
+  const floating = (kind: "npm" | "pypi", name: string): DepRecord =>
+    detectDeps("mcp:s", kind === "npm" ? "npx" : "uvx", kind === "npm" ? ["-y", name] : [name])[0];
+  const npmCalls = () => reg.calls.filter((c) => c[0] === "npm");
+  const lastNpmArgs = () => npmCalls()[npmCalls().length - 1];
+
+  it("a floating npm package is pinned to the newest release at least 5 days old (Review Focus 4)", async () => {
+    const [r] = await resolveWith(fakeNpm({ installs: "3.2.0" }), [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    expect(r).toMatchObject({ status: "pinned", version: "3.2.0", floating: true });
+    expect(lastNpmArgs()).toContain(`--before=${new Date(NOW.getTime() - 5 * 86_400_000).toISOString()}`);
+    const root = JSON.parse(fs.readFileSync(path.join(depsDir(), r.artifact!.id, "package.json"), "utf8"));
+    expect(root.dependencies).toEqual({ pkg: "latest" });
+    expect(r.closure).toEqual([expect.objectContaining({ name: "pkg", version: "3.2.0" })]);
+    expect(verifyDepArtifact(r)).toEqual({ ok: true });
+  });
+
+  it("a range installs the range; @latest installs latest", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [ranged] = await resolveWith(npm, detectDeps("mcp:s", "npx", ["pkg@^3"]), { mode: "prefetch", now: NOW });
+    expect(ranged).toMatchObject({ status: "pinned", version: "3.2.0", floating: true, spec: "pkg@^3" });
+    expect(JSON.parse(fs.readFileSync(path.join(depsDir(), ranged.artifact!.id, "package.json"), "utf8")).dependencies).toEqual({ pkg: "^3" });
+    const [tagged] = await resolveWith(npm, detectDeps("mcp:s", "npx", ["pkg@latest"]), { mode: "prefetch", now: NOW });
+    expect(tagged).toMatchObject({ status: "pinned", version: "3.2.0" });
+  });
+
+  it("a later review keeps the pin; --update moves it", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    npm.latest.pkg = "3.4.0";
+    npm.calls.length = 0;
+    const [kept] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(kept).toEqual(prev);
+    expect(npm.calls).toEqual([]);
+    const [moved] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev], update: true });
+    expect(moved).toMatchObject({ status: "pinned", version: "3.4.0", floating: true });
+    expect(npmCalls()).toHaveLength(1);
+    // Check mode reuses a floating record's pin too.
+    expect(await resolveWith(npm, [floating("npm", "pkg")], { mode: "check", previous: [moved] })).toEqual([moved]);
+  });
+
+  it("a failed --update keeps the recorded pin with a warning while its copy verifies (principle 7)", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    const failing = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "" }), fetch: npm.fetch });
+    const warnings: string[] = [];
+    const opts: DepResolveOptions = { mode: "prefetch", now: NOW, previous: [prev], update: true, warn: (m) => warnings.push(m) };
+    expect(await failing.resolve([floating("npm", "pkg")], opts)).toEqual([prev]);
+    expect(warnings).toEqual(["--update couldn't resolve npm 'pkg'; keeping the reviewed pin 3.2.0"]);
+    // A copy that no longer verifies: the failure stands.
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    warnings.length = 0;
+    const [gone] = await failing.resolve([floating("npm", "pkg")], opts);
+    expect(gone).toMatchObject({ status: "unpinned", reason: "npm install failed (exit 1)" });
+    expect(warnings).toEqual([]);
+  });
+
+  it("a repair with no recorded dependency set fails closed", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    npm.calls.length = 0;
+    const [r] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [{ ...prev, closure: [] }] });
+    expect(r).toMatchObject({ status: "unpinned", reason: "the lock records no dependency set for this package; its copy can't be repaired" });
+    expect(npm.calls).toEqual([]);
+  });
+
+  it("--update that finds the same release keeps the record as it was", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    const [same] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev], update: true });
+    expect(same).toEqual(prev);
+  });
+
+  it("--allow-young-deps installs a floating package without --before and records the override", async () => {
+    const npm = fakeNpm({ installs: "3.5.0" });
+    npm.published["pkg@3.5.0"] = young;
+    const [r] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, allowYoungDeps: true });
+    expect(r).toMatchObject({ status: "pinned", version: "3.5.0", floating: true, ageOverride: true });
+    expect(lastNpmArgs().some((a) => a.startsWith("--before"))).toBe(false);
+  });
+
+  it("no release old enough (ETARGET) names the package and the override", async () => {
+    const r = defaultResolver({ run: () => ({ status: 1, stdout: "", stderr: "npm error code ETARGET" }), fetch: times({}) });
+    const [dep] = await r.resolve([floating("npm", "pkg")], { mode: "prefetch", now });
+    expect(dep).toMatchObject({ status: "unpinned", floating: true, reason: "no release of pkg is at least 5 days old; pass --allow-young-deps to use a newer one" });
+  });
+
+  it("a floating pypi package is pinned to the version uv chose under the cutoff", async () => {
+    const py = fakeRegistry({ latest: { pkg: "2.1" } });
+    const [r] = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW });
+    expect(r).toMatchObject({ status: "pinned", version: "2.1", floating: true, artifact: { entry: "venv/bin/pkg" } });
+    const compile = py.calls.find((c) => c[2] === "compile")!;
+    expect(compile).toContain(`--exclude-newer=${CUTOFF}`);
+    expect(fs.readFileSync(path.join(depsDir(), r.artifact!.id, "requirements.in"), "utf8")).toBe("pkg\n");
+    const [ranged] = await resolveWith(py, detectDeps("mcp:s", "uvx", ["pkg>=2,<3"]), { mode: "prefetch", now: NOW });
+    expect(fs.readFileSync(path.join(depsDir(), ranged.artifact!.id, "requirements.in"), "utf8")).toBe("pkg>=2,<3\n");
+    expect(ranged).toMatchObject({ status: "pinned", version: "2.1" });
+  });
+
+  it("a verified previous pypi environment is reused with its interpreter", async () => {
+    const py = fakeRegistry({ latest: { pkg: "2.1" } });
+    const first = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW });
+    py.latest.pkg = "2.2";
+    py.calls.length = 0;
+    const again = await resolveWith(py, [floating("pypi", "pkg")], { mode: "prefetch", now: NOW, previous: first });
+    expect(again).toEqual(first);
+    expect(py.calls).toEqual([]);
+  });
+
+  it("a missing copy is fetched again at the recorded version, --before its publish time plus one second", async () => {
+    const npm = fakeNpm({ installs: "3.2.0" });
+    npm.published["pkg@3.2.0"] = "2026-10-01T00:00:00.000Z";
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    // A newer release, old enough now: the repair must not take it.
+    npm.latest.pkg = "3.4.0";
+    npm.published["pkg@3.4.0"] = "2026-11-20T00:00:00.000Z";
+    const [repaired] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(lastNpmArgs()).toContain("--before=2026-10-01T00:00:01.000Z");
+    // The same request and the same closure: the same copy, so the review detail doesn't change.
+    expect(repaired).toEqual(prev);
+    expect(verifyDepArtifact(repaired)).toEqual({ ok: true });
+  });
+
+  it("a repair with a different closure replaces the record and names what changed", async () => {
+    const npm = fakeNpm({ installs: "3.2.0", deps: { dep: "1.0.0", gone: "1.0.0" } });
+    const [prev] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW });
+    makeWritableRecursive(path.join(depsDir(), prev.artifact!.id));
+    fs.rmSync(path.join(depsDir(), prev.artifact!.id), { recursive: true });
+    npm.deps = { dep: "1.0.1" };
+    const [repaired] = await resolveWith(npm, [floating("npm", "pkg")], { mode: "prefetch", now: NOW, previous: [prev] });
+    expect(repaired).toMatchObject({
+      status: "pinned",
+      version: "3.2.0",
+      closureChange: { added: ["dep@1.0.1"], removed: ["dep@1.0.0", "gone@1.0.0"] },
+    });
+    expect(repaired.closure!.map((c) => `${c.name}@${c.version}`)).toEqual(["dep@1.0.1", "pkg@3.2.0"]);
+  });
+});
+
 describe("fakeResolver (test helper)", () => {
+  it("pins a floating package to 0.0.0-test", async () => {
+    const [npm] = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["-y", "foo"]), { mode: "prefetch" });
+    expect(npm).toMatchObject({ status: "pinned", version: "0.0.0-test", floating: true, artifact: { entry: "bin.js" } });
+  });
+
   it("maps host programs, and any other bare command to /usr/bin/<name> (C9)", async () => {
     const out = await fakeResolver.resolve(
       [...detectDeps("mcp:a", "node", []), ...detectDeps("mcp:b", "jq", []), ...detectDeps("hook:x", "a", [])],
-      { mode: "prefetch", suitRoots: {} },
+      { mode: "prefetch" },
     );
     expect(out.map((d) => [d.status, d.launchPath, d.resolvedPath])).toEqual([
       ["pinned", "/usr/bin/node", "/usr/bin/node"],
       ["pinned", "/usr/bin/jq", "/usr/bin/jq"],
       ["pinned", "/usr/bin/a", "/usr/bin/a"],
     ]);
-    const [missing] = await fakeResolver.resolve(detectDeps("mcp:c", "/nonexistent/tool", []), { mode: "prefetch", suitRoots: {} });
+    const [missing] = await fakeResolver.resolve(detectDeps("mcp:c", "/nonexistent/tool", []), { mode: "prefetch" });
     expect(missing).toMatchObject({ status: "unpinned", reason: "not found" });
   });
 
   it("gives packages a real one-file copy with valid-shaped digests, and reuses it in check mode", async () => {
-    const [npm] = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "prefetch", suitRoots: {} });
+    const [npm] = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "prefetch" });
     expect(npm).toMatchObject({ status: "pinned", artifact: { entry: "bin.js" } });
     expect(npm.closure![0].integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
     expect(Date.parse(npm.closure![0].publishedAt)).toBeLessThan(Date.now() - MIN_RELEASE_AGE_DAYS * 86_400_000);
     expect(verifyDepArtifact(npm)).toEqual({ ok: true });
-    const [py] = await fakeResolver.resolve(detectDeps("mcp:b", "uvx", ["cow==1.0"]), { mode: "prefetch", suitRoots: {} });
+    const [py] = await fakeResolver.resolve(detectDeps("mcp:b", "uvx", ["cow==1.0"]), { mode: "prefetch" });
     expect(py.closure![0].integrity).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(py.artifact!.id).not.toBe(npm.artifact!.id);
     expect(verifyDepArtifact(py)).toEqual({ ok: true });
-    const again = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "check", suitRoots: {}, previous: [npm] });
+    const again = await fakeResolver.resolve(detectDeps("mcp:a", "npx", ["foo@1.2.3"]), { mode: "check", previous: [npm] });
     expect(again).toEqual([npm]);
-    const script0 = path.join(outside(), "s.js");
-    fs.writeFileSync(script0, "z");
-    const [, script] = await fakeResolver.resolve(detectDeps("mcp:a", "node", [script0]), { mode: "check", suitRoots: {} });
-    expect(script.contentSha256).toBe(sha256Hex("z"));
   });
 });

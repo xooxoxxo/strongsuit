@@ -179,7 +179,7 @@ describe("prepare", () => {
 
   it("blocks before compiling; consent with the returned digest proceeds", async () => {
     await reviewedLocal("ro", "permissions: {filesystem: read-only}\n", {}, { interactive: true, confirm: async () => true });
-    const adapter = makeFakeAdapter({ caps: { interactive: { permissions: { filesystem: { mcp: [] } } } } });
+    const adapter = makeFakeAdapter({ caps: { interactive: { permissions: { filesystem: [] } } } });
     const blocked = await prepare({ ...base(), adapter, spec: "ro" });
     expect(blocked).toMatchObject({ ok: false, reason: "blocked" });
     expect(adapter.calls.compile).toBe(0);
@@ -270,7 +270,7 @@ describe("prepare", () => {
     expect(a.calls.compile).toBe(0);
   });
 
-  it.skipIf(process.platform === "win32")("a script outside the suit tree that changed since review turns its server off (Q2)", async () => {
+  it.skipIf(process.platform === "win32")("a script outside the suit tree isn't pinned: editing it after review leaves its server on (D5)", async () => {
     const script = path.join(outside(), "server.js");
     fs.writeFileSync(script, "// reviewed\n");
     await reviewedLocal("sc", `mcp:\n  s:\n    command: node\n    args: [${q(script)}]\n`, {});
@@ -281,8 +281,9 @@ describe("prepare", () => {
     fs.writeFileSync(script, "// injected\n");
     const r = await prepare({ ...base(), spec: "sc" });
     if (!r.ok) throw new Error(r.details.join());
-    expect(r.input.skipped.map((s) => s.key)).toEqual(["mcp:s"]);
-    expect(r.warnings).toContain(`mcp:s: script '${script}' changed since review; run suit review`);
+    expect(r.input.skipped).toEqual([]);
+    expect(Object.keys(r.input.launch)).toEqual(["mcp:s"]);
+    expect(r.warnings.join("\n")).not.toContain("changed since review");
   });
 
   it("launch and resume capabilities differ", async () => {
@@ -423,7 +424,7 @@ describe("prepare", () => {
   it("assessment and consent cover only what launches; a dependency block returns no digest", async () => {
     // A waivable loss plus a server whose copy fails: the digest is the loss's alone, and consent proceeds.
     await reviewedLocal("cm", "permissions: {filesystem: read-only}\nmcp:\n  a: {command: npx, args: [foo@1.2.3]}\n", {});
-    const caps = { interactive: { permissions: { filesystem: { mcp: [] } } } };
+    const caps = { interactive: { permissions: { filesystem: [] } } };
     const clean = await prepare({ ...base(), adapter: makeFakeAdapter({ caps }), spec: "cm" });
     const digest = (clean as { lossDigest: string }).lossDigest;
     expect(typeof digest).toBe("string");

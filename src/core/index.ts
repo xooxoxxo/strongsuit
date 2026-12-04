@@ -15,7 +15,7 @@ export { parseManifestV2 } from "./manifest/parse.js";
 export { serializeManifestV2 } from "./manifest/serialize.js";
 export { resolveModel, type ModelTier } from "./manifest/model.js";
 export { PORTABLE_HOOK_EVENTS, type PortableHookEvent } from "./manifest/hooks.js";
-export { ALL_SCOPES, type PermissionAxis, type PermissionScope, type Scoped } from "./manifest/permissions.js";
+export { narrowsOrEqual, type PermissionAxis } from "./manifest/permissions.js";
 export { MissingSecretError, SecretRefError, parseSecretRefs, type SecretReader, type SecretRef } from "./manifest/secrets.js";
 
 // Suits and layers.
