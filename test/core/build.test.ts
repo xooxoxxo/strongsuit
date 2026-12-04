@@ -15,6 +15,7 @@ import {
   builtFrom,
   fakeCaps,
   fakeResolver,
+  inputOf,
   makeFakeAdapter,
   outsideDir,
   reviewedLayers,
@@ -53,20 +54,6 @@ function variant(built: BuiltSuit, over: { mcp?: Mcp; hookCommands?: string[]; d
     resolved: { ...built.resolved, manifest: { ...m, mcp: over.mcp ?? m.mcp, hooks } },
     deps: over.deps ?? built.deps,
   };
-}
-
-function inputFor(suit: BuiltSuit, over: Partial<Omit<CompileInput, "hash" | "launch">> = {}): CompileInput {
-  return makeCompileInput({
-    suit,
-    harness: "claude",
-    harnessVersion: "1",
-    adapterVersion: "1",
-    entryPoint: "interactive",
-    skipped: [],
-    ambient: { items: [], hash: "h" },
-    launchArgs: [],
-    ...over,
-  });
 }
 
 function item(name: string, over: Partial<AmbientItem> = {}): AmbientItem {
@@ -210,7 +197,7 @@ describe("assessFromCaps", () => {
     expect(a.additive.map((i) => i.name)).toEqual(["amb"]);
   });
 
-  it("a non-hideable built-in item is listed as builtin, never a loss or additive; a non-built-in one is both (spec correction 14)", async () => {
+  it("a non-hideable built-in item is listed as builtin, never a loss or additive; a non-built-in one is own config and additive (spec correction 14, D8)", async () => {
     const built = await builtFrom({ e: { yaml: "permissions:\n  network: deny\n", skills: {} } }, "e");
     const ambient = inventory([
       item("harness-own", { executable: true, builtin: true }),
@@ -224,13 +211,9 @@ describe("assessFromCaps", () => {
     const a = assessFromCaps(built, caps, ambient, "agy");
     expect(a.builtin.map((i) => i.name)).toEqual(["harness-own"]);
     expect(a.additive.map((i) => i.name)).toEqual(["user-tool"]);
-    // Suit permissions still govern built-ins: the permission loss stays.
-    expect(a.losses).toEqual([
-      { code: "permission-unenforced", message: "network=deny can't be enforced on agy", waivable: true },
-      expect.objectContaining({ code: "ambient-executable", waivable: true }),
-    ]);
-    expect(a.losses[1].message).toContain("user-tool");
-    expect(a.losses.map((l) => l.message).join("\n")).not.toContain("harness-own");
+    expect(a.ownConfig.map((i) => i.name)).toEqual(["user-tool"]);
+    // Suit permissions still govern built-ins: the permission loss stays; own config is never a loss (D8).
+    expect(a.losses).toEqual([{ code: "permission-unenforced", message: "network=deny can't be enforced on agy", waivable: true }]);
   });
 
   it("native hooks in the launching harness's x-block are a non-waivable loss until milestone 2 emits them (I3)", async () => {
@@ -288,7 +271,7 @@ describe("assessFromCaps", () => {
     const ambient = inventory([item("user-tool", { executable: true }), item("harness-own", { builtin: true })]);
     const caps = fakeCaps({ surfaces: { skills: { supported: true, visibility: "additive", swap: "live" } } });
     const a = assessFromCaps(built, caps, ambient, "agy");
-    expect(a).toEqual({ losses: [], skipped: [], additive: [], builtin: [ambient.items[1]] });
+    expect(a).toEqual({ losses: [], skipped: [], additive: [], builtin: [ambient.items[1]], ownConfig: [] });
   });
 });
 
@@ -299,22 +282,22 @@ describe("makeCompileInput", () => {
     built = await builtFrom({ e: { yaml: "skills: [s]\n", skills: { s: "x" } } }, "e");
   });
 
-  it("makeCompileInput hash depends on arg order and model", () => {
-    const base: Omit<CompileInput, "hash" | "launch" | "launchArgs"> = {
+  it("makeCompileInput hash depends on the model, the caps and the binary", () => {
+    const base: Omit<CompileInput, "hash" | "launch"> = {
       suit: built,
       harness: "claude",
+      harnessBinary: "claude",
       harnessVersion: "1",
       adapterVersion: "1",
       entryPoint: "interactive",
       skipped: [],
       ambient: { items: [], hash: "h" },
+      caps: fakeCaps(),
     };
-    expect(makeCompileInput({ ...base, launchArgs: ["-c", "a=1", "-c", "a=2"] }).hash).not.toBe(
-      makeCompileInput({ ...base, launchArgs: ["-c", "a=2", "-c", "a=1"] }).hash,
-    );
-    expect(makeCompileInput({ ...base, launchArgs: [], model: "m1" }).hash).not.toBe(
-      makeCompileInput({ ...base, launchArgs: [], model: "m2" }).hash,
-    );
+    expect(makeCompileInput({ ...base, model: "m1" }).hash).not.toBe(makeCompileInput({ ...base, model: "m2" }).hash);
+    expect(makeCompileInput({ ...base, caps: fakeCaps({ hide: { strictMcp: false } }) }).hash).not.toBe(makeCompileInput(base).hash);
+    expect(makeCompileInput({ ...base, harnessBinary: "/opt/claude" }).hash).not.toBe(makeCompileInput(base).hash);
+    expect("launchArgs" in makeCompileInput(base)).toBe(false);
   });
 
   it("the hash leaves out tree roots and an absent model, and covers the ambient inventory", () => {
@@ -322,10 +305,10 @@ describe("makeCompileInput", () => {
       ...built,
       trees: Object.fromEntries(Object.entries(built.trees).map(([k, t]) => [k, { ...t, root: `/elsewhere/${k}` }])),
     };
-    expect(inputFor(moved).hash).toBe(inputFor(built).hash);
-    expect(inputFor(built, { model: undefined }).hash).toBe(inputFor(built).hash);
-    expect("model" in inputFor(built, { model: undefined })).toBe(false);
-    expect(inputFor(built, { ambient: { items: [], hash: "other" } }).hash).not.toBe(inputFor(built).hash);
+    expect(inputOf(moved).hash).toBe(inputOf(built).hash);
+    expect(inputOf(built, { model: undefined }).hash).toBe(inputOf(built).hash);
+    expect("model" in inputOf(built, { model: undefined })).toBe(false);
+    expect(inputOf(built, { ambient: { items: [], hash: "other" } }).hash).not.toBe(inputOf(built).hash);
   });
 });
 
@@ -367,7 +350,7 @@ describe("launch (decision Q1)", () => {
       if (d?.artifact === undefined) throw new Error(`${owner}: no copy`);
       return path.join(depsDir(), d.artifact.id, d.artifact.entry);
     };
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     expect(Object.keys(launch).sort()).toEqual(["mcp:gh", "mcp:tool", jqHook, npxHook, scriptHook].sort());
     expect(launch["mcp:gh"]).toEqual({ command: copy("mcp:gh"), args: ["--x"] });
     // fakeResolver approves node and jq at /usr/bin (Q2: launched by that path).
@@ -387,7 +370,7 @@ describe("launch (decision Q1)", () => {
       expect(d).toMatchObject({ status: "pinned", floating: true, version: "0.0.0-test" });
       return path.join(depsDir(), d.artifact.id, d.artifact.entry);
     };
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     expect(launch["mcp:fs"]).toEqual({ command: copy("mcp:fs"), args: ["--x"] });
     expect(launch[hk]).toEqual({ command: `${shq(copy(hk))} --q`, args: [] });
   });
@@ -396,7 +379,7 @@ describe("launch (decision Q1)", () => {
     const built = await launchSuit();
     const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const suit: BuiltSuit = { ...built, inactive: [...built.inactive, { key: "mcp:tool", reason: "test" }] };
-    const { launch } = inputFor(suit, { skipped: [{ key: "mcp:gh", reason: "test" }, { key: scriptHook, reason: "test" }] });
+    const { launch } = inputOf(suit, { skipped: [{ key: "mcp:gh", reason: "test" }, { key: scriptHook, reason: "test" }] });
     expect(Object.keys(launch)).not.toContain("mcp:gh");
     expect(Object.keys(launch)).not.toContain("mcp:tool");
     expect(Object.keys(launch)).not.toContain(scriptHook);
@@ -408,7 +391,7 @@ describe("launch (decision Q1)", () => {
     const cwd = path.join(libraryDir(), "skills", "s");
     const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [run.js]\n    cwd: ${q(cwd)}\n  plain:\n    command: jq\n    cwd: ${q(path.resolve("/tmp"))}\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     expect(launch["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["run.js"], cwd: `${ARTIFACT_VAR}/skills/s` });
     expect(launch["mcp:plain"]).toEqual({ command: "/usr/bin/jq", args: [], cwd: path.resolve("/tmp") });
     expect(bindArtifact(launch, "/art")["mcp:tool"]).toEqual({ command: "/usr/bin/node", args: ["run.js"], cwd: "/art/skills/s" });
@@ -426,7 +409,7 @@ describe("launch (decision Q1)", () => {
     const built = await builtFrom({ e: { yaml, skills: {} } }, "e");
     const [hookKey] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     expect(built.deps.find((d) => d.owner === "mcp:py")).toMatchObject({ kind: "host", launchPath: link, resolvedPath: fs.realpathSync(realBin) });
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     expect(launch["mcp:py"]).toEqual({ command: link, args: ["-V"] });
     expect(launch[hookKey]).toEqual({ command: `${shq(link)} -V`, args: [] });
   });
@@ -438,7 +421,7 @@ describe("launch (decision Q1)", () => {
     const servers: Record<string, string> = { viaLink: link, viaLinkSub: path.join(link, "sub") };
     if (FOLD_CASE) servers.otherCase = path.join(strongsuitHome(), "LIBRARY", "Skills", "s");
     const yaml = `skills: [s]\nmcp:\n${Object.entries(servers).map(([n, cwd]) => `  ${n}:\n    command: jq\n    cwd: ${q(cwd)}\n`).join("")}`;
-    const { launch } = inputFor(await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e"));
+    const { launch } = inputOf(await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e"));
     expect(launch["mcp:viaLink"].cwd).toBe(`${ARTIFACT_VAR}/skills/s`);
     expect(launch["mcp:viaLinkSub"].cwd).toBe(`${ARTIFACT_VAR}/skills/s/sub`);
     if (FOLD_CASE) expect(launch["mcp:otherCase"].cwd).toBe(`${ARTIFACT_VAR}/skills/s`);
@@ -463,7 +446,7 @@ describe("launch (decision Q1)", () => {
       const { outcome } = await reviewedLocal(name, `mcp:\n  a:\n    command: jq\n    cwd: ${q(cwd)}\n`, {});
       expect(outcome.inactive.find((i) => i.key === "mcp:a")?.reason, cwd).toContain(message);
       const v = variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd } } });
-      expect(() => inputFor(v), cwd).toThrow(message);
+      expect(() => inputOf(v), cwd).toThrow(message);
     }
   });
 
@@ -485,7 +468,7 @@ describe("launch (decision Q1)", () => {
   it("a hook whose first word is quoted still runs its approved path", async () => {
     const built = await builtFrom({ e: { yaml: `hooks:\n  - event: stop\n    command: ${q('"jq" .')}\n`, skills: {} } }, "e");
     const [key] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
-    expect(inputFor(built).launch[key]).toEqual({ command: "/usr/bin/jq .", args: [] });
+    expect(inputOf(built).launch[key]).toEqual({ command: "/usr/bin/jq .", args: [] });
   });
 
   it.skipIf(process.platform === "win32")("a program inside a suit tree runs from the artifact, in a server and in a hook", async () => {
@@ -498,7 +481,7 @@ describe("launch (decision Q1)", () => {
     // The tree hash approves it: no dependency record for either owner.
     expect(built.deps.filter((d) => d.owner === "mcp:a" || d.owner === key)).toEqual([]);
     expect(built.inactive).toEqual([]);
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     expect(launch["mcp:a"]).toEqual({ command: `${ARTIFACT_VAR}/skills/s/server.sh`, args: ["--x"] });
     expect(launch[key]).toEqual({ command: `'${ARTIFACT_VAR}/skills/s/server.sh' --y`, args: [] });
   });
@@ -511,7 +494,7 @@ describe("launch (decision Q1)", () => {
     const built = await builtFrom({ e: { yaml: `skills: [s]\nmcp:\n  x:\n    command: ${q(live)}\n`, skills: {} } }, "e");
     fs.writeFileSync(live, "#!/bin/sh\necho edited after review\n");
     const adapter = makeFakeAdapter();
-    const input = inputFor(built, { harness: adapter.harness, adapterVersion: adapter.adapterVersion });
+    const input = inputOf(built, { harness: adapter.harness, adapterVersion: adapter.adapterVersion });
     expect(input.launch["mcp:x"].command).toBe(`${ARTIFACT_VAR}/skills/s/bin/srv.sh`);
     const { artifactDir } = compile(input, adapter);
     expect(fs.readFileSync(path.join(artifactDir, "skills", "s", "bin", "srv.sh"), "utf8")).toBe(reviewed);
@@ -527,18 +510,18 @@ describe("launch (decision Q1)", () => {
     expect(reasons["mcp:b"]).toBe(`cwd '${other}' is in skills:other, which the suit doesn't have`);
     const built = await builtFrom({ f: { yaml: "mcp:\n  a: {command: jq}\n", skills: {} } }, "f");
     const at = (cwd: string) => variant(built, { mcp: { a: { transport: "stdio", command: "jq", args: [], env: {}, cwd } } });
-    expect(() => inputFor(at(kindDir))).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
-    expect(() => inputFor(at(suitsDir()))).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
-    expect(() => inputFor(at(other))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
+    expect(() => inputOf(at(kindDir))).toThrow(`mcp:a: cwd '${kindDir}' is in the library but outside the suit's trees`);
+    expect(() => inputOf(at(suitsDir()))).toThrow(`mcp:a: cwd '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputOf(at(other))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
     // D7: the cache counts as strongsuit's even outside the home.
     process.env.STRONGSUIT_CACHE = outsideDir();
-    expect(() => inputFor(at(depsDir()))).toThrow(`mcp:a: cwd '${depsDir()}' is inside strongsuit's cache`);
+    expect(() => inputOf(at(depsDir()))).toThrow(`mcp:a: cwd '${depsDir()}' is inside strongsuit's cache`);
     // R25: so is the default cache, when STRONGSUIT_CACHE points elsewhere.
     const xdg = process.env.XDG_CACHE_HOME;
     try {
       process.env.XDG_CACHE_HOME = outsideDir();
       const dflt = path.join(defaultStrongsuitCache(), "deps", "abc");
-      expect(() => inputFor(at(dflt))).toThrow(`mcp:a: cwd '${dflt}' is inside strongsuit's cache`);
+      expect(() => inputOf(at(dflt))).toThrow(`mcp:a: cwd '${dflt}' is inside strongsuit's cache`);
     } finally {
       if (xdg === undefined) delete process.env.XDG_CACHE_HOME;
       else process.env.XDG_CACHE_HOME = xdg;
@@ -563,7 +546,7 @@ describe("launch (decision Q1)", () => {
     ].join("\n");
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
     const [hookKey] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     const inArt = `${ARTIFACT_VAR}/skills/s/data.json`;
     expect(launch["mcp:tool"]).toEqual({
       command: "/usr/bin/jq",
@@ -580,10 +563,10 @@ describe("launch (decision Q1)", () => {
     const other = path.join(libraryDir(), "skills", "other", "data.json");
     const built = await builtFrom({ e: { yaml: "mcp:\n  a: {command: jq}\nhooks:\n  - {event: stop, command: 'jq .'}\n", skills: {} } }, "e");
     const server = (args: string[], env: Record<string, string> = {}) => variant(built, { mcp: { a: { transport: "stdio", command: "jq", args, env } } });
-    expect(() => inputFor(server([other]))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
-    expect(() => inputFor(server([`--x=${suitsDir()}`]))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
-    expect(() => inputFor(server([], { D: suitsDir() }))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
-    expect(() => inputFor(variant(built, { hookCommands: [`jq . ${shq(suitsDir())}`] }))).toThrow("is inside the strongsuit home");
+    expect(() => inputOf(server([other]))).toThrow("mcp:a: uses skills:other, which the suit doesn't have");
+    expect(() => inputOf(server([`--x=${suitsDir()}`]))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputOf(server([], { D: suitsDir() }))).toThrow(`mcp:a: '${suitsDir()}' is inside the strongsuit home`);
+    expect(() => inputOf(variant(built, { hookCommands: [`jq . ${shq(suitsDir())}`] }))).toThrow("is inside the strongsuit home");
 
     writeLibraryFile("skills", "s", { "data.json": "{}" });
     const data = path.join(libraryDir(), "skills", "s", "data.json");
@@ -603,7 +586,7 @@ describe("launch (decision Q1)", () => {
     const dir = path.join(libraryDir(), "skills", "s");
     const yaml = `skills: [s]\nmcp:\n  tool:\n    command: node\n    args: [${q(`--require=${path.join(dir, "pre.js")}`)}, ${q(path.join(dir, "run.js"))}]\n`;
     const built = await builtFrom({ e: { yaml, skills: { s: "x" } } }, "e");
-    expect(inputFor(built).launch["mcp:tool"].args).toEqual([`--require=${ARTIFACT_VAR}/skills/s/pre.js`, `${ARTIFACT_VAR}/skills/s/run.js`]);
+    expect(inputOf(built).launch["mcp:tool"].args).toEqual([`--require=${ARTIFACT_VAR}/skills/s/pre.js`, `${ARTIFACT_VAR}/skills/s/run.js`]);
   });
 
   it("drops the -- after the package only where the runner drops it (npm exec/x), in servers and hooks", async () => {
@@ -611,7 +594,7 @@ describe("launch (decision Q1)", () => {
     const m = built.resolved.manifest;
     const [, , npxHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const server = (command: string, args: string[]) =>
-      inputFor(variant(built, { mcp: { ...m.mcp, gh: { transport: "stdio", command, args, env: {} } } })).launch["mcp:gh"].args;
+      inputOf(variant(built, { mcp: { ...m.mcp, gh: { transport: "stdio", command, args, env: {} } } })).launch["mcp:gh"].args;
     expect(server("npm", ["exec", "-y", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--flag"]);
     expect(server("npm", ["x", "gh-mcp@1.2.3", "--", "--flag"])).toEqual(["--flag"]);
     // A -- before the package already ended npm's options: the second one reaches the program.
@@ -623,7 +606,7 @@ describe("launch (decision Q1)", () => {
 
     const copy = built.deps.find((d) => d.owner === npxHook && d.kind === "npm")!.artifact!;
     const bin = shq(path.join(depsDir(), copy.id, copy.entry));
-    const hookLine = (line: string) => inputFor(variant(built, { hookCommands: [m.hooks[0].command, m.hooks[1].command, line] })).launch[npxHook].command;
+    const hookLine = (line: string) => inputOf(variant(built, { hookCommands: [m.hooks[0].command, m.hooks[1].command, line] })).launch[npxHook].command;
     expect(hookLine("npm exec hk@1.0.0 -- --q")).toBe(`${bin} --q`);
     expect(hookLine("npx -y hk@1.0.0 -- --q")).toBe(`${bin} -- --q`);
   });
@@ -634,14 +617,14 @@ describe("launch (decision Q1)", () => {
     const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const ghDep = built.deps.find((d) => d.owner === "mcp:gh" && d.kind === "npm")!;
     const { artifact: _a, ...uncopied } = ghDep;
-    expect(() => inputFor(variant(built, { deps: built.deps.map((d) => (d === ghDep ? uncopied : d)) }))).toThrow(
+    expect(() => inputOf(variant(built, { deps: built.deps.map((d) => (d === ghDep ? uncopied : d)) }))).toThrow(
       "mcp:gh: package 'gh-mcp@1.2.3' has no prefetched copy",
     );
     const other = { ...m.mcp, gh: { transport: "stdio" as const, command: "npx", args: ["-y", "other@1.0.0"], env: {} } };
-    expect(() => inputFor(variant(built, { mcp: other }))).toThrow("mcp:gh: can't find 'gh-mcp@1.2.3' in its command");
+    expect(() => inputOf(variant(built, { mcp: other }))).toThrow("mcp:gh: can't find 'gh-mcp@1.2.3' in its command");
     const two = [...built.deps, { ...ghDep, key: `${ghDep.key}-b`, spec: "b@2.0.0" }];
-    expect(() => inputFor(variant(built, { deps: two }))).toThrow("mcp:gh: runs more than one npm package");
-    expect(() => inputFor(variant(built, { hookCommands: ['node "unterminated'] }))).toThrow(
+    expect(() => inputOf(variant(built, { deps: two }))).toThrow("mcp:gh: runs more than one npm package");
+    expect(() => inputOf(variant(built, { hookCommands: ['node "unterminated'] }))).toThrow(
       `${scriptHook}: can't rewrite the hook command (unterminated quote)`,
     );
   });
@@ -652,7 +635,7 @@ describe("launch (decision Q1)", () => {
     const odd = "we ird'$`x";
     const deps = built.deps.map((d) => (d.owner === npxHook && d.kind === "npm" ? { ...d, artifact: { ...d.artifact!, id: odd } } : d));
     const v = variant(built, { deps, hookCommands: [`node ${shq(path.join(libraryDir(), "skills", "s", `${odd}.js`))} --z`] });
-    const { launch } = inputFor(v);
+    const { launch } = inputOf(v);
     expect(shWords(launch[scriptHook].command)).toEqual(["/usr/bin/node", `${ARTIFACT_VAR}/skills/s/${odd}.js`, "--z"]);
     expect(shWords(launch[npxHook].command)).toEqual([path.join(depsDir(), odd, "bin.js"), "--q"]);
     const dir = "/tmp/art dir $HOME `x`";
@@ -662,7 +645,7 @@ describe("launch (decision Q1)", () => {
 
   it("bindArtifact binds every entry and refuses a dir that could leave the quotes", async () => {
     const built = await launchSuit();
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     const bound = bindArtifact(launch, "/art");
     expect(bound["mcp:tool"].args[0]).toBe("/art/skills/s/run.js");
     expect(JSON.stringify(bound)).not.toContain("STRONGSUIT_ARTIFACT");
@@ -671,7 +654,7 @@ describe("launch (decision Q1)", () => {
 
   it("bindArtifact on win32 binds a backslash dir with '/' separators and still refuses quotes and line ends (C1)", async () => {
     const built = await launchSuit();
-    const { launch } = inputFor(built);
+    const { launch } = inputOf(built);
     const [scriptHook] = built.resolved.hookOrigins.map((h) => `hook:${h.id}`);
     const dir = "C:\\Users\\someone\\.strongsuit\\cache\\k\\artifact";
     const bound = bindArtifact(launch, dir, "win32");
@@ -713,7 +696,7 @@ describe("fake adapter fixture", () => {
     expect(p.capabilities.headless.entryPoint).toBe("headless");
     expect(p.capabilities.interactive.rulesMode).toBe("append");
     expect(p.capabilities.interactive.surfaces.skills).toEqual({ supported: true, visibility: "exclusive", swap: "live" });
-    expect(await a.inventory("interactive", "/")).toEqual({ items: [], hash: digestOf([]) });
+    expect(await a.inventory("interactive", "/", [])).toEqual({ items: [], hash: digestOf([]) });
     expect(a.tiers).toEqual({ fast: "fake-fast" });
     expect(a.ownsModel("fake-x")).toBe(true);
     expect(a.ownsModel("claude-x")).toBe(false);
@@ -721,13 +704,14 @@ describe("fake adapter fixture", () => {
 
     const built = await builtFrom({ e: { yaml: "", skills: {} } }, "e");
     const caps = p.capabilities.interactive;
-    expect(a.assess({ suit: built, caps, ambient: await a.inventory("interactive", "/"), passthrough: [], cwd: "/" })).toEqual({
+    expect(a.assess({ suit: built, caps, ambient: await a.inventory("interactive", "/", []), args: [], cwd: "/" })).toEqual({
       losses: [],
       skipped: [],
       additive: [],
       builtin: [],
+      ownConfig: [],
     });
-    const input = inputFor(built);
+    const input = inputOf(built);
     expect(await a.validate(home(), { args: [], env: {}, notes: [] }, input)).toEqual({ kind: "native", ok: true, messages: [] });
     expect(a.calls).toEqual({ compile: 0, validate: 1, assess: 1 });
   });
@@ -744,8 +728,8 @@ describe("fake adapter fixture", () => {
     );
     const writeDir = path.join(home(), "out");
     const leaky = makeFakeAdapter({ leak: { into: "arg", token: "ghp_leak" } });
-    const out = leaky.compile(inputFor(built, { model: "fake-fast", launchArgs: ["--v"] }), { writeDir, finalDir: "/final" });
-    expect(out.args).toEqual(["--suit-dir", "/final", "--v", "ghp_leak"]);
+    const out = leaky.compile(inputOf(built, { model: "fake-fast" }), { writeDir, finalDir: "/final" });
+    expect(out.args).toEqual(["--suit-dir", "/final", "ghp_leak"]);
     expect(out.env).toEqual({ TOKEN: { template: "${GH_TOKEN}", refs: [{ kind: "env", name: "GH_TOKEN" }] }, MODE: { literal: "fast" } });
     expect(fs.readFileSync(path.join(writeDir, "suit.json"), "utf8")).toBe(canonicalJson(built.resolved.manifest));
     expect(fs.readFileSync(path.join(writeDir, "skills", "s", "SKILL.md"), "utf8")).toBe("body");
@@ -754,9 +738,9 @@ describe("fake adapter fixture", () => {
 
     const fileLeak = makeFakeAdapter({ leak: { into: "file", token: "ghp_leak" } });
     const dir2 = path.join(home(), "out2");
-    fileLeak.compile(inputFor(built), { writeDir: dir2, finalDir: "/final" });
+    fileLeak.compile(inputOf(built), { writeDir: dir2, finalDir: "/final" });
     expect(fs.readFileSync(path.join(dir2, "leak.txt"), "utf8")).toBe("ghp_leak");
     const envLeak = makeFakeAdapter({ leak: { into: "env", token: "ghp_leak" } });
-    expect(envLeak.compile(inputFor(built), { writeDir: path.join(home(), "out3"), finalDir: "/f" }).env.LEAK).toEqual({ literal: "ghp_leak" });
+    expect(envLeak.compile(inputOf(built), { writeDir: path.join(home(), "out3"), finalDir: "/f" }).env.LEAK).toEqual({ literal: "ghp_leak" });
   });
 });

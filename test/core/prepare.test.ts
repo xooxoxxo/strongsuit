@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheDir, depsDir, lockFilePath, snapshotsDir, stagingDir } from "../../src/core/home.js";
 import { LockUnreadableError, readLockV2, type LockFileV2, type SuitLock } from "../../src/core/lock.js";
 import { prepare, type PrepareInput } from "../../src/core/prepare.js";
@@ -9,10 +9,10 @@ import { reviewState } from "../../src/core/review/state.js";
 import { SnapshotTamperError } from "../../src/core/snapshot.js";
 import { suitFile } from "../../src/core/suits.js";
 import { defaultResolver } from "../../src/core/deps/resolve.js";
-import { fakeResolver, makeFakeAdapter, makeWritableRecursive, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { fakeResolver, makeFakeAdapter, makeWritableRecursive, preparedWith, reviewedLocal, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 const home = useTempHome();
-const base = () => ({ adapter: makeFakeAdapter(), entryPoint: "interactive" as const, cwd: home(), launchArgs: [], passthrough: [], flags: {}, resolver: fakeResolver });
+const base = () => ({ adapter: makeFakeAdapter(), args: [] as string[], resume: false, cwd: home(), flags: {}, resolver: fakeResolver });
 
 const q = (s: string): string => JSON.stringify(s);
 
@@ -293,7 +293,7 @@ describe("prepare", () => {
     if (!interactive.ok) throw new Error(interactive.details.join());
     expect(Object.keys(interactive.input.launch)).toHaveLength(1);
     expect(adapter.calls.compile).toBe(1);
-    const resume = await prepare({ ...base(), adapter, spec: "hk", entryPoint: "resume" });
+    const resume = await prepare({ ...base(), adapter, spec: "hk", resume: true });
     expect(resume).toMatchObject({ ok: false, reason: "blocked", details: [expect.stringMatching(/^required hook hook:.* can't run on claude: hooks aren't supported$/)] });
     expect(typeof (resume as { lossDigest?: string }).lossDigest).toBe("string");
     expect(adapter.calls.compile).toBe(1);
@@ -383,12 +383,78 @@ describe("prepare", () => {
     expect(await prepare({ ...base(), spec: "xa+xb" })).toMatchObject({ ok: false, reason: "invalid", details: [expect.stringContaining("x-claude.k")] });
   });
 
-  it("passes launch arguments through in order", async () => {
+  it("parses the caller's args once: kept args reach the result, never the compile input or its key", async () => {
     await reviewedLocal("la", "skills: [s]\n", { s: "x" });
-    const r = await prepare({ ...base(), spec: "la", launchArgs: ["--b", "--a"] } satisfies PrepareInput);
+    const plain = await prepare({ ...base(), spec: "la" });
+    const r = await prepare({ ...base(), spec: "la", args: ["--b", "--a"] } satisfies PrepareInput);
+    if (!r.ok || !plain.ok) throw new Error("not ok");
+    expect(r.parsed).toEqual({ refused: [], kept: ["--b", "--a"], headless: false });
+    expect(r.probe).toMatchObject({ binary: "fake", version: "9.9.9" });
+    expect(r.compiled.args).toEqual(plain.compiled.args);
+    expect(r.input.hash).toBe(plain.input.hash);
+    expect(r.input.entryPoint).toBe("interactive");
+  });
+
+  it("a refused argument blocks before inventory; a headless parse selects the headless entry", async () => {
+    await reviewedLocal("ra", "skills: [s]\n", { s: "x" });
+    const refusing = makeFakeAdapter({ parsed: { refused: [{ arg: "--bare", message: "--bare drops the suit; remove it" }], kept: [], headless: false } });
+    const inventory = vi.spyOn(refusing, "inventory");
+    const probe = vi.spyOn(refusing, "probe");
+    expect(await prepare({ ...base(), adapter: refusing, spec: "ra", args: ["--bare"] })).toEqual({
+      ok: false,
+      reason: "blocked",
+      details: ["--bare drops the suit; remove it"],
+    });
+    expect(inventory).not.toHaveBeenCalled();
+    expect(probe).not.toHaveBeenCalled();
+    expect(refusing.calls).toEqual({ compile: 0, validate: 0, assess: 0 });
+    // Before anything else: even an unreadable lock isn't read.
+    fs.writeFileSync(lockFilePath(), "{ not json");
+    expect(await prepare({ ...base(), adapter: refusing, spec: "ra" })).toMatchObject({ ok: false, reason: "blocked" });
+  });
+
+  it("the entry point comes from the parse: headless wins over resume, then resume, else interactive", async () => {
+    await reviewedLocal("hl", "skills: [s]\n", { s: "x" });
+    const headless = makeFakeAdapter({ parsed: { refused: [], kept: ["-p", "hi"], headless: true }, caps: { headless: { hide: { strictMcp: false } } } });
+    const inventory = vi.spyOn(headless, "inventory");
+    const r = await prepare({ ...base(), adapter: headless, spec: "hl", args: ["-p", "hi"], resume: true });
     if (!r.ok) throw new Error(r.details.join());
-    expect(r.input.launchArgs).toEqual(["--b", "--a"]);
-    expect(r.compiled.args.slice(-2)).toEqual(["--b", "--a"]);
+    expect(r.input.entryPoint).toBe("headless");
+    expect(r.input.caps).toEqual(r.probe.capabilities.headless);
+    expect(r.input.caps.hide.strictMcp).toBe(false);
+    expect(inventory).toHaveBeenCalledWith("headless", home(), ["s"]);
+    const resumed = await prepare({ ...base(), spec: "hl", resume: true });
+    if (!resumed.ok) throw new Error(resumed.details.join());
+    expect(resumed.input.entryPoint).toBe("resume");
+  });
+
+  it("caps reach CompileInput and change its hash", async () => {
+    const one = await preparedWith(makeFakeAdapter(), { cp: { yaml: "skills: [s]\n", skills: { s: "x" } } }, "cp");
+    const two = await prepare({ ...base(), adapter: makeFakeAdapter({ caps: { interactive: { hide: { strictMcp: false } } } }), spec: "cp" });
+    if (!one.ok || !two.ok) throw new Error("not ok");
+    expect(one.input.caps).toEqual(one.probe.capabilities.interactive);
+    expect(one.input.caps.hide.strictMcp).toBe(true);
+    expect(two.input.caps.hide.strictMcp).toBe(false);
+    expect(one.input.harnessBinary).toBe("fake");
+    expect(two.input.hash).not.toBe(one.input.hash);
+    expect(two.compiled.key).not.toBe(one.compiled.key);
+  });
+
+  it("an empty suit whose notice can't append blocks before compile", async () => {
+    const onCompile = vi.fn();
+    const r = await preparedWith(makeFakeAdapter({ caps: { interactive: { rulesMode: "unsupported" } }, onCompile }), { e: { yaml: "", skills: {} } }, "e");
+    expect(r).toMatchObject({ ok: false, reason: "blocked" });
+    expect(onCompile).not.toHaveBeenCalled();
+    // Not waivable: no digest is offered.
+    expect(r).not.toHaveProperty("lossDigest");
+  });
+
+  it("own config is listed in the report, never blocks, even with --strict", async () => {
+    const ambient = { items: [{ surface: "hooks" as const, name: "npx-guard", source: "~/.claude/settings.json", executable: true, hideable: false, builtin: false }], hash: "h" };
+    const r = await preparedWith(makeFakeAdapter({ ambient }), { oc: { yaml: "", skills: {} } }, "oc", { flags: { strict: true } });
+    if (!r.ok) throw new Error(r.details.join());
+    expect(r.support.listed).toEqual([{ code: "own-config", message: "also active from your claude config: hooks: 'npx-guard'" }]);
+    expect(r.warnings).toEqual([]);
   });
   it.skipIf(process.platform === "win32")("a host program is re-checked by its launch path: another PATH changes nothing; a re-pointed link turns it off (Q2)", async () => {
     const tool = linkedTool();

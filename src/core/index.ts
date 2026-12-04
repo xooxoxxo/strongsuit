@@ -48,6 +48,7 @@ export { SnapshotTamperError, loadSnapshot, type Snapshot, type SnapshotBody, ty
 // Adapters, build, support, compile, cost, prepare.
 export {
   assessFromCaps,
+  hideableNow,
   type Adapter,
   type AdapterOutput,
   type AmbientInventory,
@@ -56,16 +57,21 @@ export {
   type CapabilityTable,
   type EntryPoint,
   type EnvValue,
+  type HideMechanism,
+  type Invocation,
   type LoadProfile,
   type Loss,
   type Note,
+  type ParsedArgs,
   type ProbeResult,
+  type SessionContext,
   type SurfaceKind,
   type SwapClass,
   type ValidationResult,
   type Visibility,
 } from "./adapter.js";
 export { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput, type LaunchEntry } from "./build.js";
+export { noticeText } from "./notice.js";
 export { classifySupport, lossDigest, type Finding, type SupportReport } from "./support.js";
 export { SecretInOutputError, cacheKey, compile, type CompileResult } from "./compile.js";
 export { pruneCache, type PruneOptions, type PruneReport } from "./prune.js";

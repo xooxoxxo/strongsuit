@@ -2,11 +2,15 @@
  * The prepare pipeline (plan Task 24): turns a reviewed suit spec into a
  * compiled artifact one launch can use, or says why it can't.
  *
- * Order: read the lock once; parse the spec; discover the layers through
+ * Order: parse the caller's arguments once (a refused one blocks before
+ * anything else, and the parse picks the entry point); read the lock once;
+ * parse the spec; discover the layers through
  * their reviewed snapshots (unreviewed ones, ancestors included, return
  * `needs-review` before anything else runs); warn about live drift; resolve
  * and build from the snapshots; probe and inventory the harness; pick the
- * model; check every dependency the launch would run (prefetched copies, host
+ * model (the probe's table for the entry point and its binary go into the
+ * compile input, so compile and validate see what assessment saw); check
+ * every dependency the launch would run (prefetched copies, host
  * programs by their launch path); assess and
  * classify the suit as it will launch; block an untested version without a
  * native validator (anything blocked returns before compile); compile;
@@ -20,7 +24,7 @@
  * its temporary stage, and dependencies are only checked, never fetched.
  */
 
-import type { Adapter, CapabilityTable, EntryPoint, Note } from "./adapter.js";
+import type { Adapter, CapabilityTable, EntryPoint, Note, ParsedArgs, ProbeResult } from "./adapter.js";
 import { buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "./build.js";
 import { compile, SecretInOutputError, type CompileResult } from "./compile.js";
 import { estimateCost, type CostEstimate, type SchemaInventory } from "./cost.js";
@@ -40,17 +44,28 @@ import { classifySupport, type SupportReport } from "./support.js";
 export interface PrepareInput {
   spec: string;
   adapter: Adapter;
-  entryPoint: EntryPoint;
   cwd: string;
-  launchArgs: string[];
-  passthrough: string[];
+  /** The caller's arguments, parsed once by `adapter.parseArgs`. */
+  args: string[];
+  /** Resuming a session; a headless parse wins over it. */
+  resume: boolean;
   flags: { strict?: boolean; allowPermissionWidening?: boolean; degradedConsent?: string; allowUntested?: boolean };
   resolver?: IntegrityResolver;
   schemas?: SchemaInventory;
 }
 
 export type PrepareResult =
-  | { ok: true; input: CompileInput; compiled: CompileResult; support: SupportReport; cost: CostEstimate; warnings: string[]; notes: Note[] }
+  | {
+      ok: true;
+      input: CompileInput;
+      compiled: CompileResult;
+      support: SupportReport;
+      cost: CostEstimate;
+      warnings: string[];
+      notes: Note[];
+      parsed: ParsedArgs;
+      probe: ProbeResult;
+    }
   | { ok: false; reason: "needs-review" | "blocked" | "invalid"; details: string[]; lossDigest?: string };
 
 /** Why an owner whose prefetched copy fails its check is turned off. */
@@ -203,6 +218,12 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   const resolver = p.resolver ?? defaultResolver();
   const warnings: string[] = [];
   const notes: Note[] = [];
+  const { adapter } = p;
+
+  // 0. The caller's arguments, parsed once. A refused one blocks before anything else.
+  const parsed = adapter.parseArgs(p.args);
+  if (parsed.refused.length > 0) return { ok: false, reason: "blocked", details: parsed.refused.map((r) => r.message) };
+  const entryPoint: EntryPoint = parsed.headless ? "headless" : p.resume ? "resume" : "interactive";
 
   // 1. The lock, read once.
   const read = readLockV2();
@@ -254,10 +275,12 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   }
 
   // 8. The harness.
-  const { adapter } = p;
   const probe = await adapter.probe();
-  const caps: CapabilityTable = probe.capabilities[p.entryPoint];
-  const ambient = await adapter.inventory(p.entryPoint, p.cwd);
+  const caps: CapabilityTable = probe.capabilities[entryPoint];
+  const suitSkills = Object.values(suit.trees)
+    .filter((t) => t.kind === "skills")
+    .map((t) => t.name);
+  const ambient = await adapter.inventory(entryPoint, p.cwd, suitSkills);
 
   // 9. The model.
   // Asked strictly so the problem arrives as a ManifestError; without
@@ -279,7 +302,7 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   // 11. Assess and classify what launches. Anything blocked returns before
   // compile. A dependency block can't be waived, so then no digest is offered.
   const launching = withoutOwners(suit, deps.off);
-  const assessment = adapter.assess({ suit: launching, caps, ambient, passthrough: p.passthrough, cwd: p.cwd });
+  const assessment = adapter.assess({ suit: launching, caps, ambient, args: parsed.kept, cwd: p.cwd });
   const support = classifySupport(assessment, launching, adapter.harness, { strict, degradedConsent: p.flags.degradedConsent });
   const blocked = [...deps.blocked, ...support.blocked.map((f) => f.message)];
   if (blocked.length > 0) {
@@ -302,12 +325,13 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
     const fields = {
       suit,
       harness: adapter.harness,
+      harnessBinary: probe.binary,
       harnessVersion: probe.version,
       adapterVersion: adapter.adapterVersion,
-      entryPoint: p.entryPoint,
+      entryPoint,
       skipped,
       ambient,
-      launchArgs: [...p.launchArgs],
+      caps,
     };
     input = makeCompileInput(model === undefined ? fields : { ...fields, model });
   } catch (err) {
@@ -339,7 +363,7 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   if (!probe.tested) notes.push({ level: "warn", code: "untested-version", message: `not yet tested on v${probe.version}` });
 
   // 16. Cost.
-  const cost = estimateCost(input, adapter.loadProfile(p.entryPoint), p.schemas);
+  const cost = estimateCost(input, adapter.loadProfile(entryPoint), p.schemas);
 
-  return { ok: true, input, compiled, support, cost, warnings: [...new Set(warnings)], notes };
+  return { ok: true, input, compiled, support, cost, warnings: [...new Set(warnings)], notes, parsed, probe };
 }

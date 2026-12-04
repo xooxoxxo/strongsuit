@@ -10,6 +10,9 @@
  *   never covers that. A skipped entry is a convenience only when it names
  *   one: skipping a required hook or a restriction key (`permissions`,
  *   `settings`, `x:<harness>`, `xhook:…`) always blocks.
+ * - The owner's own config that stays active (D8) is listed in `listed`, one
+ *   finding per surface: never a warning, a block or a loss, even with
+ *   `strict`, and its items get no `surface-additive` warning.
  * - Non-hideable built-in items are part of the harness (spec correction 14):
  *   listed in `builtins` for the banner, never a warning, block or loss. An
  *   entry in `builtin` that isn't `builtin && !hideable` blocks: milestone 2
@@ -34,6 +37,8 @@ export interface SupportReport {
   degraded: Finding[];
   warnings: Finding[];
   builtins: Finding[];
+  /** "also active from your <harness> config: <surface>: <names>"; never blocked, even with `strict` (D8). */
+  listed: Finding[];
   /** The digest `--allow-degraded-security` must name: of the waivable losses, or null when there are none. */
   lossDigest: string | null;
 }
@@ -78,6 +83,7 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
   const degraded: Finding[] = [];
   const warnings: Finding[] = [];
   const builtins: Finding[] = [];
+  const listed: Finding[] = [];
 
   const waivable = a.losses.filter((l) => l.waivable);
   const digest = lossDigest(waivable);
@@ -100,7 +106,8 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
     if (restriction(s.key)) blocked.push({ code: "skipped-restriction", message: `${s.key}: ${s.reason} (a restriction can't be skipped)` });
     else conveniences.push({ code: "skipped", message: `${s.key}: ${s.reason}` });
   }
-  for (const [surface, items] of bySurface(a.additive)) {
+  const own = new Set(a.ownConfig);
+  for (const [surface, items] of bySurface(a.additive.filter((i) => !own.has(i)))) {
     conveniences.push({ code: "surface-additive", message: `ambient ${LABEL[surface]} stay visible on ${harness} (additive): ${names(items)}` });
   }
   const x = m.x;
@@ -123,5 +130,9 @@ export function classifySupport(a: Assessment, suit: BuiltSuit, harness: Harness
     builtins.push({ code: "builtin-items", message: `${harness} built-in ${LABEL[surface]} (part of the harness): ${names(items)}` });
   }
 
-  return { blocked, degraded, warnings, builtins, lossDigest: digest };
+  for (const [surface, items] of bySurface(a.ownConfig)) {
+    listed.push({ code: "own-config", message: `also active from your ${harness} config: ${LABEL[surface]}: ${names(items)}` });
+  }
+
+  return { blocked, degraded, warnings, builtins, listed, lossDigest: digest };
 }
