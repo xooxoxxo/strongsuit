@@ -217,13 +217,34 @@ describe("dependency detection (D5: the exact command)", () => {
       expect(shape(detectHookDeps("hook:x", line))).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
     });
 
-    it("a package runner the line can't be split around is unknown-form", () => {
+    it("a first-word runner is unknown-form only for shell syntax up to and including the package (R20)", () => {
       const reason = "can't find the package in this shell line; write it as a plain command";
-      for (const line of ["npx -y a@1.0.0 && curl x", "FOO=1 npx a@1.0.0", "cd /x && uvx pkg==1", "docker run img | jq .", "npx 'a@1.0.0"]) {
+      for (const line of ['npx "$PKG"', "npx -y $(pick) a@1.0.0", "uvx --from 'p'$V==1 cmd", "npx a@1.0.0;x"]) {
         expect(detectHookDeps("hook:x", line), line).toMatchObject([{ status: "unknown-form", reason }]);
       }
-      // A plain runner line is parsed like an MCP command.
-      expect(detectHookDeps("hook:x", "npx -y a@1.0.0 --q")).toMatchObject([{ kind: "npm", spec: "a@1.0.0", status: "pinned" }]);
+      // Expansions, redirections and quotes after the package belong to the program.
+      for (const [line, spec] of [
+        ['npx a@1.0.0 --token "$TOKEN"', "a@1.0.0"],
+        ['npx -y pkg@1.2.3 "$CLAUDE_PROJECT_DIR"', "pkg@1.2.3"],
+        ["npx x@1.0.0 2>/dev/null", "x@1.0.0"],
+        ["npx -y a@1.0.0 && curl x", "a@1.0.0"],
+        ["npx -y a@1.0.0 --q", "a@1.0.0"],
+      ]) {
+        expect(shape(detectHookDeps("hook:x", line)), line).toEqual([{ kind: "npm", spec, status: "pinned" }]);
+      }
+      expect(shape(detectHookDeps("hook:x", `docker run img@${SHA} | jq .`))).toEqual([{ kind: "oci", spec: `img@${SHA}`, status: "pinned" }]);
+    });
+
+    it("only the first word is classified: a later runner, or one after a keyword or builtin, is the line's text (R20)", () => {
+      expect(shape(detectHookDeps("hook:x", "jq . | npx evil@latest"))).toEqual([{ kind: "host", spec: "jq", status: "pinned" }]);
+      for (const line of ["cd /x && uvx pkg==1", "echo use npx", "FOO=1 npx a@1.0.0"]) {
+        expect(shape(detectHookDeps("hook:x", line)), line).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
+      }
+    });
+
+    it("a line that can't be split is unknown-form when it holds a runner, else host sh", () => {
+      expect(detectHookDeps("hook:x", "npx 'a@1.0.0")).toMatchObject([{ status: "unknown-form", reason: "can't find the package in this shell line; write it as a plain command" }]);
+      expect(shape(detectHookDeps("hook:x", "jq 'unterminated"))).toEqual([{ kind: "host", spec: "sh", status: "pinned" }]);
     });
 
     it("a program inside a suit tree has no record; an empty line is unknown-form", () => {

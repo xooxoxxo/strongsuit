@@ -396,35 +396,45 @@ function namesRunner(line: string): boolean {
 }
 
 /**
- * Dependency records for a hook's shell command line. Its first word gets
- * the same rule as an MCP command (`detectDeps`, the rest of the line as its
- * arguments). A line that can't be split into words, or whose first word is
- * shell syntax (a keyword, a builtin, an assignment, an expansion), runs as
- * text under `sh`: one host `sh` record. A package runner there, or in a
- * runner line that uses shell syntax, is `unknown-form` (PACKAGE_IN_LINE):
- * which words name the package can't be told.
+ * Dependency records for a hook's shell command line. Only the first word is
+ * classified (ruling R20), by the same rule as an MCP command (`detectDeps`,
+ * the rest of the line as its arguments); the full line is the approved text
+ * (D5), so a later program (`jq . | npx x`) is part of that text.
+ * - A first word that is a shell keyword or builtin, an assignment, or holds
+ *   shell syntax runs the line under `sh`: one host `sh` record.
+ * - A first-word package runner is `unknown-form` (PACKAGE_IN_LINE) when
+ *   shell syntax appears in its words up to and including the package: it
+ *   could change what is fetched. What follows the package belongs to the
+ *   program, as the runner parsers already treat it.
+ * - A line that can't be split is host `sh`, or `unknown-form` when it holds
+ *   a package runner: which words name the package can't be told.
  */
 export function detectHookDeps(owner: string, shellCommand: string): DepRecord[] {
   if (shellCommand.trim() === "") return [record(owner, "host", shellCommand, "unknown-form", { reason: "empty command" })];
-  let words: Span[] | undefined;
+  let words: Span[];
   try {
     words = shellSpans(shellCommand);
   } catch {
-    words = undefined;
+    if (namesRunner(shellCommand)) return [record(owner, "host", "sh", "unknown-form", { reason: PACKAGE_IN_LINE })];
+    return [record(owner, "host", "sh", "pinned")];
   }
-  const head = words?.[0];
+  const head = words[0];
   const plain =
-    words !== undefined &&
     head !== undefined &&
     !SHELL_WORDS.has(head.text) &&
     !/^[A-Za-z_][A-Za-z0-9_]*=/.test(head.text) &&
     !hasShellSyntax(shellCommand.slice(head.start, head.end));
-  if (!plain) {
-    if (namesRunner(shellCommand)) return [record(owner, "host", "sh", "unknown-form", { reason: PACKAGE_IN_LINE })];
-    return [record(owner, "host", "sh", "pinned")];
-  }
-  const texts = words!.map((w) => w.text);
+  if (!plain) return [record(owner, "host", "sh", "pinned")];
+  const texts = words.map((w) => w.text);
+  const records = detectDeps(owner, texts[0], texts.slice(1));
   const run = runnerOf(texts);
-  if (run !== undefined && hasShellSyntax(shellCommand)) return [record(owner, run.kind, run.runner, "unknown-form", { reason: PACKAGE_IN_LINE })];
-  return detectDeps(owner, texts[0], texts.slice(1));
+  if (run === undefined) return records;
+  // The runner's words up to its last package token (the bin, the package or the image); all of them when none is found.
+  let last = words.length - 1;
+  const found = records.map((r) => texts.indexOf(r.bin ?? r.spec, 1)).filter((i) => i > 0);
+  if (found.length > 0) last = Math.max(...found);
+  if (hasShellSyntax(shellCommand.slice(head.start, words[last].end))) {
+    return [record(owner, run.kind, run.runner, "unknown-form", { reason: PACKAGE_IN_LINE })];
+  }
+  return records;
 }
