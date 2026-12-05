@@ -166,11 +166,11 @@ describe("help", () => {
     }
   });
 
-  it("completion offers prune", async () => {
+  it("completion offers prune, migrate and legacy-migrate", async () => {
     const r = await runCli(["completion", "bash"]);
-    expect(r.stdout).toMatch(/local commands="[^"]*\bprune\b/);
+    for (const c of ["prune", "migrate", "legacy-migrate"]) expect(r.stdout).toMatch(new RegExp(`local commands="[^"]*(?<![\\w-])${c}(?![\\w-])`));
     const z = await runCli(["completion", "zsh"]);
-    expect(z.stdout).toContain("'prune:");
+    for (const c of ["prune", "migrate", "legacy-migrate"]) expect(z.stdout).toContain(`'${c}:`);
   });
 });
 

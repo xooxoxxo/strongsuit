@@ -107,6 +107,11 @@ function removeCopy(p: string): void {
   }
 }
 
+/** Runs `copyTree`'s checks on `from` without copying; throws as `copyTree` would before writing. */
+export function checkCopy(from: string): void {
+  planCopy(fs.realpathSync(from));
+}
+
 /**
  * Copies the file or directory `from` (followed to its real path) to `dest`,
  * which must not exist (checked first; the rename doesn't recheck); `dest`'s

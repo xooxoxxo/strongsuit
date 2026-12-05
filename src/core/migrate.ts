@@ -6,33 +6,53 @@
  *
  * - Library: legacy `library/<skill>` goes to `library/skills/<skill>`;
  *   `library/{commands,agents,rules}/*` keep their kind. A linked entry is
- *   copied from its target. Copies go through `copyTree` (R44).
+ *   copied from its target. Copies go through `copyTree`, and its R44 check
+ *   runs at plan time: an entry it refuses, and every other entry that
+ *   can't be taken, is `skip-unreadable` with its reason (ruling R47).
  * - Suits: each v1 `suits/<n>/suit.yaml` is converted (`convertV1ToV2`,
  *   hooks become Claude settings groups) and saved as v2. Origin: remote
  *   when the legacy lock has a `source` for it, else local (`migrate`).
  * - claudemd fragments: each `x-claude.claudemd` reference is resolved the
  *   way the legacy `@<ref>` import in `~/.claude/CLAUDE.md` did (absolute,
  *   `~/`, or relative to `~/.claude`), copied to
- *   `library/rules/<suit>-<stem>.md` and added to the suit's rules. One
- *   that isn't found is reported and left out.
+ *   `library/rules/<suit>-<stem>.md` (a suffix `-2`, `-3`… when that name
+ *   is taken by other content) and added to the suit's rules. One that
+ *   isn't found is reported and left out.
+ * - Crash safety: a suit's origin is written before its manifest, so an
+ *   interrupted run leaves a pre-review lock entry and no suit file, which
+ *   the next run resumes.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { parse } from "yaml";
 import { readLockAt } from "../lock.js";
-import { copyTree } from "./copy.js";
+import { checkCopy, copyTree, CopyRefusedError } from "./copy.js";
 import { libraryDir, lockFilePath, suitsDir, userHome } from "./home.js";
-import { LockUnreadableError, readLockV2, recordLocalOrigin, recordRemoteOrigin, type Origin } from "./lock.js";
+import { LockUnreadableError, readLockV2, recordLocalOrigin, recordRemoteOrigin, type Origin, type SuitLock } from "./lock.js";
 import { checkName, type FileKind, type ManifestV2 } from "./manifest/types.js";
 import { convertV1ToV2 } from "./manifest/v1.js";
 import { saveSuitV2, yamlErrorText } from "./suits.js";
 
 export interface MigratePlan {
   suits: { name: string; from: string; to: string; origin: Origin; action: "copy" | "skip-exists" | "skip-unreadable"; reason?: string }[];
-  library: { kind: FileKind; name: string; from: string; to: string; action: "copy" | "copy-link-target" | "skip-exists" }[];
-  fragments: { suit: string; ref: string; resolved?: string; rule?: string; action: "copy-as-rule" | "unresolved" }[];
+  /** `skip-unreadable` and `reason` per ruling R47. */
+  library: { kind: FileKind; name: string; from: string; to: string; action: "copy" | "copy-link-target" | "skip-exists" | "skip-unreadable"; reason?: string }[];
+  /** `reason`: why an `unresolved` ref was left out. */
+  fragments: { suit: string; ref: string; resolved?: string; rule?: string; action: "copy-as-rule" | "unresolved"; reason?: string }[];
 }
+
+export interface MigrateResult {
+  copied: number;
+  /** Already in the strongsuit home. */
+  skipped: number;
+  /** Left out: couldn't be read or copied. */
+  unreadable: number;
+  unresolved: number;
+}
+
+/** A fragment that isn't a file the legacy import would have read. */
+export const FRAGMENT_NOT_FOUND = "wasn't found";
 
 /** The legacy Claude home: `STRONGSUIT_LEGACY_HOME`, else `~/.claude`. Read at call time. */
 export function legacyClaudeHome(): string {
@@ -89,22 +109,29 @@ function inLibrary(kind: FileKind, name: string): boolean {
 
 /**
  * One legacy library entry: a directory (or a link to one), or for kinds
- * other than skills a `<name>.md` file (or a link to one). A dangling link,
- * an entry of another type and a name the core refuses are not planned.
+ * other than skills a `<name>.md` file (or a link to one). Anything else,
+ * and an entry whose copy `copyTree` would refuse, is `skip-unreadable`.
  */
-function planEntry(kind: FileKind, dir: string, entry: string): MigratePlan["library"][number] | null {
+function planEntry(kind: FileKind, dir: string, entry: string): MigratePlan["library"][number] {
   const from = path.join(dir, entry);
   const st = statOrNull(from);
-  if (st === null) return null;
-  let name: string;
-  if (st.isDirectory()) name = entry;
-  else if (st.isFile() && kind !== "skills" && entry.endsWith(".md")) name = entry.slice(0, -3);
-  else return null;
-  if (!validName(name)) return null;
+  const single = st?.isFile() === true && kind !== "skills" && entry.endsWith(".md");
+  const name = single ? entry.slice(0, -3) : entry;
   const to = path.join(libraryDir(), kind, entry);
+  const unreadable = (reason: string): MigratePlan["library"][number] => ({ kind, name, from, to, action: "skip-unreadable", reason });
+  if (st === null) return unreadable("a link that points nowhere");
+  if (!st.isDirectory() && !single) {
+    return unreadable(kind === "skills" ? "not a skill folder" : `not a folder or a .md file`);
+  }
+  if (!validName(name)) return unreadable("a name the library can't hold (letters, digits, '.', '_', '-')");
+  if (inLibrary(kind, name)) return { kind, name, from, to, action: "skip-exists" };
+  try {
+    checkCopy(from);
+  } catch (err) {
+    return unreadable(err instanceof CopyRefusedError ? err.message : `can't be read (${(err as Error).message})`);
+  }
   const linked = lstatOrNull(from)?.isSymbolicLink() === true;
-  const action = inLibrary(kind, name) ? "skip-exists" : linked ? "copy-link-target" : "copy";
-  return { kind, name, from, to, action };
+  return { kind, name, from, to, action: linked ? "copy-link-target" : "copy" };
 }
 
 function planLibrary(legacyRoot: string): MigratePlan["library"] {
@@ -112,15 +139,11 @@ function planLibrary(legacyRoot: string): MigratePlan["library"] {
   const out: MigratePlan["library"] = [];
   for (const entry of readDir(lib)) {
     if ((OTHER_KINDS as readonly string[]).includes(entry)) continue;
-    const e = planEntry("skills", lib, entry);
-    if (e !== null) out.push(e);
+    out.push(planEntry("skills", lib, entry));
   }
   for (const kind of OTHER_KINDS) {
     const dir = path.join(lib, kind);
-    for (const entry of readDir(dir)) {
-      const e = planEntry(kind, dir, entry);
-      if (e !== null) out.push(e);
-    }
+    for (const entry of readDir(dir)) out.push(planEntry(kind, dir, entry));
   }
   return out;
 }
@@ -135,6 +158,30 @@ function resolveRef(ref: string, claudeHome: string): string {
 function ruleName(suit: string, file: string): string {
   const stem = path.basename(file).replace(/\.md$/i, "");
   return `${suit}-${stem}`.replace(/[^A-Za-z0-9._-]/g, "-").replace(/\.+$/, "");
+}
+
+/** Whether library rule `name` is the single file `<name>.md` holding exactly `bytes`. */
+function sameRule(name: string, bytes: Buffer): boolean {
+  try {
+    return fs.readFileSync(path.join(libraryDir(), "rules", `${name}.md`)).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The rule name for a fragment: `base`, else `base-2`, `base-3`…, the first
+ * that isn't taken by another fragment of this plan, a legacy rule being
+ * copied, or a library rule with other content. A library rule with the
+ * same bytes (an interrupted earlier run) is used as is.
+ */
+function pickRule(base: string, bytes: Buffer, taken: Set<string>): string {
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base}-${n}`;
+    if (taken.has(name.toLowerCase())) continue;
+    if (inLibrary("rules", name) && !sameRule(name, bytes)) continue;
+    return name;
+  }
 }
 
 /** The suit's v1 manifest converted; throws with the reason it can't be. */
@@ -159,6 +206,17 @@ function claudemdRefs(m: ManifestV2): unknown[] {
   return Array.isArray(refs) ? refs : [refs];
 }
 
+/** A lock entry an interrupted migration left: pre-review (nothing pinned) with the origin this run would write. */
+function resumable(entry: SuitLock, origin: Origin): boolean {
+  return (
+    entry.revision === 0 &&
+    entry.sourceManifestHash === "" &&
+    Object.keys(entry.items).length === 0 &&
+    entry.snapshot === undefined &&
+    JSON.stringify(entry.origin) === JSON.stringify(origin)
+  );
+}
+
 /**
  * What a migration of `legacyRoot` would do. Reads only: nothing is
  * written, here or in the legacy root. An unreadable lock is refused.
@@ -169,13 +227,17 @@ export function planMigration(legacyRoot: string = defaultLegacyRoot()): Migrate
   const lockRead = readLockV2();
   // Refuse before anything is copied: a suit saved without its lock entry would be skipped by every rerun.
   if (lockRead.state === "unreadable") throw new LockUnreadableError(lockFilePath(), lockRead.error);
-  const locked = new Set(lockRead.state === "ok" ? Object.keys(lockRead.lock.suits) : []);
   const plan: MigratePlan = { suits: [], library: planLibrary(legacyRoot), fragments: [] };
+
+  const entries = lockRead.state === "ok" ? lockRead.lock.suits : {};
+  // Rule names a fragment can't take: legacy rules this plan copies, and fragments already placed.
+  const taken = new Set(plan.library.filter((e) => e.kind === "rules" && e.action !== "skip-unreadable").map((e) => e.name.toLowerCase()));
+  const leftOut = new Map(plan.library.filter((e) => e.action === "skip-unreadable").map((e) => [`${e.kind}:${e.name}`, e]));
 
   const suitsRoot = path.join(legacyRoot, "suits");
   for (const name of readDir(suitsRoot)) {
     const from = path.join(suitsRoot, name, "suit.yaml");
-    if (statOrNull(from)?.isFile() !== true) continue;
+    const to = path.join(suitsDir(), name, "suit.yaml");
     const prior = Object.prototype.hasOwnProperty.call(legacyLock.suits, name) ? legacyLock.suits[name] : undefined;
     const source = typeof prior?.source === "string" && prior.source !== "" ? prior.source : undefined;
     const origin: Origin =
@@ -184,7 +246,11 @@ export function planMigration(legacyRoot: string = defaultLegacyRoot()): Migrate
         : typeof prior?.ref === "string" && prior.ref !== ""
           ? { kind: "remote", source, ref: prior.ref }
           : { kind: "remote", source };
-    const to = path.join(suitsDir(), name, "suit.yaml");
+    if (statOrNull(from)?.isFile() !== true) {
+      const reason = statOrNull(path.join(suitsRoot, name))?.isDirectory() === true ? "no suit.yaml in its folder" : "not a suit folder";
+      plan.suits.push({ name, from, to, origin, action: "skip-unreadable", reason });
+      continue;
+    }
     let manifest: ManifestV2;
     try {
       manifest = convertLegacy(name, from);
@@ -192,23 +258,38 @@ export function planMigration(legacyRoot: string = defaultLegacyRoot()): Migrate
       plan.suits.push({ name, from, to, origin, action: "skip-unreadable", reason: (err as Error).message });
       continue;
     }
-    if (lstatOrNull(to) !== null || locked.has(name)) {
+    const entry = Object.prototype.hasOwnProperty.call(entries, name) ? entries[name] : undefined;
+    if (lstatOrNull(to) !== null || (entry !== undefined && !resumable(entry, origin))) {
       const reason = lstatOrNull(to) !== null ? "already in the strongsuit home" : "the lock already has an entry for it";
       plan.suits.push({ name, from, to, origin, action: "skip-exists", reason });
       continue;
     }
-    plan.suits.push({ name, from, to, origin, action: "copy" });
+    const missing = (["skills", "commands", "agents", "rules"] as const).flatMap((k) => manifest[k].filter((n) => leftOut.has(`${k}:${n}`)).map((n) => `${k}/${n}`));
+    const item: MigratePlan["suits"][number] = { name, from, to, origin, action: "copy" };
+    if (missing.length > 0) item.reason = `names what was left out: ${missing.join(", ")}`;
+    plan.suits.push(item);
     for (const ref of claudemdRefs(manifest)) {
       if (typeof ref !== "string" || ref.trim() === "") {
-        plan.fragments.push({ suit: name, ref: String(ref), action: "unresolved" });
+        plan.fragments.push({ suit: name, ref: String(ref), action: "unresolved", reason: "isn't a file reference" });
         continue;
       }
       const resolved = resolveRef(ref, claudeHome);
-      if (statOrNull(resolved)?.isFile() !== true || !validName(ruleName(name, resolved))) {
-        plan.fragments.push({ suit: name, ref, action: "unresolved" });
+      let bytes: Buffer;
+      try {
+        if (statOrNull(resolved)?.isFile() !== true) throw new Error("not a file");
+        bytes = fs.readFileSync(resolved);
+      } catch {
+        plan.fragments.push({ suit: name, ref, action: "unresolved", reason: FRAGMENT_NOT_FOUND });
         continue;
       }
-      plan.fragments.push({ suit: name, ref, resolved, rule: ruleName(name, resolved), action: "copy-as-rule" });
+      const base = ruleName(name, resolved);
+      if (!validName(base)) {
+        plan.fragments.push({ suit: name, ref, resolved, action: "unresolved", reason: `gives the rule name '${base}', which the library can't hold` });
+        continue;
+      }
+      const rule = pickRule(base, bytes, taken);
+      taken.add(rule.toLowerCase());
+      plan.fragments.push({ suit: name, ref, resolved, rule, action: "copy-as-rule" });
     }
   }
   return plan;
@@ -231,47 +312,70 @@ function migratedManifest(s: MigratePlan["suits"][number], fragments: MigratePla
   return { ...m, rules };
 }
 
+function hasLockEntry(name: string): boolean {
+  const read = readLockV2();
+  return read.state === "ok" && Object.prototype.hasOwnProperty.call(read.lock.suits, name);
+}
+
 /**
  * Carries out `plan`: library entries, then fragment rules, then suits (the
- * v2 manifest through `saveSuitV2`, then the origin in the lock). Targets
- * that exist by now are skipped. Never writes in the legacy root.
+ * origin in the lock, then the v2 manifest through `saveSuitV2`). Targets
+ * that exist by now are skipped; an entry whose copy is refused now is
+ * counted unreadable and the rest go on. Never writes in the legacy root.
  */
-export function applyMigration(plan: MigratePlan): { copied: number; skipped: number; unresolved: number } {
-  let copied = 0;
-  let skipped = 0;
-  let unresolved = 0;
+export function applyMigration(plan: MigratePlan): MigrateResult {
+  const r: MigrateResult = { copied: 0, skipped: 0, unreadable: 0, unresolved: 0 };
 
   for (const e of plan.library) {
-    if (e.action === "skip-exists" || inLibrary(e.kind, e.name)) {
-      skipped++;
+    if (e.action === "skip-unreadable") {
+      r.unreadable++;
       continue;
     }
-    copyTree(e.from, e.to);
-    copied++;
+    if (e.action === "skip-exists" || inLibrary(e.kind, e.name)) {
+      r.skipped++;
+      continue;
+    }
+    try {
+      copyTree(e.from, e.to);
+    } catch (err) {
+      if (!(err instanceof CopyRefusedError)) throw err;
+      r.unreadable++;
+      continue;
+    }
+    r.copied++;
   }
 
   for (const f of plan.fragments) {
     if (f.action === "unresolved" || f.resolved === undefined || f.rule === undefined) {
-      unresolved++;
+      r.unresolved++;
       continue;
     }
+    // pickRule only kept an existing rule whose bytes are this fragment's.
     if (inLibrary("rules", f.rule)) {
-      skipped++;
+      r.skipped++;
       continue;
     }
     copyTree(f.resolved, path.join(libraryDir(), "rules", `${f.rule}.md`));
-    copied++;
+    r.copied++;
   }
 
   for (const s of plan.suits) {
-    if (s.action !== "copy" || lstatOrNull(s.to) !== null) {
-      skipped++;
+    if (s.action === "skip-unreadable") {
+      r.unreadable++;
       continue;
     }
-    saveSuitV2(migratedManifest(s, plan.fragments));
-    if (s.origin.kind === "remote") recordRemoteOrigin(s.name, s.origin.source, s.origin.ref);
-    else recordLocalOrigin(s.name, "migrate");
-    copied++;
+    if (s.action !== "copy" || lstatOrNull(s.to) !== null) {
+      r.skipped++;
+      continue;
+    }
+    const m = migratedManifest(s, plan.fragments);
+    // The origin first: a crash before the save leaves an entry the next run resumes (planMigration's `resumable`).
+    if (!hasLockEntry(s.name)) {
+      if (s.origin.kind === "remote") recordRemoteOrigin(s.name, s.origin.source, s.origin.ref);
+      else recordLocalOrigin(s.name, "migrate");
+    }
+    saveSuitV2(m);
+    r.copied++;
   }
-  return { copied, skipped, unresolved };
+  return r;
 }
