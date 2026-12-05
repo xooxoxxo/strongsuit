@@ -237,7 +237,7 @@ describe("claude compile", () => {
   it("ambient skills and plugins are hidden by name, never the suit's own", async () => {
     const ambient = inventory([
       { surface: "skills", name: "theirs", source: "~/.claude/skills", executable: false, hideable: true, builtin: false, hideBy: "skillOverrides" },
-      { surface: "skills", name: "mine (also loads from ~/.claude/skills)", source: "~/.claude/skills", executable: false, hideable: false, builtin: false },
+      { surface: "skills", name: "mine", source: "~/.claude/skills", executable: false, hideable: true, builtin: false, hideBy: "skillOverrides" },
       { surface: "skills", name: "plugin:other@mkt", source: "~/.claude/settings.json", executable: true, hideable: true, builtin: false, hideBy: "enabledPlugins:other@mkt" },
       { surface: "mcp", name: "gh", source: "~/.claude.json", executable: true, hideable: true, builtin: false, hideBy: "strictMcp" },
     ]);
@@ -250,7 +250,9 @@ describe("claude compile", () => {
     const settings = readJson(r.artifactDir, "settings.json");
     // Only the home guard makes permissions here, and Windows has none (R35).
     expect(Object.keys(settings)).toEqual(["skillOverrides", "enabledPlugins", ...(process.platform === "win32" ? [] : ["permissions"])]);
-    expect(settings.skillOverrides).toEqual({ theirs: "off" });
+    // The ambient `mine` is hidden by its name; the suit's `mine` loads namespaced from the plugin.
+    expect(settings.skillOverrides).toEqual({ theirs: "off", mine: "off" });
+    expect(fs.existsSync(path.join(r.artifactDir, "plugin", "skills", "mine", "SKILL.md"))).toBe(true);
     expect(settings.enabledPlugins).toEqual({ "other@mkt": false, "own@mkt": true, "obj@mkt": true });
     expect(r.args).toContain("--strict-mcp-config");
 

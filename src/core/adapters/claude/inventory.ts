@@ -154,12 +154,13 @@ function commandNames(dir: string, prefix = "", ancestors = new Set([realpathOr(
 }
 
 /**
- * Inventories Claude's ambient config for a launch in `cwd`. `suitSkills`
- * names the suit's skills: an ambient skill with one of those names is
- * listed, not hidden, until the recorder check (Task 17) shows how Claude
- * namespaces plugin skills.
+ * Inventories Claude's ambient config for a launch in `cwd`. An ambient
+ * skill named like one of the suit's skills is hidden by `skillOverrides`
+ * like any other: the suit's copy loads namespaced from its plugin, which
+ * an override by the bare name leaves alone (measured by the recorder check
+ * on 2.1.337; `VERSIONS` probe `skill-overrides-same-name`).
  */
-export async function claudeInventory(_entry: EntryPoint, cwd: string, suitSkills: string[]): Promise<AmbientInventory> {
+export async function claudeInventory(_entry: EntryPoint, cwd: string, _suitSkills: string[]): Promise<AmbientInventory> {
   const user: Place = { dir: userHome(), label: "~" };
   const root = projectRoot(cwd);
   const project: Place = { dir: root, label: "" };
@@ -175,8 +176,7 @@ export async function claudeInventory(_entry: EntryPoint, cwd: string, suitSkill
     if (list === null) items.push(unreadableDir("skills", dir, source));
     for (const e of list ?? []) {
       if (!isDirEntry(dir, e)) continue;
-      if (suitSkills.includes(e.name)) items.push(item("skills", `${e.name} (also loads from ${source})`, source, { executable: false }));
-      else items.push(item("skills", e.name, source, { executable: false, hideBy: "skillOverrides" }));
+      items.push(item("skills", e.name, source, { executable: false, hideBy: "skillOverrides" }));
     }
   }
 

@@ -195,18 +195,6 @@ function withoutHiding(inv: Invocation, scratch: string): void {
   inv.args[at] = copy;
 }
 
-/** Adds `skillOverrides: {<name>: off}` to the settings file (a copy in `scratch`). */
-function withOverride(name: string): Setup["alter"] {
-  return (inv, scratch) => {
-    const at = inv.args.indexOf("--settings") + 1;
-    const settings = JSON.parse(fs.readFileSync(inv.args[at], "utf8")) as { skillOverrides?: Record<string, string> };
-    settings.skillOverrides = { ...settings.skillOverrides, [name]: "off" };
-    const copy = path.join(scratch, "settings-override.json");
-    fs.writeFileSync(copy, JSON.stringify(settings));
-    inv.args[at] = copy;
-  };
-}
-
 describe.skipIf(process.platform === "win32")("claude recorder check", () => {
   it.skipIf(!claudeRunnable)(
     "the request lists the suit's skill and server and not the excluded ones; only the included server starts",
@@ -249,21 +237,21 @@ describe.skipIf(process.platform === "win32")("claude recorder check", () => {
   );
 
   it.skipIf(!claudeRunnable)(
-    "a suit skill named like an ambient skill, as compiled: the ambient copy is listed, not hidden, and both reach the request",
+    "a suit skill named like an ambient skill, as compiled: skillOverrides hides the ambient copy and keeps the suit's",
     async () => {
       const arm = await runArm({ ambientSkills: { dupe: AMBIENT_DUPE_DESC }, suitSkills: { dupe: SUIT_DUPE_DESC } });
       expect(arm.requests).toContain(SUIT_DUPE_DESC);
-      expect(arm.requests).toContain(AMBIENT_DUPE_DESC);
+      expect(arm.requests).not.toContain(AMBIENT_DUPE_DESC);
     },
     T,
   );
 
   it.skipIf(!claudeRunnable)(
-    "a suit skill named like an ambient skill: skillOverrides {name: off} hides the ambient copy and keeps the suit's",
+    "control: without skillOverrides both copies of the same-named skill reach the request",
     async () => {
-      const arm = await runArm({ ambientSkills: { dupe: AMBIENT_DUPE_DESC }, suitSkills: { dupe: SUIT_DUPE_DESC }, alter: withOverride("dupe") });
+      const arm = await runArm({ ambientSkills: { dupe: AMBIENT_DUPE_DESC }, suitSkills: { dupe: SUIT_DUPE_DESC }, alter: withoutHiding });
       expect(arm.requests).toContain(SUIT_DUPE_DESC);
-      expect(arm.requests).not.toContain(AMBIENT_DUPE_DESC);
+      expect(arm.requests).toContain(AMBIENT_DUPE_DESC);
     },
     T,
   );
