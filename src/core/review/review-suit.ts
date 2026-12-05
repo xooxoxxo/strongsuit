@@ -126,6 +126,18 @@ export class RejectedRestrictionError extends Error {
   }
 }
 
+/**
+ * A `contentOnly` review can't carry a layer's native hooks: its previous
+ * snapshot's block has no stored hook ids (ruling R33). The suit needs a
+ * full review (`suit review`); nothing changed.
+ */
+export class NativeHooksNeedReviewError extends RejectedRestrictionError {
+  constructor(refused: { key: string; reason: string }[]) {
+    super(refused);
+    this.name = "NativeHooksNeedReviewError";
+  }
+}
+
 const FILE_KINDS: readonly FileKind[] = ["skills", "commands", "agents", "rules"];
 const NOT_APPROVED = "not approved";
 
@@ -475,7 +487,7 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
         else if (was.block !== undefined && nativeHookElements(was.block.hooks).length > 0) {
           // Its native hooks predate hook ids: carrying them would launch commands no dependency
           // review saw, and dropping them would drop approved restrictions. Refuse (fail closed).
-          throw new RejectedRestrictionError([{ key: at, reason: `review suit '${stage.suit}' again: its native hooks predate hook ids` }]);
+          throw new NativeHooksNeedReviewError([{ key: at, reason: `review suit '${stage.suit}' again: its native hooks predate hook ids` }]);
         }
         kept.carry.set(at, was);
       }

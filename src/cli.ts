@@ -17,7 +17,7 @@ import { runMigrate } from "./commands/migrate.js";
 import { runRestore } from "./commands/restore.js";
 import { runInstall } from "./commands/install.js";
 import { runSync } from "./commands/sync.js";
-import { cmdResume, cmdRun } from "./commands/core/run.js";
+import { cmdResume, cmdRun, type ResumeFlags } from "./commands/core/run.js";
 import { cmdReview } from "./commands/core/review.js";
 import { err, EXIT, message, out } from "./commands/core/format.js";
 import type { Scope } from "./activate.js";
@@ -151,6 +151,9 @@ export async function main(argv: string[]): Promise<number> {
     return EXIT.ok;
   }
   const noInput = !cli.flags.input;
+  // run and resume take the same launch flags (ruling R42): the blocked hint names them.
+  const launchFlags: ResumeFlags = { noInput, strict: cli.flags.strict, allowUntested: cli.flags.allowUntested };
+  if (cli.flags.allowDegradedSecurity !== undefined) launchFlags.allowDegradedSecurity = cli.flags.allowDegradedSecurity;
 
   try {
     switch (command) {
@@ -203,13 +206,10 @@ export async function main(argv: string[]): Promise<number> {
           approveCodeExecution: cli.flags.approveCodeExecution,
         });
         break;
-      case "run": {
-        const o: Parameters<typeof cmdRun>[2] = { continue: cli.flags.continue, noInput, strict: cli.flags.strict, allowUntested: cli.flags.allowUntested };
-        if (cli.flags.allowDegradedSecurity !== undefined) o.allowDegradedSecurity = cli.flags.allowDegradedSecurity;
-        return await cmdRun(args[0], passthrough, o);
-      }
+      case "run":
+        return await cmdRun(args[0], passthrough, { ...launchFlags, continue: cli.flags.continue });
       case "resume":
-        return await cmdResume(args[0], passthrough, { noInput });
+        return await cmdResume(args[0], passthrough, launchFlags);
       case "review":
         if (args[0] === undefined) {
           err("name a suit: suit review <suit>");
@@ -264,8 +264,7 @@ export async function main(argv: string[]): Promise<number> {
         break;
       case "completion":
         requireArg(args[0], "shell");
-        runCompletion(args[0], args[1]);
-        break;
+        return runCompletion(args[0], args[1]);
       default:
         out(cli.help);
         return command === undefined ? EXIT.ok : EXIT.usage;

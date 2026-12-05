@@ -60,6 +60,7 @@ export async function cmdReview(name: string, o: ReviewFlags): Promise<number> {
       for (const l of formatOutcome(e)) err(l);
       return EXIT.refused;
     }
+    if (o.json === true) out(JSON.stringify({ state: "error", message: message(e) }));
     err(message(e));
     return EXIT.error;
   }

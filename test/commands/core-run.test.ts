@@ -332,6 +332,31 @@ describe.skipIf(process.platform === "win32")("suit resume", () => {
     T,
   );
 
+  it(
+    "a resume with a security loss is blocked with the hint, and launches with --allow-degraded-security (R42)",
+    async () => {
+      syntheticClaudeHome({});
+      const repo = inDir();
+      const { logFile } = withFakeClaudeOnPath();
+      await reviewedLocal("ro", "permissions: {filesystem: read-only, shell: prompt}\n", {});
+      const blocked = await runCli(["run", "ro"]);
+      expect(blocked.code).toBe(4);
+      const digest = /--allow-degraded-security ([0-9a-f]{64})/.exec(blocked.stderr)![1];
+      expect((await runCli(["run", "ro", "--allow-degraded-security", digest])).code).toBe(0);
+      const id = latestSessionFor(repo)!.id;
+
+      const again = await runCli(["resume"]);
+      expect(again.code).toBe(4);
+      expect(again.stderr).toContain(`to launch anyway with exactly these losses: --allow-degraded-security ${digest}`);
+      expect((await runCli(["resume", "--allow-degraded-security", digest])).code).toBe(0);
+      expect((await runCli(["run", "--continue", "--allow-degraded-security", digest])).code).toBe(0);
+      const calls = lines(logFile);
+      expect(calls).toHaveLength(3);
+      for (const c of calls.slice(1)) expect(c.argv.slice(-2)).toEqual(["--resume", id]);
+    },
+    T,
+  );
+
   it("an id suit run didn't start exits 2 and points at claude --resume", async () => {
     inDir();
     const r = await runCli(["resume", "abc-123"]);

@@ -6,20 +6,20 @@ import { listSuitNames } from "../core/suits.js";
  * Generate and print shell completion scripts for bash or zsh.
  * Supports --list-sets and --list-skills hidden modes for dynamic completion at runtime.
  */
-export function runCompletion(shell: string, mode?: string): void {
+export function runCompletion(shell: string, mode?: string): number {
   if (mode === "--list-sets") {
     // Plain newline-separated set names for completion script to consume
     const sets = loadSets();
     for (const setName of Object.keys(sets).sort()) {
       console.log(setName);
     }
-    return;
+    return 0;
   }
 
   if (mode === "--list-suits") {
     // Suit names (suits/<name>/suit.yaml) for run and review
     for (const name of listSuitNames()) console.log(name);
-    return;
+    return 0;
   }
 
   if (mode === "--list-skills") {
@@ -28,7 +28,7 @@ export function runCompletion(shell: string, mode?: string): void {
     for (const skill of skills) {
       console.log(skill.name);
     }
-    return;
+    return 0;
   }
 
   // Generate completion script for the requested shell
@@ -38,8 +38,9 @@ export function runCompletion(shell: string, mode?: string): void {
     console.log(zshCompletion());
   } else {
     console.error(`Unknown shell: ${shell}. Supported: bash, zsh`);
-    process.exit(1);
+    return 2;
   }
+  return 0;
 }
 
 function bashCompletion(): string {

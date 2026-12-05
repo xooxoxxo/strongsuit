@@ -134,8 +134,11 @@ const signalCode = (sig: NodeJS.Signals | null): number => 128 + (sig === null ?
 
 /**
  * Spawns `inv` in the foreground and resolves with its exit code (`128 + n`
- * for signal `n`); rejects when the spawn fails. A signal `guard` caught
- * before the spawn is sent on as soon as the child exists.
+ * for signal `n`); rejects when the spawn fails. Attaches the child to
+ * `guard`, which forwards later signals to it. A real OS signal is handled
+ * on the event loop, and nothing awaits between `guardSignals()` and the
+ * spawn, so in practice a signal that arrives meanwhile is handled after the
+ * spawn and forwarded; `launchSuit` still checks `guard.caught()` first.
  */
 function runChild(inv: Invocation, spawnImpl: typeof spawn, guard: SignalGuard, onSpawn: (pid: number) => void): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -168,8 +171,12 @@ function runChild(inv: Invocation, spawnImpl: typeof spawn, guard: SignalGuard, 
  * runnable, or a secret is missing or would go to an insecure URL; nothing
  * spawns then. Otherwise returns claude's exit code. A failed spawn throws,
  * after the secret file is removed (and, for a new session, its record and
- * home). A SIGINT, SIGTERM or SIGHUP that arrives before the spawn stops the
- * launch the same way, and it exits `128 + n` without spawning.
+ * home). The signal handlers are on from before the secret file is written,
+ * so a signal can't kill the launcher and leave that file behind. A signal
+ * the guard has already caught when the spawn comes up (emitted by code that
+ * ran in between) stops the launch the same way, exiting `128 + n` without
+ * spawning; a real OS signal is handled on the event loop, after the spawn,
+ * and is forwarded to claude.
  */
 export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spawn): Promise<LaunchOutcome> {
   const resume = o.resumeId !== undefined;
@@ -243,8 +250,10 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
 
     const early = guard.caught();
     if (early !== undefined) {
-      if (!resume) forgetNewSession(id, dropNewHome);
-      record = undefined;
+      if (!resume) {
+        forgetNewSession(id, dropNewHome);
+        record = undefined;
+      }
       return { kind: "exited", code: signalCode(early) };
     }
     try {

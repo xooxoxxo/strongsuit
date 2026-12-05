@@ -25,7 +25,7 @@ import { latestSessionFor, sessionById } from "../../core/launch/sessions.js";
 import { readLockV2 } from "../../core/lock.js";
 import { inspectSuit } from "../../core/review/inspect.js";
 import { escapeText } from "../../core/review/plan.js";
-import { RejectedRestrictionError, reviewSuit } from "../../core/review/review-suit.js";
+import { NativeHooksNeedReviewError, RejectedRestrictionError, reviewSuit } from "../../core/review/review-suit.js";
 import { listSuitNames, loadSuitDoc } from "../../core/suits.js";
 import { findSuitrc, readSuitrc } from "../../suitrc.js";
 import { err, EXIT, formatOutcome, message } from "./format.js";
@@ -47,13 +47,13 @@ export function setLaunchSpawn(s: typeof spawn | null): void {
   spawnOverride = s;
 }
 
-/** The R33 refusal: a contentOnly review can't carry native hooks without ids. */
-const PREDATES_IDS = "its native hooks predate hook ids";
-
 const needsReview = (s: string): string => `suit '${escapeText(s)}' needs review: run 'suit review ${escapeText(s)}'`;
 
 export async function cmdRun(spec: string | undefined, args: string[], o: RunFlags): Promise<number> {
-  if (o.continue === true) return cmdResume(undefined, args, o.noInput === undefined ? {} : { noInput: o.noInput });
+  if (o.continue === true) {
+    const { continue: _, ...flags } = o;
+    return cmdResume(undefined, args, flags);
+  }
   if (spec === undefined) {
     // A .suitrc only suggests until trusted repo selection lands (M6, design §4).
     const rc = findSuitrc(process.cwd());
@@ -75,7 +75,10 @@ export async function cmdRun(spec: string | undefined, args: string[], o: RunFla
   return runPath(spec, args, o, undefined);
 }
 
-export async function cmdResume(id: string | undefined, args: string[], o: { noInput?: boolean }): Promise<number> {
+/** The launch flags `suit resume` takes (ruling R42): the blocked hint names them, so a resume must accept them. */
+export type ResumeFlags = Omit<RunFlags, "continue">;
+
+export async function cmdResume(id: string | undefined, args: string[], o: ResumeFlags): Promise<number> {
   let resumeId: string;
   let suit: string;
   if (id === undefined) {
@@ -94,7 +97,7 @@ export async function cmdResume(id: string | undefined, args: string[], o: { noI
     ({ id: resumeId, suit } = rec);
   }
   // The session's own suit, whatever this directory suggests now.
-  return runPath(suit, args, o.noInput === undefined ? {} : { noInput: o.noInput }, resumeId);
+  return runPath(suit, args, o, resumeId);
 }
 
 /** The spec's layers and every layer they extend (from the live suit files), each once. */
@@ -142,7 +145,8 @@ async function reviewLayer(layer: string, tty: boolean): Promise<number | undefi
   } catch (e) {
     if (e instanceof RejectedRestrictionError) {
       for (const l of formatOutcome(e)) err(l);
-      if (e.lines.some((l) => l.includes(PREDATES_IDS))) {
+      // R33: its native hooks predate hook ids; a full review fixes that.
+      if (e instanceof NativeHooksNeedReviewError) {
         err(needsReview(layer));
         return EXIT.needsReview;
       }

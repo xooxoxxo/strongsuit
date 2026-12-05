@@ -74,6 +74,22 @@ describe("suit review", () => {
     expect(entry("s")?.snapshot).toBeUndefined();
   });
 
+  it("--json on an error prints {state: error, message}", async () => {
+    writeSuit("s", "version: 2\nname: s\nmcp: [not, a, map]\n");
+    recordLocalOrigin("s", "suit new");
+    const r = await runCli(["review", "s", "--json"], { tty: true });
+    expect(r.code).toBe(1);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.state).toBe("error");
+    expect(typeof doc.message).toBe("string");
+    expect(doc.message.length).toBeGreaterThan(0);
+  });
+
+  it("completion with an unknown shell exits 2 without leaving the process", async () => {
+    const r = await runCli(["completion", "fish"]);
+    expect(r.code).toBe(2);
+  });
+
   it("an unknown suit exits 2; a missing name exits 2", async () => {
     expect((await runCli(["review", "nosuch"])).code).toBe(2);
     expect((await runCli(["review"])).code).toBe(2);

@@ -125,7 +125,18 @@ Every command is scriptable without a terminal:
 - `suit up/install/sync --yes` accept every reviewed component except code-executing ones (hooks); add `--approve-code-execution` to accept those too. `--yes` never re-approves content that drifted from its approved pin.
 - A command that would need a prompt on a non-TTY without these flags fails with guidance instead of hanging.
 
-**Exit codes:** `0` success; `1` anything else — validation failure, refused review, missing suit/skill, or a child `claude` session's own non-zero exit forwarded by `suit run`/`suit resume` (a signal-killed session maps to `128+signal`).
+**Exit codes:**
+
+| Code | Meaning |
+|---|---|
+| `0` | success |
+| `1` | error (a validation failure, an unreadable lock, claude didn't start) |
+| `2` | usage: no suit named, an unknown suit or session, a missing argument |
+| `3` | the suit needs review: run `suit review <suit>` |
+| `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
+| `5` | refused: you said no to a restriction in the review |
+
+`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code; a session killed by a signal maps to `128+signal`.
 
 ## Session behavior
 

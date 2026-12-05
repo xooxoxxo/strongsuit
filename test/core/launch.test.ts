@@ -407,7 +407,7 @@ describe.skipIf(process.platform === "win32")("launchSuit", () => {
   );
 
   it(
-    "a signal before the spawn stops the launch: nothing spawns, nothing stays (R41)",
+    "a signal the guard caught before the spawn stops the launch: nothing spawns, nothing stays (R41)",
     async () => {
       syntheticClaudeHome({});
       withFakeClaudeOnPath();
@@ -433,6 +433,38 @@ describe.skipIf(process.platform === "win32")("launchSuit", () => {
       expect(leftSecretFiles()).toEqual([]);
       expect(fs.readdirSync(path.join(strongsuitHome(), "sessions"))).toEqual([]);
       expect(process.listenerCount("SIGHUP")).toBe(before);
+    },
+    T,
+  );
+
+  it(
+    "a signal caught before the spawn of a resume keeps the record and clears the launcher pid",
+    async () => {
+      syntheticClaudeHome({});
+      const repo = outsideDir();
+      withFakeClaudeOnPath();
+      await reviewedLocal("s", "", {});
+      await launch({ spec: "s", cwd: repo });
+      const first = latestSessionFor(repo)!;
+      let spawned = 0;
+      const counting = ((...a: Parameters<typeof spawn>) => {
+        spawned++;
+        return (timedSpawn as (...x: unknown[]) => ChildProcess)(...a);
+      }) as unknown as typeof spawn;
+      let sent = false;
+      const hangUp = (): void => {
+        if (sent) return;
+        sent = true;
+        expect(sessionById(first.id)!.pid).toBe(process.pid);
+        process.emit("SIGHUP", "SIGHUP");
+      };
+      const out = await launch({ spec: "s", cwd: repo, resumeId: first.id, print: hangUp }, counting);
+      expect(out).toEqual({ kind: "exited", code: 129 });
+      expect(spawned).toBe(0);
+      const rec = sessionById(first.id)!;
+      expect(rec).toMatchObject({ id: first.id, suit: "s" });
+      expect(rec.pid).toBeUndefined();
+      expect(fs.existsSync(path.join(strongsuitHome(), "sessions", first.id))).toBe(true);
     },
     T,
   );
