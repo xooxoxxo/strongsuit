@@ -44,6 +44,8 @@ mcp:
 
 `name` plus either `command` (stdio) or `type`+`url` (http/sse). Mixing the shapes in one entry is a validation error.
 
+On Claude a stdio server's `cwd` isn't applied (Claude starts every server in the session directory), so a suit that sets one gets a degraded-security loss: it launches only with `--allow-degraded-security <digest>`.
+
 ### `plugins` — two shapes
 
 ```yaml

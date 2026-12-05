@@ -13,7 +13,8 @@
  *   parses; else exit 1 with the errors on stdout, as the real CLI prints
  *   them (ruling R39).
  * - Anything else is a session: every stdio server in every `--mcp-config`
- *   file (merged by name, later files win) is started, sent `initialize`,
+ *   file (merged by name, later files win) is started in this process's cwd
+ *   (an entry's `cwd` is ignored, as the real CLI ignores it: ruling R50), sent `initialize`,
  *   given 5 s to answer, and stopped; each `SessionStart` command hook in
  *   `--settings` runs once with `{}` on stdin. Then one JSON line
  *   `{ argv, cwd, env: { STRONGSUIT_SESSION_ID, STRONGSUIT_SUIT }, mcpConfigs:
@@ -128,7 +129,6 @@ function handshake(entry) {
     let child;
     try {
       child = spawn(entry.command, Array.isArray(entry.args) ? entry.args : [], {
-        cwd: typeof entry.cwd === "string" ? entry.cwd : undefined,
         env: { ...process.env, ...(entry.env ?? {}) },
         stdio: ["pipe", "pipe", "ignore"],
       });

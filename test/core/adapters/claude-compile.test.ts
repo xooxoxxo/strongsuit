@@ -324,6 +324,39 @@ describe("claude compile", () => {
     expect(claudeAdapter().assess({ suit: ok, caps: CLAUDE_CAPS, ambient: EMPTY, args: [], cwd: outsideDir() }).losses).toEqual([]);
   });
 
+  it("a stdio server's cwd is a waivable loss (R50), shown under ~ when in the home, and compile leaves cwd out of mcp.json", async () => {
+    const home = syntheticClaudeHome({ "proj/.keep": "" });
+    const out = outsideDir();
+    const yaml = `mcp: {inhome: {command: node, cwd: '${path.join(home, "proj")}'}, outside: {command: node, cwd: '${out}'}, plain: {command: node}}\n`;
+    const suit = await builtFrom({ c: { yaml, skills: {} } }, "c");
+    const a = claudeAdapter().assess({ suit, caps: CLAUDE_CAPS, ambient: EMPTY, args: [], cwd: outsideDir(), version: "2.1.337" });
+    expect(a.losses).toEqual([
+      { code: "other", message: "claude 2.1.337 starts MCP server 'inhome' in the session directory, not ~/proj", waivable: true },
+      { code: "other", message: `claude 2.1.337 starts MCP server 'outside' in the session directory, not ${out}`, waivable: true },
+    ]);
+    // Waivable: blocked without consent, degraded with the digest.
+    const support = classifySupport(a, suit, "claude", {});
+    expect(support.blocked.map((f) => f.message)).toEqual(a.losses.map((l) => l.message));
+    expect(support.lossDigest).toMatch(/^[0-9a-f]{64}$/);
+    const consented = classifySupport(a, suit, "claude", { degradedConsent: support.lossDigest! });
+    expect(consented.blocked).toEqual([]);
+    expect(consented.degraded.map((f) => f.message)).toEqual(a.losses.map((l) => l.message));
+
+    const r = compiledFor(claudeAdapter(), inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS }));
+    const servers = readJson(r.artifactDir, "mcp.json").mcpServers as Record<string, Record<string, unknown>>;
+    expect(Object.keys(servers).sort()).toEqual(["inhome", "outside", "plain"]);
+    for (const e of Object.values(servers)) expect(e).not.toHaveProperty("cwd");
+  });
+
+  it.skipIf(process.platform === "win32")("the cwd in the loss is escaped", async () => {
+    const odd = path.join(outsideDir(), "a\u001b[31mb");
+    fs.mkdirSync(odd);
+    const suit = await builtFrom({ e: { yaml: `mcp: {srv: {command: node, cwd: ${JSON.stringify(odd)}}}\n`, skills: {} } }, "e");
+    const [loss] = claudeAdapter().assess({ suit, caps: CLAUDE_CAPS, ambient: EMPTY, args: [], cwd: outsideDir() }).losses;
+    expect(loss.message).not.toContain("\u001b");
+    expect(loss.message).toMatch(/^claude starts MCP server 'srv' in the session directory, not \/.*a.*\[31mb$/);
+  });
+
   it("a ws server is skipped at assessment and never reaches mcp.json", async () => {
     const yaml = "mcp: {sock: {type: ws, url: 'wss://s.example.test'}, files: {command: node}}\n";
     const suit = await builtFrom({ w: { yaml, skills: {} } }, "w");

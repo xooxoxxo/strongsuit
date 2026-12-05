@@ -109,12 +109,14 @@ interface Setup {
   ambientSkills: Record<string, string>;
   /** Skills of the suit: name → description. */
   suitSkills: Record<string, string>;
+  /** Gives server `incl` a `cwd` (the R50 canary): prepare then needs consent to that loss. */
+  withCwd?: boolean;
   /** Changes the compiled invocation before the run (the control arm). */
-  alter?: (inv: Invocation, scratch: string) => void;
+  alter?: (inv: Invocation, scratch: string, serverCwd: string) => void;
 }
 
 /**
- * Reviews suit `s` (its skills, and server `incl` started in its own cwd),
+ * Reviews suit `s` (its skills, and server `incl`, with a `cwd` when asked),
  * prepares it with the real claude probe, and runs
  * `claude -p x <compiled args> --session-id <uuid>` against the recorder.
  */
@@ -135,7 +137,7 @@ async function runArm(o: Setup): Promise<Arm & { serverCwd: string; work: string
   const sq = (s: string) => `'${s.split("'").join("''")}'`;
   await reviewedLocal(
     "s",
-    `skills: [${Object.keys(skills).join(", ")}]\nmcp:\n  incl: {command: ${sq(process.execPath)}, args: [${sq(FIXTURE_SERVER_MJS)}, incl], cwd: ${sq(serverCwd)}}\n`,
+    `skills: [${Object.keys(skills).join(", ")}]\nmcp:\n  incl: {command: ${sq(process.execPath)}, args: [${sq(FIXTURE_SERVER_MJS)}, incl]${o.withCwd === true ? `, cwd: ${sq(serverCwd)}` : ""}}\n`,
     skills,
   );
 
@@ -147,7 +149,15 @@ async function runArm(o: Setup): Promise<Arm & { serverCwd: string; work: string
     else process.env.ANTHROPIC_API_KEY = prevKey;
   });
   const adapter = claudeAdapter();
-  const r = await prepare({ spec: "s", adapter, cwd: work, args: ["-p", "x"], resume: false, flags: {}, resolver: fakeResolver });
+  const prepared = (degradedConsent?: string) =>
+    prepare({ spec: "s", adapter, cwd: work, args: ["-p", "x"], resume: false, flags: { degradedConsent }, resolver: fakeResolver });
+  let r = await prepared();
+  if (o.withCwd === true) {
+    // R50: a server's cwd is a degraded-security loss; it launches only with consent to it.
+    if (r.ok || r.reason !== "blocked" || r.lossDigest === undefined) throw new Error("expected the cwd loss to block");
+    expect(r.details).toEqual([expect.stringMatching(/^claude \S+ starts MCP server 'incl' in the session directory, not /)]);
+    r = await prepared(r.lossDigest);
+  }
   if (!r.ok) throw new Error(`prepare: ${r.reason}: ${r.details.join("; ")}`);
   const id = randomUUID();
   const sessionHome = path.join(scratch, "session");
@@ -155,7 +165,7 @@ async function runArm(o: Setup): Promise<Arm & { serverCwd: string; work: string
   const inv = adapter.invocation(r.compiled, r.input, { sessionId: id, sessionHome, cwd: work, nativeId: id, resume: false }, r.parsed);
   expect(inv.args).toContain("-p");
   expect(inv.args.slice(-2)).toEqual(["--session-id", id]);
-  o.alter?.(inv, scratch);
+  o.alter?.(inv, scratch, serverCwd);
 
   const recordFile = path.join(scratch, "requests.jsonl");
   const markers = path.join(scratch, "markers.jsonl");
@@ -179,6 +189,17 @@ async function runArm(o: Setup): Promise<Arm & { serverCwd: string; work: string
     .map((e) => JSON.stringify(e.body));
   expect(requests.length, `no model request reached the recorder (stdout: ${run.stdout}; stderr: ${run.stderr})`).toBeGreaterThan(0);
   return { requests: requests.join("\n"), started: lines(markers).map((m) => ({ name: m.name, cwd: m.cwd })), serverCwd, work };
+}
+
+/** Writes a copy of mcp.json whose `incl` entry has `cwd: serverCwd`, and points `--mcp-config` at it. */
+function withServerCwd(inv: Invocation, scratch: string, serverCwd: string): void {
+  const at = inv.args.indexOf("--mcp-config") + 1;
+  const doc = JSON.parse(fs.readFileSync(inv.args[at], "utf8")) as { mcpServers: Record<string, Record<string, unknown>> };
+  expect(doc.mcpServers.incl.cwd).toBeUndefined();
+  doc.mcpServers.incl.cwd = serverCwd;
+  const copy = path.join(scratch, "mcp-cwd.json");
+  fs.writeFileSync(copy, JSON.stringify(doc));
+  inv.args[at] = copy;
 }
 
 /** Drops `--strict-mcp-config`, and `skillOverrides` from the settings file (a copy in `scratch`). */
@@ -211,13 +232,13 @@ describe.skipIf(process.platform === "win32")("claude recorder check", () => {
   );
 
   it.skipIf(!claudeRunnable)(
-    "a stdio server's cwd isn't honoured: claude starts it in its own cwd (ruling R38, measured)",
+    "canary (ruling R50): claude ignores a stdio server's cwd and starts it in its own cwd",
     async () => {
-      const arm = await runArm({ ambientSkills: {}, suitSkills: { inclskill: INCL_DESC } });
+      // Compile omits `cwd` (R50), so the canary puts it back into a copy of mcp.json.
+      const arm = await runArm({ ambientSkills: {}, suitSkills: { inclskill: INCL_DESC }, withCwd: true, alter: withServerCwd });
       const incl = arm.started.filter((s) => s.name === "incl");
       expect(incl.length).toBeGreaterThan(0);
-      // mcp.json carries the suit's cwd; the real claude ignores it. When this
-      // fails, claude honours cwd: assert the server's cwd instead.
+      // When this fails, claude honours cwd: drop the R50 loss and emit cwd again.
       for (const s of incl) expect(fs.realpathSync(s.cwd)).toBe(fs.realpathSync(arm.work));
       expect(fs.realpathSync(arm.work)).not.toBe(fs.realpathSync(arm.serverCwd));
     },
