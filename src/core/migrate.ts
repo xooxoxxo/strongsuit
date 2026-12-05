@@ -66,6 +66,12 @@ export function defaultLegacyRoot(): string {
 
 const OTHER_KINDS = ["commands", "agents", "rules"] as const;
 
+/** Files the OS leaves in folders (`.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`): ignored without a word (R48). */
+export function isOsLitter(name: string): boolean {
+  const lower = name.toLowerCase();
+  return name === ".DS_Store" || name.startsWith("._") || lower === "thumbs.db" || lower === "desktop.ini";
+}
+
 function lstatOrNull(p: string): fs.Stats | null {
   try {
     return fs.lstatSync(p);
@@ -83,9 +89,10 @@ function statOrNull(p: string): fs.Stats | null {
   }
 }
 
+/** The entries of `dir`, sorted, without OS litter; none when it doesn't exist. */
 function readDir(dir: string): string[] {
   try {
-    return fs.readdirSync(dir).sort();
+    return fs.readdirSync(dir).filter((e) => !isOsLitter(e)).sort();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
@@ -173,11 +180,14 @@ function sameRule(name: string, bytes: Buffer): boolean {
  * The rule name for a fragment: `base`, else `base-2`, `base-3`…, the first
  * that isn't taken by another fragment of this plan, a legacy rule being
  * copied, or a library rule with other content. A library rule with the
- * same bytes (an interrupted earlier run) is used as is.
+ * same bytes (an interrupted earlier run) is used as is. `undefined` when
+ * the next candidate is a name the library can't hold (too long): later
+ * suffixes are only longer.
  */
-function pickRule(base: string, bytes: Buffer, taken: Set<string>): string {
+function pickRule(base: string, bytes: Buffer, taken: Set<string>): string | undefined {
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base}-${n}`;
+    if (!validName(name)) return undefined;
     if (taken.has(name.toLowerCase())) continue;
     if (inLibrary("rules", name) && !sameRule(name, bytes)) continue;
     return name;
@@ -288,6 +298,10 @@ export function planMigration(legacyRoot: string = defaultLegacyRoot()): Migrate
         continue;
       }
       const rule = pickRule(base, bytes, taken);
+      if (rule === undefined) {
+        plan.fragments.push({ suit: name, ref, resolved, action: "unresolved", reason: `gives the rule name '${base}', which is taken, and no suffixed name fits the library` });
+        continue;
+      }
       taken.add(rule.toLowerCase());
       plan.fragments.push({ suit: name, ref, resolved, rule, action: "copy-as-rule" });
     }

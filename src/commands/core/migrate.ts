@@ -62,6 +62,10 @@ export function cmdMigrate(o: { dryRun?: boolean } = {}): number {
     return EXIT.ok;
   }
   const plan = planMigration(root);
+  if (plan.suits.length + plan.library.length === 0) {
+    out(`nothing to migrate: ${shownPath(root)} holds no suits or library entries`);
+    return EXIT.ok;
+  }
   for (const l of planLines(plan)) out(l);
   if (o.dryRun === true) {
     out("dry run: nothing was written");

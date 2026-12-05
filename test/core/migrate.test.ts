@@ -12,6 +12,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { claudeAdapter } from "../../src/core/adapters/claude/index.js";
 import { libraryDir, lockFilePath, suitsDir } from "../../src/core/home.js";
 import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
+import { shownPath } from "../../src/commands/core/migrate.js";
 import { applyMigration, planMigration } from "../../src/core/migrate.js";
 import { prepare } from "../../src/core/prepare.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
@@ -106,7 +107,7 @@ describe("suit migrate", () => {
     const before = treeHash(claude);
     const r = await runCli(["migrate"]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain(`copied 7, skipped 0, unreadable 0, unresolved 1; your old suits in ${root} are untouched`);
+    expect(r.stdout).toContain(`copied 7, skipped 0, unreadable 0, unresolved 1; your old suits in ${shownPath(root)} are untouched`);
     expect(treeHash(claude)).toBe(before);
 
     expect(fs.readFileSync(path.join(libraryDir(), "skills", "alpha", "SKILL.md"), "utf8")).toBe("alpha body\n");
@@ -277,6 +278,42 @@ describe("suit migrate", () => {
     const again = await runCli(["migrate"]);
     expect(again.code).toBe(0);
     expect(again.stdout).toContain("copied 0, skipped 7, unreadable 2, unresolved 0;");
+  });
+
+  it("OS litter is ignored without a word: alone it is nothing to migrate, beside real entries it prints nothing", async () => {
+    const claude = legacyHome();
+    const litter = { ".DS_Store": "x", "._alpha": "x", "Thumbs.db": "x", "desktop.ini": "x" };
+    const files: Record<string, string> = {};
+    for (const [n, b] of Object.entries(litter)) {
+      files[`strongsuit/library/${n}`] = b;
+      files[`strongsuit/library/commands/${n}`] = b;
+      files[`strongsuit/suits/${n}`] = b;
+    }
+    write(claude, files);
+    const alone = await runCli(["migrate"]);
+    expect(alone.code).toBe(0);
+    expect(alone.stdout).toContain("nothing to migrate:");
+    expect(alone.stdout).toContain("holds no suits or library entries");
+
+    write(claude, { "strongsuit/library/alpha/SKILL.md": "a\n", "strongsuit/library/.hidden": "x" });
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(0);
+    for (const n of Object.keys(litter)) expect(r.stdout).not.toContain(n);
+    expect(r.stdout).toContain("skills/.hidden: left out");
+    expect(r.stdout).toContain("copied 1, skipped 0, unreadable 1, unresolved 0;");
+  });
+
+  it("a taken rule name whose suffixed form is too long is reported, and the suit still migrates", async () => {
+    const { claude, root } = legacyFixture();
+    const suit = "s".repeat(100);
+    const stem = "f".repeat(127 - 101);
+    write(claude, { [`a/${stem}.md`]: "one\n", [`b/${stem}.md`]: "two\n" });
+    write(root, { [`suits/${suit}/suit.yaml`]: `name: ${suit}\ncomponents:\n  claudemd: [a/${stem}.md, b/${stem}.md]\n` });
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`claudemd 'b/${stem}.md' gives the rule name '${suit}-${stem}', which is taken, and no suffixed name fits the library; add it as a rule by hand`);
+    expect(loadSuitDoc(suit).manifest.rules).toEqual([`${suit}-${stem}`]);
+    expect((await runCli(["migrate"])).code).toBe(0);
   });
 
   it("exits 1 when nothing could be read", async () => {
