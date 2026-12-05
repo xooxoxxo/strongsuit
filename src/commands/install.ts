@@ -68,7 +68,7 @@ export async function runInstall(
 
     const approvedCount = decisions.filter((d) => d.approved).length;
     if (approvedCount === 0) {
-      console.log(chalk.yellow("Nothing was approved. Nothing was installed."));
+      console.error(chalk.yellow("Nothing was approved. Nothing was installed."));
       process.exitCode = 1;
       return;
     }

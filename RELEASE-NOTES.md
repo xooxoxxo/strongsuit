@@ -1,3 +1,15 @@
+# Unreleased
+
+- `suit migrate` now copies the legacy suits, library and CLAUDE.md fragments
+  from `~/.claude/strongsuit` into the strongsuit home and leaves `~/.claude`
+  untouched (`--dry-run` prints the plan). The old relocation of a
+  `skillsets`/`agentsuit` root is now `suit legacy-migrate`.
+- Legacy commands print their errors on stderr. Errors in `add`, `remove`,
+  `use` and `legacy-import` now exit 1 (they exited 0).
+- The legacy commands' Claude home is set with `STRONGSUIT_LEGACY_HOME`
+  (default `~/.claude`), no longer with `STRONGSUIT_HOME`, which now names the
+  strongsuit home (`~/.strongsuit`).
+
 # strongsuit 1.0.0
 
 First public release. `npm install -g strongsuit` gives you `suit`.

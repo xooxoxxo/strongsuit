@@ -29,8 +29,17 @@ Adopts real skill folders from the active directory into the library and replace
 ### `suit restore`
 Returns the active skills directory to its exact pre-init state from the snapshot. Only replaces managed links or missing entries; entries you changed since init are refused and reported, never overwritten.
 
-### `suit migrate`
-Relocates a legacy `~/.claude/skillsets` or `~/.claude/agentsuit` root to `~/.claude/strongsuit`. One-time, for upgrades from old versions.
+### `suit legacy-migrate`
+Relocates a legacy `~/.claude/skillsets` or `~/.claude/agentsuit` root to `~/.claude/strongsuit`. One-time, for upgrades from old versions. Run it before `suit migrate`.
+
+### `suit migrate [--dry-run]`
+Copies the legacy suits, library and CLAUDE.md fragments from `~/.claude/strongsuit` into the strongsuit home. It only copies: nothing in `~/.claude` is changed or deleted, and anything already there is skipped, so a rerun is safe.
+
+- Skills go to `library/skills/<skill>`; commands, agents and rules keep their kind. A linked entry is copied from its target and named in the output.
+- Each suit is converted to a version 2 manifest. Its hooks become Claude hooks (`x-claude.hooks`). A suit installed from a remote keeps that source, so its review asks per item; any other suit counts as one you made here.
+- Each CLAUDE.md fragment the suit referenced becomes a rule, `library/rules/<suit>-<name>.md`, in the suit's `rules`. A fragment that can't be found is named in the output; add it as a rule by hand.
+
+It prints the plan, then `copied <n>, skipped <n>, unresolved <n>`. `--dry-run` prints the plan and writes nothing. If `~/.claude/skillsets` or `~/.claude/agentsuit` exists it exits 1: run `suit legacy-migrate` first. Review each migrated suit before its first run.
 
 ## Suits
 

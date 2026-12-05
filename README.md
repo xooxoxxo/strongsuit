@@ -106,6 +106,7 @@ suit review <suit>                     # Review a suit's changes and approve or 
 suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit
 suit resume [session-id]               # Resume a conversation in the suit it was born with
 suit prune [--dry-run]                 # Remove cached builds and package copies nothing needs any more
+suit migrate [--dry-run]               # Copy legacy suits and library here; ~/.claude is untouched
 suit completion <shell>                # bash/zsh completion
 ```
 
@@ -127,6 +128,7 @@ suit legacy-show <suit>                # Legacy manifest: active state, dangling
 suit legacy-status [--short]           # Worn suit, .suitrc here, attention items
 suit legacy-list                       # Legacy library with on/off + token estimates
 suit legacy-import <path> [--as <name>]  # Copy a skill into the legacy library
+suit legacy-migrate                    # Relocate a skillsets/agentsuit root (run before suit migrate)
 ```
 
 Most legacy commands accept `--project` to target `./.claude/skills` (repo-local) instead of the global `~/.claude/skills`. The core commands don't take `--project`: they never write to `~/.claude` or `./.claude`.

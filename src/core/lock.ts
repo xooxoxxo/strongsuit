@@ -38,7 +38,7 @@ export interface PinnedItem {
 export interface SuitLock {
   revision: number;
   origin: Origin;
-  /** 64 hex; `""` only in the pre-review entry `recordLocalOrigin` writes (C7). */
+  /** 64 hex; `""` only in the pre-review entry `recordLocalOrigin`/`recordRemoteOrigin` writes (C7). */
   sourceManifestHash: string;
   items: Record<string, PinnedItem>;
   deps: DepRecord[];
@@ -212,17 +212,17 @@ function validateEntry(v: unknown, at: string): void {
   });
   if (e.snapshot !== undefined) validateSnapshot(e.snapshot, `${at}.snapshot`);
 
-  // C7: "" only in the exact pre-review entry recordLocalOrigin writes.
+  // C7: "" only in the exact pre-review entry recordLocalOrigin or recordRemoteOrigin writes.
   const preReview =
     rev === 0 &&
-    kind === "local" &&
+    (kind === "local" || kind === "remote") &&
     Object.keys(items).length === 0 &&
     e.deps.length === 0 &&
     e.inactive.length === 0 &&
     e.snapshot === undefined;
   if (!(preReview && e.sourceManifestHash === "")) {
     if (e.sourceManifestHash === "") {
-      fail(`${at}.sourceManifestHash`, "may be empty only in a pre-review local entry (revision 0, nothing pinned)");
+      fail(`${at}.sourceManifestHash`, "may be empty only in a pre-review local or remote entry (revision 0, nothing pinned)");
     }
     hex64(e.sourceManifestHash, `${at}.sourceManifestHash`);
   }
@@ -388,6 +388,29 @@ export function recordLocalOrigin(suit: string, createdBy: "suit new" | "migrate
     lock.suits[suit] = {
       revision: 0,
       origin: { kind: "local", createdBy },
+      sourceManifestHash: "",
+      items: {},
+      deps: [],
+      inactive: [],
+    };
+  });
+}
+
+/**
+ * Marks a suit that came from `source` (at `ref`, when one was named) as
+ * remote, with a pre-review entry like `recordLocalOrigin`'s, so its review
+ * asks per item. `suit migrate` uses it for a suit the legacy lock says was
+ * installed. Only when no entry exists.
+ */
+export function recordRemoteOrigin(suit: string, source: string, ref?: string): void {
+  checkName(suit, "suit name", "<suit name>");
+  updateLock((lock) => {
+    if (Object.prototype.hasOwnProperty.call(lock.suits, suit)) {
+      throw new Error(`lock entry for '${suit}' already exists; its origin is not changed`);
+    }
+    lock.suits[suit] = {
+      revision: 0,
+      origin: ref === undefined ? { kind: "remote", source } : { kind: "remote", source, ref },
       sourceManifestHash: "",
       items: {},
       deps: [],

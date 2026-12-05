@@ -25,6 +25,7 @@ import { cmdStatus } from "./commands/core/status.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
 import { cmdPrune } from "./commands/core/prune.js";
+import { cmdMigrate } from "./commands/core/migrate.js";
 import { err, EXIT, message, out } from "./commands/core/format.js";
 import { escapeText } from "./core/review/plan.js";
 import type { Scope } from "./activate.js";
@@ -58,12 +59,13 @@ const HELP = `
     run <suit> [-- <args>]      Launch one Claude session wearing the suit (reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
     prune [--dry-run]           Remove cached builds and package copies nothing needs any more
+    migrate [--dry-run]         Copy the legacy suits, library and claudemd fragments here (~/.claude is untouched)
     completion <shell>          Print shell completion (bash or zsh)
 
-  ${chalk.bold("Legacy (writes ~/.claude/strongsuit)")}
+  ${chalk.bold("Legacy (work on ~/.claude/strongsuit and ~/.claude)")}
     init                        One-time: adopt existing skills into the library (backup taken first)
     restore                     Put the active skills dir back to its pre-init state
-    migrate                     Relocate a legacy skillsets/agentsuit root to strongsuit
+    legacy-migrate              Relocate a legacy skillsets/agentsuit root to strongsuit
     install <source> [--yes]    Fetch a remote suit (owner/repo[@ref], URL, dir) through quarantine + review
     sync <suit>                 Re-fetch an installed suit; changed components blocked until re-reviewed
     adopt [--to <suit>]         Library skills that arrived via other installers (marketplace, npx skills)
@@ -81,7 +83,7 @@ const HELP = `
   ${chalk.bold("Flags")}
     --json                    review/show/list/status: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
-    --dry-run                 prune: list what would go, remove nothing
+    --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
     --as <name>               import: the name in the library
     --kind <kind>             import: skills (default), commands, agents or rules
@@ -173,6 +175,8 @@ export async function main(argv: string[]): Promise<number> {
   try {
     switch (command) {
       case "migrate":
+        return cmdMigrate({ dryRun: cli.flags.dryRun });
+      case "legacy-migrate":
         runMigrate();
         break;
       case "init":

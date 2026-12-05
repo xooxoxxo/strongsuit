@@ -1,0 +1,226 @@
+/**
+ * Copy-only `suit migrate` (plan Task 16): a legacy `~/.claude/strongsuit`
+ * root (here a synthetic one under `STRONGSUIT_LEGACY_HOME`) is copied into
+ * the core home and left byte-identical.
+ */
+
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { claudeAdapter } from "../../src/core/adapters/claude/index.js";
+import { libraryDir, lockFilePath, suitsDir } from "../../src/core/home.js";
+import { readLockV2, type SuitLock } from "../../src/core/lock.js";
+import { applyMigration, planMigration } from "../../src/core/migrate.js";
+import { prepare } from "../../src/core/prepare.js";
+import { loadSuitDoc } from "../../src/core/suits.js";
+import { fakeClaude, fakeResolver, outsideDir, runCli, syntheticClaudeHome, useTempHome, withFakeClaudeOnPath } from "./helpers.js";
+
+useTempHome();
+
+const T = 60_000;
+
+/** A fresh `STRONGSUIT_LEGACY_HOME` (the legacy `~/.claude`) for this test; returns its real path. */
+function legacyHome(): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-legacy-mig-")));
+  const had = Object.hasOwn(process.env, "STRONGSUIT_LEGACY_HOME");
+  const prev = process.env.STRONGSUIT_LEGACY_HOME;
+  process.env.STRONGSUIT_LEGACY_HOME = dir;
+  onTestFinished(() => {
+    if (had) process.env.STRONGSUIT_LEGACY_HOME = prev;
+    else delete process.env.STRONGSUIT_LEGACY_HOME;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function write(root: string, files: Record<string, string>): void {
+  for (const [rel, body] of Object.entries(files)) {
+    const p = path.join(root, rel);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, body);
+  }
+}
+
+/** sha256 over every entry under `dir`: its path, type, mode, bytes or link target. */
+function treeHash(dir: string): string {
+  const h = createHash("sha256");
+  const visit = (abs: string, rel: string): void => {
+    for (const name of fs.readdirSync(abs).sort()) {
+      const p = path.join(abs, name);
+      const r = rel === "" ? name : `${rel}/${name}`;
+      const st = fs.lstatSync(p);
+      h.update(`${r}\0${st.mode}\0`);
+      if (st.isSymbolicLink()) h.update(`link:${fs.readlinkSync(p)}\0`);
+      else if (st.isDirectory()) visit(p, r);
+      else h.update(fs.readFileSync(p));
+      h.update("\0");
+    }
+  };
+  visit(dir, "");
+  return h.digest("hex");
+}
+
+function entry(name: string): SuitLock | undefined {
+  const read = readLockV2();
+  return read.state === "ok" ? read.lock.suits[name] : undefined;
+}
+
+const FRAGMENT = "Always answer in haiku.\n";
+
+/**
+ * The legacy `~/.claude`: suits `local` (a flat SessionStart hook and a
+ * claudemd reference to `notes/style.md`), `inst` (installed: the legacy lock
+ * has its source) and `lost` (claudemd `gone.md`, which doesn't exist); skill
+ * `alpha` and skill `beta`, a link to a folder outside the root; a command.
+ * Returns the legacy root and the hook's marker file.
+ */
+function legacyFixture(): { claude: string; root: string; marker: string } {
+  const claude = legacyHome();
+  const root = path.join(claude, "strongsuit");
+  const outside = outsideDir();
+  const marker = path.join(outsideDir(), "session-start");
+  write(outside, { "beta/SKILL.md": "beta body\n", "beta/ref/x.md": "x\n" });
+  write(claude, {
+    "notes/style.md": FRAGMENT,
+    "strongsuit/library/alpha/SKILL.md": "alpha body\n",
+    "strongsuit/library/commands/deploy.md": "deploy it\n",
+    "strongsuit/suits/local/suit.yaml":
+      "name: local\ncomponents:\n  skills: [alpha]\n  claudemd: [notes/style.md]\n" +
+      `  hooks:\n    - {event: SessionStart, command: 'touch ${marker}'}\n`,
+    "strongsuit/suits/inst/suit.yaml": "name: inst\ncomponents:\n  skills: [alpha, beta]\n  commands: [deploy]\n",
+    "strongsuit/suits/lost/suit.yaml": "name: lost\ncomponents:\n  claudemd: [gone.md]\n",
+    "strongsuit/suit.lock": JSON.stringify({ version: 1, suits: { inst: { source: "github:x/y", components: [] } } }),
+  });
+  fs.symlinkSync(path.join(outside, "beta"), path.join(root, "library", "beta"));
+  return { claude, root, marker };
+}
+
+describe.skipIf(process.platform === "win32")("suit migrate", () => {
+  it("copies suits, library and fragments and leaves the legacy tree byte-identical", async () => {
+    const { claude } = legacyFixture();
+    const before = treeHash(claude);
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("copied 7, skipped 0, unresolved 1; your old suits in ~/.claude/strongsuit are untouched");
+    expect(treeHash(claude)).toBe(before);
+
+    expect(fs.readFileSync(path.join(libraryDir(), "skills", "alpha", "SKILL.md"), "utf8")).toBe("alpha body\n");
+    expect(fs.readFileSync(path.join(libraryDir(), "skills", "beta", "ref", "x.md"), "utf8")).toBe("x\n");
+    expect(fs.lstatSync(path.join(libraryDir(), "skills", "beta")).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(path.join(libraryDir(), "commands", "deploy.md"), "utf8")).toBe("deploy it\n");
+    expect(r.stdout).toMatch(/skills\/beta: copy .*link/);
+
+    const local = loadSuitDoc("local");
+    expect(local.version).toBe(2);
+    expect(local.manifest.rules).toEqual(["local-style"]);
+    expect(local.manifest.x.claude).toEqual({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: expect.stringContaining("touch ") }] }] } });
+    expect(fs.readFileSync(path.join(libraryDir(), "rules", "local-style.md"), "utf8")).toBe(FRAGMENT);
+    expect(entry("local")).toMatchObject({ revision: 0, origin: { kind: "local", createdBy: "migrate" } });
+
+    expect(loadSuitDoc("lost").manifest.x.claude).toBeUndefined();
+    expect(loadSuitDoc("lost").manifest.rules).toEqual([]);
+  });
+
+  it("an installed suit keeps its remote origin, and its review asks per item", async () => {
+    legacyFixture();
+    expect((await runCli(["migrate"])).code).toBe(0);
+    expect(entry("inst")).toMatchObject({ revision: 0, origin: { kind: "remote", source: "github:x/y" } });
+    expect(entry("inst")!.origin).not.toHaveProperty("ref");
+    const r = await runCli(["review", "inst"], { tty: true, answers: [true, true, true] });
+    expect(r.code).toBe(0);
+    expect(r.prompts).toEqual(["Approve skills:alpha?", "Approve skills:beta?", "Approve commands:deploy?"]);
+    expect(Object.values(entry("inst")!.items).map((p) => p.via)).toEqual(["prompt", "prompt", "prompt"]);
+  });
+
+  it(
+    "the local suit's fragment reaches rules.md and its v1 hook runs at SessionStart",
+    async () => {
+      const { marker } = legacyFixture();
+      syntheticClaudeHome({});
+      expect((await runCli(["migrate"])).code).toBe(0);
+      const reviewed = await runCli(["review", "local"], { tty: true, answers: [true] });
+      expect(reviewed.stderr).toBe("");
+      expect(reviewed.code).toBe(0);
+      expect(reviewed.prompts).toEqual(["Approve xhook:claude:local.0?"]);
+
+      const restore = fakeClaude();
+      try {
+        const p = await prepare({ spec: "local", adapter: claudeAdapter(), cwd: outsideDir(), args: [], resume: false, flags: {}, resolver: fakeResolver });
+        if (!p.ok) throw new Error(p.details.join("\n"));
+        expect(fs.readFileSync(path.join(p.compiled.artifactDir, "rules.md"), "utf8")).toContain(FRAGMENT);
+      } finally {
+        restore();
+      }
+
+      const prev = process.cwd();
+      process.chdir(outsideDir());
+      onTestFinished(() => process.chdir(prev));
+      withFakeClaudeOnPath();
+      const run = await runCli(["run", "local", "--no-input"]);
+      expect(run.code).toBe(0);
+      expect(fs.existsSync(marker)).toBe(true);
+    },
+    T,
+  );
+
+  it("reports an unresolved fragment and leaves it out", async () => {
+    const { root } = legacyFixture();
+    const plan = planMigration(root);
+    expect(plan.fragments.map((f) => `${f.suit} ${f.ref} ${f.action}`)).toEqual(["local notes/style.md copy-as-rule", "lost gone.md unresolved"]);
+    const r = await runCli(["migrate"]);
+    expect(r.stdout).toContain("claudemd 'gone.md' wasn't found; add it as a rule by hand");
+  });
+
+  it("a rerun copies nothing", async () => {
+    const { root } = legacyFixture();
+    expect((await runCli(["migrate"])).code).toBe(0);
+    const lock = readLockV2();
+    const again = await runCli(["migrate"]);
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain("copied 0, skipped 6, unresolved 0;");
+    expect(readLockV2()).toEqual(lock);
+    expect(applyMigration(planMigration(root))).toEqual({ copied: 0, skipped: 6, unresolved: 0 });
+  });
+
+  it("--dry-run prints the plan and writes nothing", async () => {
+    const { claude } = legacyFixture();
+    const before = treeHash(claude);
+    const r = await runCli(["migrate", "--dry-run"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("suit local: copy");
+    expect(r.stdout).toContain("dry run: nothing was written");
+    expect(fs.existsSync(suitsDir())).toBe(false);
+    expect(fs.existsSync(libraryDir())).toBe(false);
+    expect(readLockV2().state).toBe("missing");
+    expect(treeHash(claude)).toBe(before);
+  });
+
+  it("a skillsets or agentsuit root asks for legacy-migrate first and writes nothing", async () => {
+    const { claude } = legacyFixture();
+    fs.mkdirSync(path.join(claude, "agentsuit"));
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("run 'suit legacy-migrate' first");
+    expect(fs.existsSync(suitsDir())).toBe(false);
+  });
+
+  it("an unreadable lock exits 1 before anything is copied", async () => {
+    legacyFixture();
+    fs.mkdirSync(path.dirname(lockFilePath()), { recursive: true });
+    fs.writeFileSync(lockFilePath(), "{not json");
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("is unreadable");
+    expect(fs.existsSync(suitsDir())).toBe(false);
+    expect(fs.existsSync(libraryDir())).toBe(false);
+  });
+
+  it("no legacy root: nothing to migrate", async () => {
+    legacyHome();
+    const r = await runCli(["migrate"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("nothing to migrate");
+  });
+});

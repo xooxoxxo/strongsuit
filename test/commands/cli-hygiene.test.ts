@@ -154,14 +154,14 @@ describe("help", () => {
   it("lists the core commands first, then the legacy ones under their own heading", async () => {
     const r = await runCli(["--help"]);
     expect(r.code).toBe(0);
-    const legacyAt = r.stdout.indexOf("Legacy (writes ~/.claude/strongsuit)");
+    const legacyAt = r.stdout.indexOf("Legacy (work on ~/.claude/strongsuit and ~/.claude)");
     expect(legacyAt).toBeGreaterThan(0);
     const at = (cmd: string): number => r.stdout.search(new RegExp(`^ {4}${cmd}\\b`, "m"));
-    for (const core of ["new", "import", "show", "list", "status", "review", "run", "resume", "prune"]) {
+    for (const core of ["new", "import", "show", "list", "status", "review", "run", "resume", "prune", "migrate"]) {
       expect(at(core), core).toBeGreaterThan(0);
       expect(at(core), core).toBeLessThan(legacyAt);
     }
-    for (const legacy of ["install", "sync", "adopt", "sets", "up", "off", "init", "restore", "migrate", "tailor", "legacy-show", "legacy-list"]) {
+    for (const legacy of ["install", "sync", "adopt", "sets", "up", "off", "init", "restore", "legacy-migrate", "tailor", "legacy-show", "legacy-list"]) {
       expect(at(legacy), legacy).toBeGreaterThan(legacyAt);
     }
   });

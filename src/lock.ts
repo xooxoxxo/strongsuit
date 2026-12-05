@@ -40,8 +40,13 @@ export function lockPath(): string {
 }
 
 export function readLock(): LockFile {
+  return readLockAt(lockPath());
+}
+
+/** The legacy lock at `file` (`suit migrate` reads one under any legacy root). */
+export function readLockAt(file: string): LockFile {
   try {
-    const parsed = JSON.parse(fs.readFileSync(lockPath(), "utf-8")) as LockFile;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf-8")) as LockFile;
     if (parsed && typeof parsed === "object" && parsed.suits) return parsed;
   } catch {
     // Missing or unreadable: an empty lock, not an error.
