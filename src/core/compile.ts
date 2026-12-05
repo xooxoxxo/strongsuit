@@ -126,12 +126,20 @@ function sessionRoots(): string[] {
   return [...roots];
 }
 
-/** True when `s` names `<root>` itself or a path below it. */
+/** `<root>/**` as a whole: the settings' deny glob for every session (R52), which names no one session. */
+function wholeDirGlob(s: string, end: number): boolean {
+  if (s.slice(end, end + 3) !== "/**") return false;
+  const after = s[end + 3];
+  return after === undefined || !/[A-Za-z0-9._/*-]/.test(after);
+}
+
+/** True when `s` names `<root>` itself or a path below it (the whole-dir glob aside). */
 function hasPathUnder(s: string, roots: string[]): boolean {
   for (const root of roots) {
     for (let i = s.indexOf(root); i !== -1; i = s.indexOf(root, i + 1)) {
-      const next = s[i + root.length];
-      if (next === undefined || !/[A-Za-z0-9._-]/.test(next)) return true;
+      const end = i + root.length;
+      const next = s[end];
+      if ((next === undefined || !/[A-Za-z0-9._-]/.test(next)) && !wholeDirGlob(s, end)) return true;
     }
   }
   return false;

@@ -63,7 +63,16 @@ describe("workflows", () => {
   it("claude-check fails on a skipped or pending test", () => {
     const wf = text("claude-check.yml");
     expect(wf).toContain("node_modules/.bin/vitest run test/core/adapters/claude-real.test.ts --reporter=json --outputFile=claude-check.json");
-    expect(wf).toContain("numPendingTests");
-    expect(wf).toContain("numPassedTests");
+    // The expected count is every real-Claude test in the file, counted the way the workflow does.
+    expect(wf).toContain(`expected="$(grep -c 'it.skipIf(!claudeRunnable)(' test/core/adapters/claude-real.test.ts)"`);
+    const realTests = fs.readFileSync(fileURLToPath(new URL("./core/adapters/claude-real.test.ts", import.meta.url)), "utf8");
+    expect(realTests.split("\n").filter((l) => l.includes("it.skipIf(!claudeRunnable)(")).length).toBeGreaterThan(0);
+    // Every one ran and passed: nothing pending, todo or failed, and passed equals expected.
+    expect(wf).toContain(
+      "const ok = expected > 0 && r.numTotalTests === expected && r.numPendingTests === 0 && r.numTodoTests === 0 && r.numFailedTests === 0 && r.numPassedTests === expected;",
+    );
+    expect(wf).toContain("if (!ok) {");
+    expect(wf).toContain("process.exit(1);");
+    expect(wf).toContain(`' "$expected"`);
   });
 });

@@ -3,9 +3,8 @@
  * and the launch contract (arguments and invocation, `args.ts`).
  */
 
-import path from "node:path";
 import { assessFromCaps, type Adapter, type Assessment, type LoadProfile } from "../../adapter.js";
-import { userHome } from "../../home.js";
+import { homeShown } from "../../home.js";
 import { escapeText } from "../../review/plan.js";
 import { claudeInvocation, parseClaudeArgs } from "./args.js";
 import { compileClaude, validateClaude } from "./compile.js";
@@ -45,15 +44,6 @@ export function assessClaude(input: Parameters<Adapter["assess"]>[0]): Assessmen
     }
   }
   return a;
-}
-
-/** `p` as `~/…` when it is under the user's home; else unchanged. */
-function homeShown(p: string): string {
-  if (p === "~" || p.startsWith("~/")) return p;
-  const home = userHome();
-  const rel = path.relative(home, p);
-  if (rel === "") return "~";
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel) ? `~/${rel.split(path.sep).join("/")}` : p;
 }
 
 export function claudeAdapter(): Adapter {

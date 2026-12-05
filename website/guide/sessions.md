@@ -1,30 +1,40 @@
 # Per-session suits
 
+::: info Describes the next release
+strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+:::
+
 `suit up` changes what *every* new session sees. `suit run` dresses **one session** and leaves everything else alone:
 
 ```bash
+suit review writing                       # once: approve what the suit loads and runs
 suit run writing                          # this session wears 'writing'
-suit run writing -- -p "draft the post"   # args after -- go to claude verbatim
+suit run writing -- -p "draft the post"   # claude args go after --
 ```
 
-Zero global mutation: nothing under `~/.claude` is written or linked. The suit is materialized as a throwaway plugin directory of symlinks into your library, handed to `claude` via flags, and deleted when the session ends — crashes included; stale dirs are swept on the next run.
+Nothing under `~/.claude` is written or linked. The suit is compiled once into a cached build (`suit prune` clears old ones) and handed to `claude` with flags.
 
 What the session gets:
 
-- **Skills, commands, agents** from the suit — delivered per-session via an ephemeral plugin.
-- **Exactly the suit's MCP servers** — strict replacement. A suit with no MCP servers means a session with none, even if your machine has fifty configured.
-- **The suit's hooks** via a session-scoped settings file.
+- **Skills, commands, agents** from the suit, as a plugin.
+- **Rules**, appended to the system prompt (`--append-system-prompt-file`).
+- **Exactly the suit's MCP servers**: strict replacement. A suit with no MCP servers means a session with none, even if your machine has fifty configured.
+- **The suit's hooks and permissions** in a session settings file.
 
-Rules and CLAUDE.md fragments can't be delivered per session; `suit run` says so at launch instead of silently dropping them.
+Your own skills and plugins are hidden for that session, a same-named skill included (the suit's copy stays). `inherit: ambient` in the suit keeps them. What stays active from your Claude config is listed at launch.
 
-## `.suitrc` — a directory's default suit
+An unreviewed suit asks in a terminal and exits 3 without one (or with `--no-input`).
+
+Arguments that would undo the suit exit 4 before anything runs; the list is under [`suit run`](/reference/commands#per-session).
+
+## `.suitrc`: a suggestion
 
 ```bash
 echo writing > .suitrc
-suit run          # no argument: nearest ancestor .suitrc decides
+suit run          # no suit named: suggests 'suit run writing' and exits 2
 ```
 
-One suit name per file, `#` comments allowed. Nearest ancestor wins. Malformed files (no name, several names) refuse rather than guessing.
+One suit name per file, `#` comments allowed. Nearest ancestor wins. Until trusted repo selection lands, a `.suitrc` only suggests; it never picks the suit for you.
 
 ## Resume: the part that actually matters
 
@@ -37,17 +47,16 @@ So every `suit run` records its session → suit binding, and:
 
 ```bash
 suit resume                # latest suit-launched session in this directory
-suit resume <session-id>   # a specific one
+suit resume <session-id>   # a specific one, from the directory it started in
 suit run --continue        # same as bare resume
 ```
 
-re-materializes the suit **it was born with** — not whatever `.suitrc` says now — and re-applies the MCP flags. The two can differ: change `.suitrc` all you want, existing conversations keep their outfit.
+re-applies the suit **it was born with** — not whatever `.suitrc` says now — and its MCP flags.
 
-To keep the binding intact, session-lifecycle flags (`--resume`, `-c`, `--session-id`, `--fork-session`) are rejected in passthrough — use the wrapper commands.
+To keep the binding intact, session flags (`--resume`, `-c`, `--session-id`, `--fork-session`) are refused after `--`: use the wrapper commands.
 
-## The two honest limitations
+## The honest limitation
 
-- **Skills are additive, not exclusive.** A plugin-delivered skill set merges with whatever your global and project directories already provide. A session can be *given* a suit; it can't be *stripped* to only that suit. `suit run` prints what the ambient baseline contributes — keep the global set lean (`suit off`) if you want sessions close to exclusive.
 - **Bare `claude --resume` bypasses everything.** No hook can intercept it. Skills survive; MCP isolation evaporates. If a conversation matters, resume it with `suit resume`.
 
-Both facts were established by measurement (codeword round-trips and MCP tool counts on real sessions), and the acceptance for this feature was measured the same way. Details: [`docs/session-isolation.md`](https://github.com/xooxoxxo/strongsuit/blob/main/docs/session-isolation.md).
+The resume facts were established by measurement (codeword round-trips and MCP tool counts on real sessions). Details: [`docs/session-isolation.md`](https://github.com/xooxoxxo/strongsuit/blob/main/docs/session-isolation.md).

@@ -76,7 +76,9 @@ function planCopy(root: string): CopyOp[] {
 
 /**
  * Carries out `ops` into `dest`. Directories stay owner-writable until every
- * file is in; the source modes are set in a second pass, deepest first.
+ * file is in; the source modes are set in a second pass, deepest first. The
+ * root's own mode is left to the caller: macOS won't rename a directory that
+ * isn't writable, so it is set after the rename.
  */
 function runCopy(ops: CopyOp[], dest: string): void {
   for (const op of ops) {
@@ -84,7 +86,7 @@ function runCopy(ops: CopyOp[], dest: string): void {
     if (op.dir) fs.mkdirSync(to, { mode: 0o700 });
     else fs.copyFileSync(op.from, to, fs.constants.COPYFILE_EXCL);
   }
-  for (const op of [...ops].reverse()) fs.chmodSync(path.join(dest, op.rel), op.mode);
+  for (const op of [...ops].reverse()) if (op.rel !== "") fs.chmodSync(path.join(dest, op.rel), op.mode);
 }
 
 /** Removes a partial copy, making its directories writable first. */
@@ -136,4 +138,6 @@ export function copyTree(from: string, dest: string): void {
     }
     throw e;
   }
+  // The root's mode, now that it is in place (see runCopy).
+  fs.chmodSync(dest, ops[0].mode);
 }

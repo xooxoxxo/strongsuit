@@ -4,11 +4,13 @@
  * help, and the legacy Claude home under its own variable.
  */
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { cacheDir, lockFilePath } from "../../src/core/home.js";
+import { recordSession, sessionHome } from "../../src/core/launch/sessions.js";
 import { outsideDir, pendingBatchSuit, runCli, syntheticClaudeHome, useTempHome, withFakeClaudeOnPath } from "../core/helpers.js";
 
 useTempHome();
@@ -69,6 +71,36 @@ describe("usage errors", () => {
 });
 
 describe("suit prune", () => {
+  /** A secret file in session `id`'s dir, `minutes` old; with `pid`, a record held by it. Returns its path. */
+  function secretFile(id: string, minutes: number, pid?: number): string {
+    if (pid !== undefined) recordSession({ id, suit: "s", harness: "claude", cwd: "/", launchedAt: new Date().toISOString(), artifactKey: "a".repeat(64), pid });
+    fs.mkdirSync(sessionHome(id), { recursive: true, mode: 0o700 });
+    const f = path.join(sessionHome(id), "claude-mcp-secret.0123abcd.json");
+    fs.writeFileSync(f, "{}\n", { mode: 0o600 });
+    const at = new Date(Date.now() - minutes * 60_000);
+    fs.utimesSync(f, at, at);
+    return f;
+  }
+  const deadPid = (): number => spawnSync(process.execPath, ["-e", ""]).pid!;
+
+  it("sweeps secret files a killed launcher left (m2): --dry-run lists them, prune removes them; a live or just-written one stays", async () => {
+    const dead = secretFile("dead", 10, deadPid());
+    const orphan = secretFile("orphan", 10);
+    const live = secretFile("live", 10, process.pid);
+    const fresh = secretFile("fresh", 0, deadPid());
+    const dry = await runCli(["prune", "--dry-run"]);
+    expect(dry.code).toBe(0);
+    expect(dry.stdout).toContain("would remove sessions/dead/claude-mcp-secret.0123abcd.json");
+    expect(dry.stdout).toContain("would remove sessions/orphan/claude-mcp-secret.0123abcd.json");
+    expect(dry.stdout).not.toMatch(/sessions\/(live|fresh)\//);
+    expect([dead, orphan, live, fresh].map((f) => fs.existsSync(f))).toEqual([true, true, true, true]);
+
+    const r = await runCli(["prune"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("removed sessions/dead/claude-mcp-secret.0123abcd.json");
+    expect([dead, orphan, live, fresh].map((f) => fs.existsSync(f))).toEqual([false, false, true, true]);
+  });
+
   it("--dry-run lists what would go and keeps it", async () => {
     const stale = staleArtifact("1".repeat(64), 30);
     const fresh = staleArtifact("2".repeat(64), 1);

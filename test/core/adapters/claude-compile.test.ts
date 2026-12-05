@@ -270,14 +270,14 @@ describe("claude compile", () => {
     expect(i.args).not.toContain("--strict-mcp-config");
   });
 
-  it("shell, read-only, tool_deny and x-claude.permissions map to settings; the home guard is always there, except on Windows", async () => {
+  it("shell, read-only, tool_deny and x-claude.permissions map to settings; the home guard (and the sessions Read deny, R52) is always there, except on Windows", async () => {
     const yaml = "permissions: {shell: prompt, filesystem: read-only, tool_deny: [WebFetch]}\nx-claude: {permissions: {deny: ['Read(./.env)']}}\n";
     const r = compiledFor(claudeAdapter(), await claudeInput({ p: { yaml, skills: {} } }, "p", { caps: CLAUDE_CAPS }));
     const home = strongsuitHome();
     // R35: no guard on Windows (its home isn't a `/` path the rule can name).
     const win = process.platform === "win32";
     expect(home.startsWith("/")).toBe(!win);
-    const guard = win ? [] : [`Edit(/${home}/**)`, `Write(/${home}/**)`];
+    const guard = win ? [] : [`Edit(/${home}/**)`, `Write(/${home}/**)`, `Read(/${home}/sessions/**)`];
     expect(readJson(r.artifactDir, "settings.json").permissions).toEqual({
       ask: ["Bash"],
       deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "Read(./.env)", ...guard],
@@ -307,7 +307,7 @@ describe("claude compile", () => {
     expect(here.hash).toBe(process.platform === "win32" ? win.hash : inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, guardHome: strongsuitHome() }).hash);
     expect(readJson(compiledFor(claudeAdapter(), win).artifactDir, "settings.json")).toEqual({});
     expect(readJson(compiledFor(claudeAdapter(), guarded).artifactDir, "settings.json")).toEqual({
-      permissions: { deny: ["Edit(//some/home/**)", "Write(//some/home/**)"] },
+      permissions: { deny: ["Edit(//some/home/**)", "Write(//some/home/**)", "Read(//some/home/sessions/**)"] },
     });
   });
 

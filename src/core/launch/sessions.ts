@@ -99,6 +99,16 @@ export function removeSessionRecord(id: string): void {
   fs.rmSync(path.join(sessionsDir(), `${id}.json`), { force: true });
 }
 
+/** Whether process `pid` runs (EPERM: it runs, as another user). */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export function sessionById(id: string): SessionRecord | undefined {
   return ID_RE.test(id) ? readRecord(id) : undefined;
 }

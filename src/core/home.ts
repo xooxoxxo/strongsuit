@@ -16,6 +16,14 @@ export function userHome(): string {
   return os.homedir();
 }
 
+/** `p` as `~/…` when it is under the user's home; else unchanged. */
+export function homeShown(p: string): string {
+  if (p === "~" || p.startsWith("~/")) return p;
+  const rel = path.relative(userHome(), p);
+  if (rel === "") return "~";
+  return !rel.startsWith("..") && !path.isAbsolute(rel) ? `~/${rel.split(path.sep).join("/")}` : p;
+}
+
 /** `~/.strongsuit`, whatever `STRONGSUIT_HOME` says. */
 export function defaultStrongsuitHome(): string {
   return path.join(os.homedir(), ".strongsuit");

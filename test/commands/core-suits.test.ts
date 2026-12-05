@@ -11,7 +11,17 @@ import { within } from "../../src/commands/core/import.js";
 import { recordSession } from "../../src/core/launch/sessions.js";
 import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
-import { FIXTURE_SERVER_MJS, outsideDir, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "../core/helpers.js";
+import {
+  FIXTURE_SERVER_MJS,
+  outsideDir,
+  reviewedLocal,
+  runCli,
+  syntheticClaudeHome,
+  useTempHome,
+  withFakeClaudeOnPath,
+  writeLibraryFile,
+  writeSuit,
+} from "../core/helpers.js";
 
 useTempHome();
 
@@ -110,6 +120,49 @@ describe("suit import", () => {
     expect(fs.lstatSync(path.join(dest, "LINKED.md")).isFile()).toBe(true);
     expect(fs.readFileSync(path.join(dest, "LINKED.md"), "utf8")).toBe("s");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "imports a read-only (0555) skill folder with a read-only subdir, then reviews and runs it",
+    async () => {
+      syntheticClaudeHome({});
+      const dir = outsideDir();
+      const prevCwd = process.cwd();
+      process.chdir(dir);
+      onTestFinished(() => process.chdir(prevCwd));
+      const { logFile } = withFakeClaudeOnPath();
+      const src = path.join(dir, "ro-skill");
+      fs.mkdirSync(path.join(src, "ref"), { recursive: true });
+      fs.writeFileSync(path.join(src, "SKILL.md"), "read-only skill");
+      fs.writeFileSync(path.join(src, "ref", "x.md"), "x");
+      for (const f of ["SKILL.md", "ref/x.md"]) fs.chmodSync(path.join(src, f), 0o444);
+      fs.chmodSync(path.join(src, "ref"), 0o555);
+      fs.chmodSync(src, 0o555);
+
+      const r = await runCli(["import", src]);
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+      const dest = path.join(libraryDir(), "skills", "ro-skill");
+      expect(fs.statSync(dest).mode & 0o777).toBe(0o555);
+      expect(fs.statSync(path.join(dest, "ref")).mode & 0o777).toBe(0o555);
+      expect(fs.readFileSync(path.join(dest, "ref", "x.md"), "utf8")).toBe("x");
+      expect(fs.readdirSync(path.dirname(dest)).filter((n) => n.startsWith("."))).toEqual([]);
+
+      writeSuit("ro", "version: 2\nname: ro\nskills: [ro-skill]\n");
+      const review = await runCli(["review", "ro", "--yes"]);
+      expect(review.stderr).toBe("");
+      expect(review.code).toBe(0);
+      const run = await runCli(["run", "ro", "--no-input"]);
+      expect(run.code).toBe(0);
+      const [call] = fs
+        .readFileSync(logFile, "utf8")
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l));
+      const pluginDir = call.argv[call.argv.indexOf("--plugin-dir") + 1];
+      expect(fs.readFileSync(path.join(pluginDir, "skills", "ro-skill", "ref", "x.md"), "utf8")).toBe("x");
+    },
+    60_000,
+  );
 
   it("copies a directory into library/<kind>/<name>, never moving it", async () => {
     const src = path.join(outsideDir(), "my-skill");
@@ -339,6 +392,14 @@ describe("suit list", () => {
 });
 
 describe("legacy commands", () => {
+  it("a legacy command's error escapes control characters (m3)", async () => {
+    // Without a terminal, tailor throws naming the set: the error reaches the CLI's catch.
+    const r = await runCli(["tailor", "x\x1by"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("suit new x\\x1by --skills");
+    expect(r.stderr).not.toContain("x\x1by");
+  });
+
   it("the help lists them under a Legacy heading", async () => {
     const r = await runCli(["--help"]);
     const legacy = r.stdout.slice(r.stdout.indexOf("Legacy"));

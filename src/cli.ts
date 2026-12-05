@@ -323,7 +323,8 @@ export async function main(argv: string[]): Promise<number> {
         return EXIT.usage;
     }
   } catch (e) {
-    err(chalk.red(message(e)));
+    // Each line escaped; a legacy command's own line breaks stay.
+    err(chalk.red(message(e).split("\n").map(escapeText).join("\n")));
     return e instanceof MissingArgError ? EXIT.usage : EXIT.error;
   } finally {
     legacyCode = process.exitCode;
