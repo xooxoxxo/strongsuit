@@ -10,6 +10,7 @@ import {
   originOf,
   readLockV2,
   recordLocalOrigin,
+  recordRemoteOrigin,
   revisionOf,
   type LockFileV2,
   type Origin,
@@ -329,5 +330,17 @@ describe("lock v2", () => {
     // The first review commits on top of the pre-review entry.
     expect(commitSuitLock("n", 0, entry({ origin: { kind: "local", createdBy: "suit new" } }))).toBe(1);
     expect(originOf(readLockV2(), "n")).toBe("local");
+  });
+
+  it("remote origin only for a new entry, with its ref when one was named (Task 16)", () => {
+    recordRemoteOrigin("r", "github:x/y");
+    recordRemoteOrigin("rr", "github:x/y", "v1");
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("expected ok");
+    expect(read.lock.suits.r).toEqual({ revision: 0, origin: { kind: "remote", source: "github:x/y" }, sourceManifestHash: "", items: {}, deps: [], inactive: [] });
+    expect(read.lock.suits.rr.origin).toEqual({ kind: "remote", source: "github:x/y", ref: "v1" });
+    expect(() => recordRemoteOrigin("r", "github:x/z")).toThrow(/already/);
+    expect(() => recordLocalOrigin("r", "migrate")).toThrow(/already/);
+    expect(commitSuitLock("r", 0, entry({ origin: { kind: "remote", source: "github:x/y" } }))).toBe(1);
   });
 });

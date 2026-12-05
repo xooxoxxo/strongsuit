@@ -26,7 +26,7 @@ import path from "node:path";
 import { cacheIndexPath, dropFromIndex, readCacheIndex } from "./compile.js";
 import { withFileLock } from "./fslock.js";
 import { cacheDir, depsDir, libraryDir, lockFilePath, snapshotsDir, stagingDir, strongsuitCache, suitsDir } from "./home.js";
-import { allSessions } from "./launch/sessions.js";
+import { allSessions, pidAlive } from "./launch/sessions.js";
 import { readLockV2 } from "./lock.js";
 import { ownedForms, within } from "./owned-path.js";
 import { makeWritableRecursive } from "./publish.js";
@@ -67,16 +67,6 @@ function lstatOrNull(p: string): fs.Stats | null {
   }
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: it runs, as another user.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /**
  * The artifact keys named by session records (`sessions.ts`, written by the
  * launcher) whose pid is alive. A record that isn't a regular file or isn't
@@ -86,7 +76,7 @@ export function liveSessionArtifacts(): Set<string> {
   const out = new Set<string>();
   for (const { artifactKey, pid } of allSessions()) {
     if (!KEY_RE.test(artifactKey) || pid === undefined) continue;
-    if (alive(pid)) out.add(artifactKey);
+    if (pidAlive(pid)) out.add(artifactKey);
   }
   return out;
 }

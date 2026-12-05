@@ -1,3 +1,42 @@
+# Unreleased
+
+## Breaking changes
+
+- `suit new`, `show`, `status`, `list` and `import` are now the core commands
+  on the strongsuit home (`~/.strongsuit`). The old ones are `suit tailor`,
+  `legacy-show`, `legacy-status`, `legacy-list` and `legacy-import`;
+  `status --short` is now `legacy-status --short`.
+- `suit run` and `suit resume` read the new home. A 1.0.0 suit needs
+  `suit migrate`, then `suit review <suit>`, before it runs.
+- A `.suitrc` no longer selects a suit: `suit run` with no suit named prints
+  the suggestion and exits 2.
+- In a `suit run` session your own skills, plugins and MCP servers are hidden,
+  a same-named skill included; they are no longer added to the suit's.
+  `inherit: ambient` in the suit keeps them.
+- `claude` arguments that would undo the suit (MCP, settings, plugin, agent
+  and system-prompt flags, `--bare`, permission-skipping and session flags)
+  are refused with exit 4.
+- New exit codes: 2 usage, 3 the suit needs review, 4 blocked (a refused
+  argument, no `claude`, a security loss not consented to), 5 a restriction
+  refused in review. `suit run` and `suit resume` otherwise pass on claude's
+  own code, which can also be 3–5: check stderr.
+- On Claude a stdio MCP server's `cwd` isn't applied, so a suit that sets one
+  is a degraded-security loss and needs `--allow-degraded-security <digest>`.
+  The digest includes the claude version, so it changes with each claude
+  update.
+
+## Other changes
+
+- `suit migrate` now copies the legacy suits, library and CLAUDE.md fragments
+  from `~/.claude/strongsuit` into the strongsuit home and leaves `~/.claude`
+  untouched (`--dry-run` prints the plan). The old relocation of a
+  `skillsets`/`agentsuit` root is now `suit legacy-migrate`.
+- Legacy commands print their errors on stderr. Errors in `add`, `remove`,
+  `use` and `legacy-import` now exit 1 (they exited 0).
+- The legacy commands' Claude home is set with `STRONGSUIT_LEGACY_HOME`
+  (default `~/.claude`), no longer with `STRONGSUIT_HOME`, which now names the
+  strongsuit home (`~/.strongsuit`).
+
 # strongsuit 1.0.0
 
 First public release. `npm install -g strongsuit` gives you `suit`.

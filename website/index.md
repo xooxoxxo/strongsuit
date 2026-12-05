@@ -56,7 +56,8 @@ finish review, the verdict, and DESIGN.md.
     <h2 id="care-title">Care label</h2>
     <p class="lb-care-sub">Printed up front, where a care label belongs.</p>
     <ul>
-      <li><strong>Per-session skills are additive.</strong> A <code>suit run</code> session wears its suit on top of your ambient set. The launcher prints what the baseline contributes; it never pretends to be exclusive.</li>
+      <li><strong>Describes the next release.</strong> strongsuit 1.0.0 on npm still has the old commands; see <a href="https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md">RELEASE-NOTES</a>.</li>
+      <li><strong>Per-session hiding has limits.</strong> A <code>suit run</code> session hides your own skills, plugins and MCP servers. What it can't hide from your Claude config, the launcher lists; it never pretends to be exclusive.</li>
       <li><strong>Bare <code>claude --resume</code> bypasses the binding.</strong> Skills survive a resume; MCP isolation does not. Resume with <code>suit resume</code> and the outfit comes back on. No hook can protect a bare resume, so we say it here instead.</li>
       <li><strong>Token figures are estimates.</strong> Bytes divided by four: useful for comparing skills, never presented as a measurement.</li>
     </ul>
@@ -130,16 +131,16 @@ Registered "research-suit": 4 approved, 1 rejected, pinned.</code></pre>
   <div class="lb-look-body">
     <h2 id="look3-title"><span class="lb-look-kind">Look 03</span> Writing, worn once</h2>
     <p class="lb-look-copy">
-      A suit for one session. <code>suit run writing</code> materializes the suit
-      as an ephemeral plugin, hands the session exactly this suit's MCP
-      servers, and cleans up on exit. Nothing global changes. Put
-      <code>writing</code> in a <code>.suitrc</code> and every session started in
-      that folder dresses itself; <code>suit resume</code> re-dresses a
-      conversation in the suit it was born with.
+      A suit for one session. Review it once, then <code>suit run writing</code>
+      compiles the suit into a cached build, hands the session exactly this
+      suit's MCP servers, and hides your own skills and plugins. Nothing
+      global changes. A <code>.suitrc</code> only suggests a suit;
+      <code>suit resume</code> re-dresses a conversation in the suit it was
+      born with.
     </p>
     <pre class="lb-term" aria-label="Terminal example"><code>$ suit run writing -- -p "draft the launch post"
-Session wears suit 'writing': 3 skills, 1 MCP server.
-MCP is exclusive: this session gets only the suit's servers.</code></pre>
+wearing writing@3f9c2a1e · claude 2.1.336 · +3 skills +1 MCP · ~410 tok
+hidden from your Claude config: 9 skills, 4 MCP servers</code></pre>
   </div>
   <aside class="lb-spec" aria-label="Suit specification">
     <p class="lb-spec-head">Session</p>
@@ -147,8 +148,8 @@ MCP is exclusive: this session gets only the suit's servers.</code></pre>
       <div><dt>Scope</dt><dd>this session only</dd></div>
       <div><dt>Global config</dt><dd>untouched</dd></div>
       <div><dt>MCP</dt><dd>exclusive, verified by tool count</dd></div>
-      <div><dt>Skills</dt><dd>additive over ambient, stated at launch</dd></div>
-      <div><dt>Cleanup</dt><dd>on exit, crashes swept</dd></div>
+      <div><dt>Skills</dt><dd>yours hidden, the rest listed at launch</dd></div>
+      <div><dt>Builds</dt><dd>cached; <code>suit prune</code> clears old ones</dd></div>
     </dl>
     <p class="lb-spec-note">Isolation measured, not assumed. <a href="https://github.com/xooxoxxo/strongsuit/blob/main/docs/session-isolation.md">The probes</a>.</p>
   </aside>

@@ -14,6 +14,12 @@ if (!process.env.STRONGSUIT_HOME) {
 }
 
 /**
+ * The legacy commands' Claude home (`src/paths.ts`) is always a fresh temp
+ * dir: an exported STRONGSUIT_LEGACY_HOME may name a real ~/.claude.
+ */
+process.env.STRONGSUIT_LEGACY_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-legacy-"));
+
+/**
  * The cache (D7) is always a fresh temp dir: an exported STRONGSUIT_CACHE
  * would otherwise point tests at the real cache.
  */

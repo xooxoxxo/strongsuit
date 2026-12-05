@@ -12,6 +12,7 @@ import path from "node:path";
 import { runTool } from "../adapters/run-tool.js";
 import { MissingSecretError, resolveSecretValue, type SecretReader } from "../manifest/secrets.js";
 import { escapeText } from "../review/plan.js";
+import { pidAlive, sessionById, sessionsDir } from "./sessions.js";
 
 /** A remote URL that, once resolved, isn't https (or plain http to this machine). Names the server, never the URL. */
 export class InsecureUrlError extends Error {
@@ -113,4 +114,45 @@ export function systemSecretReader(): SecretReader {
       return r.stdout.replace(/\r?\n$/, "");
     },
   };
+}
+
+/** The name `claudeInvocation` gives a secret file. */
+const SECRET_FILE_RE = /^claude-mcp-secret\.[0-9a-f]{8}\.json$/;
+/** A secret file this young may belong to a launch between writing it and recording its pid. */
+const SWEEP_GRACE_MS = 60_000;
+
+/**
+ * Secret files a launcher killed before its `finally` (SIGKILL, power loss)
+ * left behind (R53 m2): `claude-mcp-secret.*.json` in a session dir whose
+ * record has no live pid (or no record), a minute old or more. Removes them
+ * unless `dryRun`; returns them as `sessions/<id>/<file>`. Only regular
+ * files directly in real session dirs; a link is never followed.
+ */
+export function sweepStaleSecretFiles(opts: { dryRun?: boolean; now?: Date } = {}): string[] {
+  const now = (opts.now ?? new Date()).getTime();
+  const root = sessionsDir();
+  let ids: string[];
+  try {
+    ids = fs.readdirSync(root).sort();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw err;
+  }
+  const out: string[] = [];
+  for (const id of ids) {
+    const dir = path.join(root, id);
+    if (id.startsWith(".") || fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) continue;
+    const pid = sessionById(id)?.pid;
+    if (pid !== undefined && pidAlive(pid)) continue;
+    for (const name of fs.readdirSync(dir).sort()) {
+      if (!SECRET_FILE_RE.test(name)) continue;
+      const file = path.join(dir, name);
+      const st = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (st === undefined || !st.isFile() || now - st.mtimeMs < SWEEP_GRACE_MS) continue;
+      if (opts.dryRun !== true) fs.rmSync(file, { force: true });
+      out.push(`sessions/${id}/${name}`);
+    }
+  }
+  return out;
 }

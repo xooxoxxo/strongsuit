@@ -8,6 +8,9 @@
  * (or `{ state: "refused", refused }`); everything else goes to stderr.
  */
 
+import fs from "node:fs";
+import path from "node:path";
+import { defaultLegacyRoot } from "../../core/migrate.js";
 import { listSuitNames } from "../../core/suits.js";
 import { escapeText } from "../../core/review/plan.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
@@ -22,11 +25,25 @@ export interface ReviewFlags {
   json?: boolean;
 }
 
-/** `no suit '<s>' (suits: a, b)`, or undefined when `name` is a suit. */
+/**
+ * `no suit '<s>' (suits: a, b)`, or undefined when `name` is a suit. When the
+ * legacy home has a suit of that name, the line says how to bring it over.
+ */
 export function unknownSuit(name: string): string | undefined {
   const names = listSuitNames();
   if (names.includes(name)) return undefined;
-  return `no suit '${escapeText(name)}' (suits: ${names.length === 0 ? "none" : names.join(", ")})`;
+  const line = `no suit '${escapeText(name)}' (suits: ${names.length === 0 ? "none" : names.join(", ")})`;
+  return isLegacySuit(name) ? `${line}; it is a legacy suit: run 'suit migrate', then 'suit review ${escapeText(name)}'` : line;
+}
+
+/** `<legacy root>/suits/<name>/suit.yaml` is a file (a plain name only: no separator, no `..`). */
+function isLegacySuit(name: string): boolean {
+  if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes(path.sep)) return false;
+  try {
+    return fs.statSync(path.join(defaultLegacyRoot(), "suits", name, "suit.yaml")).isFile();
+  } catch {
+    return false;
+  }
 }
 
 export async function cmdReview(name: string, o: ReviewFlags): Promise<number> {
@@ -61,7 +78,7 @@ export async function cmdReview(name: string, o: ReviewFlags): Promise<number> {
       return EXIT.refused;
     }
     if (o.json === true) out(JSON.stringify({ state: "error", message: message(e) }));
-    err(message(e));
+    err(escapeText(message(e)));
     return EXIT.error;
   }
 }

@@ -120,14 +120,11 @@ describe("claudeInventory", () => {
     expect(names(inv.items, "agents")).toEqual(["local"]);
   });
 
-  it("an ambient skill with a suit skill's name is listed, not hidden", async () => {
+  it("an ambient skill with a suit skill's name is hidden by skillOverrides under its own name (the recorder check measured it)", async () => {
     apiKey("k");
     syntheticClaudeHome({ ".claude/skills/alpha/SKILL.md": SKILL, ".claude/skills/other/SKILL.md": SKILL });
     const inv = await claudeInventory("interactive", project(), ["alpha"]);
-    const alpha = inv.items.find((i) => i.name.startsWith("alpha"))!;
-    expect(alpha.name).toBe("alpha (also loads from ~/.claude/skills)");
-    expect(alpha.hideBy).toBeUndefined();
-    expect(alpha.hideable).toBe(false);
+    expect(inv.items.find((i) => i.name === "alpha")).toMatchObject({ hideable: true, hideBy: "skillOverrides" });
     expect(inv.items.find((i) => i.name === "other")).toMatchObject({ hideable: true, hideBy: "skillOverrides" });
   });
 

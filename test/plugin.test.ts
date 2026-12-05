@@ -93,7 +93,7 @@ describe("Plugin Configuration Paths", () => {
       const { paths } = await loadModules(tempHome);
       const { pluginConfigPath: pluginConfigPathLoaded } = await import("../src/plugin.js");
       const cfgPath = pluginConfigPathLoaded("user");
-      // When STRONGSUIT_HOME=tempHome, CLAUDE_HOME=tempHome, so expect tempHome/settings.json
+      // When STRONGSUIT_LEGACY_HOME=tempHome, CLAUDE_HOME=tempHome, so expect tempHome/settings.json
       const expected = path.join(tempHome, "settings.json");
       expect(cfgPath).toBe(expected);
     });

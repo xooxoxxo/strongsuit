@@ -23,7 +23,7 @@ afterEach(() => {
 describe("versions", () => {
   it("has one claude row, checked 2026-12-04 on 2.1.336", () => {
     expect(VERSIONS.filter((r) => r.harness === "claude")).toEqual([
-      { harness: "claude", version: "2.1.336", checked: "2026-12-04", probes: ["help-flags", "plugin-validate", "recorder-check"] },
+      { harness: "claude", version: "2.1.336", checked: "2026-12-04", probes: ["help-flags", "plugin-validate", "recorder-check", "skill-overrides-same-name"] },
     ]);
   });
   it("testedNote is undefined on the checked version and names both otherwise", () => {

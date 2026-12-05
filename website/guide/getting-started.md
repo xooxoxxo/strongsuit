@@ -1,5 +1,9 @@
 # Getting started
 
+::: info Describes the next release
+strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+:::
+
 strongsuit is a CLI (`suit`) that manages your Claude Code customization — skills today at minimum, and everything else a **suit** can carry: commands, agents, rules, CLAUDE.md fragments, MCP servers, plugins, and hooks — as named, switchable bundles.
 
 ## Install
@@ -67,15 +71,18 @@ Per project instead of global: almost every command takes `--project` to target 
 
 ## 4. Or wear it for one session only
 
+One-session suits live in their own home, `~/.strongsuit`:
+
 ```bash
+suit migrate                             # copy the suits above over (~/.claude is untouched)
+suit new writing --skills docx           # or make one there
+suit review coding                       # approve what it loads and runs
 suit run coding                          # this session wears 'coding'; nothing global changes
-suit run coding -- -p "review this PR"   # everything after -- goes to claude
-echo coding > .suitrc                    # make it this directory's default
-suit run                                 # reads .suitrc
+suit run coding -- -p "review this PR"   # claude args go after --
 suit resume                              # resume, re-dressed in the suit it was born with
 ```
 
-See [Per-session suits](/guide/sessions) for how this works and its one honest limitation.
+A `.suitrc` only suggests a suit. See [Per-session suits](/guide/sessions) for how this works and its one honest limitation.
 
 ## 5. Install someone else's suit
 

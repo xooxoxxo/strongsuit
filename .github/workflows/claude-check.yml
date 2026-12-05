@@ -1,0 +1,103 @@
+name: claude-check
+
+# The Claude recorder check (test/core/adapters/claude-real.test.ts) against
+# the real Claude Code at the version src/core/adapters/versions.ts was
+# checked on. Claude talks only to a loopback recorder that answers every
+# model request with an error: no key, no model call, no network beyond
+# loopback. macOS and Linux only (on Windows only the native claude.exe is
+# supported, and spawning isn't tested there).
+#
+# The version is installed only once it is at least 5 days old. Until then
+# the job prints a notice and passes without running the check; it never
+# installs a fresher or different version. The weekly run picks it up once
+# it has aged.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # = the claude row of src/core/adapters/versions.ts (test/workflows.test.ts checks it).
+  CLAUDE_VERSION: "2.1.336"
+
+jobs:
+  claude-check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install claude (only if at least 5 days old)
+        id: install
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          before="$(node -e 'console.log(new Date(Date.now()-5*864e5).toISOString())')"
+          published="$(npm view @anthropic-ai/claude-code time --json | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s)[process.argv[1]]??""))' "$CLAUDE_VERSION")"
+          if [ -z "$published" ]; then
+            echo "::error::@anthropic-ai/claude-code@$CLAUDE_VERSION isn't published"
+            exit 1
+          fi
+          if [[ "$published" > "$before" ]]; then
+            echo "::notice::claude $CLAUDE_VERSION is younger than 5 days (published $published); real-Claude check skipped"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/claude"
+          npm install --prefix "$RUNNER_TEMP/claude" --no-fund --no-audit --before="$before" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+          echo "$RUNNER_TEMP/claude/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check the claude version
+        if: steps.install.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(claude --version)"
+          echo "$out"
+          case "$out" in
+            "$CLAUDE_VERSION "*) ;;
+            *) echo "::error::claude --version printed '$out', not $CLAUDE_VERSION"; exit 1 ;;
+          esac
+
+      - name: Run the recorder check
+        if: steps.install.outputs.ready == 'true'
+        run: node_modules/.bin/vitest run test/core/adapters/claude-real.test.ts --reporter=json --outputFile=claude-check.json
+
+      - name: Require every test to have run and passed
+        if: steps.install.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(grep -c 'it.skipIf(!claudeRunnable)(' test/core/adapters/claude-real.test.ts)"
+          # shellcheck disable=SC2016 # a Node script: its ${} are JavaScript's
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("claude-check.json", "utf8"));
+            const expected = Number(process.argv[1]);
+            const ok = expected > 0 && r.numTotalTests === expected && r.numPendingTests === 0 && r.numTodoTests === 0 && r.numFailedTests === 0 && r.numPassedTests === expected;
+            console.log(`expected ${expected}: total ${r.numTotalTests}, passed ${r.numPassedTests}, pending ${r.numPendingTests}, todo ${r.numTodoTests}, failed ${r.numFailedTests}`);
+            if (!ok) {
+              console.log("::error::the Claude check skipped or lost a test; a skip never counts as a pass");
+              process.exit(1);
+            }
+          ' "$expected"

@@ -17,14 +17,16 @@
  */
 
 import { spawn } from "node:child_process";
+import path from "node:path";
 import { claudeAdapter } from "../../core/adapters/claude/index.js";
+import { homeShown } from "../../core/home.js";
 import { verifyDepArtifact } from "../../core/deps/resolve.js";
 import { parseLayerSpec } from "../../core/layers.js";
 import { launchSuit } from "../../core/launch/run.js";
 import { latestSessionFor, sessionById } from "../../core/launch/sessions.js";
 import { readLockV2 } from "../../core/lock.js";
 import { inspectSuit } from "../../core/review/inspect.js";
-import { escapeText } from "../../core/review/plan.js";
+import { escapePath, escapeText } from "../../core/review/plan.js";
 import { NativeHooksNeedReviewError, RejectedRestrictionError, reviewSuit } from "../../core/review/review-suit.js";
 import { listSuitNames, loadSuitDoc } from "../../core/suits.js";
 import { findSuitrc, readSuitrc } from "../../suitrc.js";
@@ -92,6 +94,11 @@ export async function cmdResume(id: string | undefined, args: string[], o: Resum
     const rec = sessionById(id);
     if (rec === undefined) {
       err(`session ${escapeText(id)} wasn't started by 'suit run'; resume it with 'claude --resume ${escapeText(id)}'`);
+      return EXIT.usage;
+    }
+    // A session resumes where it started: claude keeps its sessions per directory.
+    if (path.resolve(process.cwd()) !== rec.cwd) {
+      err(`session ${escapeText(id)} started in ${escapePath(homeShown(rec.cwd))}; cd there and resume`);
       return EXIT.usage;
     }
     ({ id: resumeId, suit } = rec);

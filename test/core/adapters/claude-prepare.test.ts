@@ -73,6 +73,19 @@ describe("claude prepare", () => {
     expect(deny.support.blocked).toEqual([]);
   });
 
+  it("a stdio server's cwd blocks without consent and launches with the loss digest (R50)", async () => {
+    syntheticClaudeHome({});
+    fakeClaude();
+    const out = outsideDir();
+    const r = await preparedWith(claudeAdapter(), { c: { yaml: `mcp: {srv: {command: node, cwd: '${out}'}}\n`, skills: {} } }, "c");
+    if (r.ok || r.reason !== "blocked") throw new Error("expected a block");
+    expect(r.details).toEqual([`claude 2.1.336 starts MCP server 'srv' in the session directory, not ${out}`]);
+    const waived = ok(
+      await prepare({ spec: "c", adapter: claudeAdapter(), cwd: outsideDir(), args: [], resume: false, flags: { degradedConsent: r.lossDigest }, resolver: fakeResolver }),
+    );
+    expect(waived.support.degraded).toEqual([{ code: "other", message: `claude 2.1.336 starts MCP server 'srv' in the session directory, not ${out}` }]);
+  });
+
   it("read-only with no shell setting is the same loss", async () => {
     syntheticClaudeHome({});
     fakeClaude();

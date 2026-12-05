@@ -10,7 +10,8 @@ export async function runUse(setName: string, scope: Scope): Promise<void> {
   const skillNames = sets[setName];
 
   if (!skillNames) {
-    console.log(chalk.red(`No set named "${setName}". Run \`suit sets\` to see what's defined.`));
+    console.error(chalk.red(`No set named "${setName}". Run \`suit sets\` to see what's defined.`));
+    process.exitCode = 1;
     return;
   }
 

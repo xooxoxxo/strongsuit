@@ -1,5 +1,9 @@
 # Commands
 
+::: info Describes the next release
+strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+:::
+
 ```
 suit <command> [args] [flags]
 ```
@@ -12,12 +16,14 @@ Global flags: `--project` targets `./.claude/*` (repo-local) instead of `~/.clau
 |---|---|
 | `0` | success |
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
-| `2` | usage: no suit named, an unknown suit or session, a missing argument |
+| `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
 | `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |
 
-`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code; a session killed by a signal maps to `128+signal`.
+`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code (so 3–5 can also be claude's: check stderr); a session killed by a signal maps to `128+signal`.
+
+Errors go to stderr. `--no-input` never prompts, even in a terminal: what needs an answer waits (`run`, `resume`, `review`) or fails with guidance (legacy `tailor`, `up`, `install`, `sync`).
 
 ## Setup
 
@@ -27,8 +33,19 @@ Adopts real skill folders from the active directory into the library and replace
 ### `suit restore`
 Returns the active skills directory to its exact pre-init state from the snapshot. Only replaces managed links or missing entries; entries you changed since init are refused and reported, never overwritten.
 
-### `suit migrate`
-Relocates a legacy `~/.claude/skillsets` or `~/.claude/agentsuit` root to `~/.claude/strongsuit`. One-time, for upgrades from old versions.
+### `suit legacy-migrate`
+Relocates a legacy `~/.claude/skillsets` or `~/.claude/agentsuit` root to `~/.claude/strongsuit`. One-time, for upgrades from old versions. Run it before `suit migrate`.
+
+### `suit migrate [--dry-run]`
+Copies the legacy suits, library and CLAUDE.md fragments from `~/.claude/strongsuit` into the strongsuit home. It only copies: nothing in `~/.claude` is changed or deleted, and anything already there is skipped, so a rerun is safe.
+
+- Skills go to `library/skills/<skill>`; commands, agents and rules keep their kind. A linked entry is copied from its target and named in the output.
+- Each suit is converted to a version 2 manifest. Its hooks become Claude hooks (`x-claude.hooks`). A suit installed from a remote keeps that source, so its review asks per item; any other suit counts as one you made here.
+- Each CLAUDE.md fragment the suit referenced becomes a rule, `library/rules/<suit>-<name>.md`, in the suit's `rules`. A fragment that can't be found is named in the output; add it as a rule by hand.
+
+Anything it can't take is left out and named in the plan with the reason: a link that points nowhere or outside its own folder, a name the library can't hold, a file that isn't a skill folder or a `.md` file, a suit folder without `suit.yaml`. Files the OS leaves behind (`.DS_Store`, `._*`, `Thumbs.db`, `desktop.ini`) are ignored. The other entries still migrate, and a suit that names a left-out entry says so. If a fragment's rule name is taken by other content, a suffix is added (`-2`, `-3`…); your own rules are never changed.
+
+It prints the plan, then `copied <n>, skipped <n>, unreadable <n>, unresolved <n>`. It exits 1 only when nothing could be read. `--dry-run` prints the plan and writes nothing. If `~/.claude/skillsets` or `~/.claude/agentsuit` exists it exits 1: run `suit legacy-migrate` first. Review each migrated suit before its first run.
 
 ## Suits
 
@@ -107,13 +124,20 @@ Re-fetches the recorded source and delta-reviews: unchanged silent, drift shown 
 
 ## Per-session
 
-### `suit run [suit] [-- <claude args>]`
-Launches one `claude` session wearing the suit; no argument reads the nearest `.suitrc`. Everything after `--` is passed to `claude` verbatim. Records the session → suit binding. Prints the additive-skills baseline and anything non-deliverable per session. `--continue` resumes the directory's latest suit-launched session.
+### `suit run <suit> [-- <claude args>]`
+Launches one `claude` session wearing the suit, from a cached compiled build: the suit's skills, commands and agents as a plugin, its rules through `--append-system-prompt-file`, exactly its MCP servers, its hooks and permissions in session settings. Your own skills, plugins and MCP servers are hidden (a same-named skill too) unless the suit says `inherit: ambient`; what stays active from your Claude config is listed at launch. Records the session → suit binding. An unreviewed suit asks in a terminal and exits 3 without one. With no suit named it exits 2; a `.suitrc` is only suggested. `--continue` resumes the directory's latest suit-launched session.
+
+Arguments after `--` go to `claude`, except these, which exit 4 before anything runs: `--mcp-config`, `--strict-mcp-config`, `--settings`, `--setting-sources`, `--plugin-dir`, `--plugin-url`, `--agents`, `--append-system-prompt(-file)`, `--system-prompt(-file)`, `--bare`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions`, `--resume`/`-r`, `--continue`/`-c`, `--session-id`, `--fork-session`, `--no-session-persistence`.
+
+MCP servers with secret references get them through a per-invocation `0600` file in the session's folder, removed on exit. It keeps secrets out of argv, the build, the banner and logs, and the session's file tools are denied it. Secrets from the environment are in claude's own environment, so the agent's shell can read them, until `--clear-env` (planned).
 
 ### `suit resume [session-id]`
-Re-materializes the suit the conversation was **born** with and re-applies its MCP flags (which a bare `claude --resume` silently loses). No id → the latest suit-launched session in this directory. Sessions launched with bare `claude` are not tracked and are refused by id.
+Re-applies the suit the conversation was **born** with and its MCP flags (which a bare `claude --resume` silently loses). No id → the latest suit-launched session in this directory. Run it from the directory the session started in; elsewhere it exits 2 and names that directory. Sessions launched with bare `claude` are not tracked and are refused by id.
 
 ## Misc
+
+### `suit prune [--dry-run]`
+Removes from the cache what nothing needs any more: compiled session builds not used for 7 days and named by no running session, package copies no reviewed suit references (kept while a review from the last day may still need them), and leftover temporary folders a day old. It also removes secret files a killed launcher left in a finished session's folder. It prints each path it removes, then the space freed and how many entries it kept. `--dry-run` prints the same with `would remove` and removes nothing. An unreadable lock refuses the run: nothing is removed and it exits 1.
 
 ### `suit completion <shell>`
 Prints bash or zsh completion script.

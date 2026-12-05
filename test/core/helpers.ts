@@ -19,6 +19,7 @@ import type { Adapter } from "../../src/core/adapter.js";
 import { digestOf, sha256Hex } from "../../src/core/hash.js";
 import { compile, type CompileResult } from "../../src/core/compile.js";
 import { fakeCaps } from "./fixtures/fake-adapter.js";
+import { FIXTURE_SERVER_MJS } from "./fixtures/fake-claude.js";
 import { parseLayerSpec, resolveLayers, type LayerLoader } from "../../src/core/layers.js";
 import { loadSnapshot, type Snapshot } from "../../src/core/snapshot.js";
 
@@ -97,6 +98,17 @@ export function writeLibraryFile(kind: string, name: string, files: Record<strin
     fs.writeFileSync(file, body);
   }
   return root;
+}
+
+/**
+ * An unreviewed local suit `name` (as `suit new` leaves it): skill `a` and
+ * server `one`. Its first review is one pending batch, `Approve mcp:one?`
+ * (shared by the `suit run`/`suit review` and CLI hygiene tests).
+ */
+export function pendingBatchSuit(name = "s"): void {
+  writeLibraryFile("skills", "a", { "SKILL.md": "first" });
+  writeSuit(name, `version: 2\nname: ${name}\nskills: [a]\nmcp:\n  one: {command: '${FIXTURE_SERVER_MJS}', args: [one]}\n`);
+  recordLocalOrigin(name, "suit new");
 }
 
 /** A parsed minimal v2 manifest named `name`, with `fields` laid over it. */
@@ -371,8 +383,9 @@ const ANSI = /\x1b\[[0-9;]*m/g;
  * Runs the CLI in-process (`main(argv)`): the prompter answers from
  * `answers` in order (an unexpected prompt throws) and reports `isTTY()` as
  * `tty`; the default resolver is `resolver` (`fakeResolver` by default);
- * claude spawns through `spawn` (`timedSpawn` by default). stdout and stderr
- * are captured (colors stripped); every seam is restored afterwards.
+ * claude spawns through `spawn` (`timedSpawn` by default). stdout and stderr,
+ * and `console.log`/`console.error`, are captured (colors stripped); every
+ * seam is restored afterwards.
  */
 export async function runCli(
   argv: string[],
@@ -398,6 +411,15 @@ export async function runCli(
   let stderr = "";
   const realOut = process.stdout.write;
   const realErr = process.stderr.write;
+  // The legacy commands print through console (which vitest intercepts before process.stdout).
+  const realLog = console.log;
+  const realError = console.error;
+  console.log = (...a: unknown[]) => {
+    stdout += `${a.map(String).join(" ")}\n`;
+  };
+  console.error = (...a: unknown[]) => {
+    stderr += `${a.map(String).join(" ")}\n`;
+  };
   process.stdout.write = ((chunk: string | Uint8Array) => {
     stdout += String(chunk);
     return true;
@@ -412,6 +434,8 @@ export async function runCli(
   } finally {
     process.stdout.write = realOut;
     process.stderr.write = realErr;
+    console.log = realLog;
+    console.error = realError;
     setPrompter(null);
     setDefaultResolver(null);
     setLaunchSpawn(null);
