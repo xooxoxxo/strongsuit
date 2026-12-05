@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
-import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { ARTIFACT_VAR, bindArtifact, buildSuit, defaultGuardHome, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { compile } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
 import { defaultStrongsuitCache, depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
@@ -301,8 +301,8 @@ describe("makeCompileInput", () => {
     built = await builtFrom({ e: { yaml: "skills: [s]\n", skills: { s: "x" } } }, "e");
   });
 
-  it("makeCompileInput hash depends on the model, the caps and the binary", () => {
-    const base: Omit<CompileInput, "hash" | "launch"> = {
+  it("makeCompileInput hash depends on the model, the caps, the binary and the guard home", () => {
+    const base: Parameters<typeof makeCompileInput>[0] = {
       suit: built,
       harness: "claude",
       harnessBinary: "claude",
@@ -312,11 +312,15 @@ describe("makeCompileInput", () => {
       skipped: [],
       ambient: { items: [], hash: "h" },
       caps: fakeCaps(),
+      validator: "native",
     };
     expect(makeCompileInput({ ...base, model: "m1" }).hash).not.toBe(makeCompileInput({ ...base, model: "m2" }).hash);
     expect(makeCompileInput({ ...base, caps: fakeCaps({ hide: { strictMcp: false } }) }).hash).not.toBe(makeCompileInput(base).hash);
     expect(makeCompileInput({ ...base, harnessBinary: "/opt/claude" }).hash).not.toBe(makeCompileInput(base).hash);
     expect("launchArgs" in makeCompileInput(base)).toBe(false);
+    expect(makeCompileInput(base).guardHome).toBe(process.platform === "win32" ? "" : strongsuitHome());
+    expect(makeCompileInput({ ...base, guardHome: "" }).hash).not.toBe(makeCompileInput({ ...base, guardHome: "/h" }).hash);
+    expect(makeCompileInput(base).hash).toBe(makeCompileInput({ ...base, guardHome: defaultGuardHome() }).hash);
   });
 
   it("the hash leaves out tree roots and an absent model, and covers the ambient inventory", () => {

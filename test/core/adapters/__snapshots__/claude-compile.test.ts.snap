@@ -1,0 +1,56 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`claude compile > golden: the whole artifact and the final args, identical across independent builds, with a changed-input control 1`] = `
+{
+  "agents.json": {
+    "mode": 292,
+    "sha256": "59eb2b5301c814e2a260949094ba70e2ef7e5c76d2d2225a90f5579043b180c3",
+  },
+  "agents/reviewer/reviewer.md": {
+    "mode": 292,
+    "sha256": "503e77dc3cc5a5b1b6a97103de9afc09c24e58e64a9aa1dff5e097743987eda1",
+  },
+  "commands/deploy/deploy.md": {
+    "mode": 292,
+    "sha256": "3cf38743051dd2d2d85b211c4f8088cea2ff47959b1cc6b413ca0952f48012b0",
+  },
+  "mcp.json": {
+    "mode": 292,
+    "sha256": "047aaa719ad925fd42e61d9f367a6dd2dac10f03fc9b8ee5ee8185904f74588c",
+  },
+  "plugin/.claude-plugin/plugin.json": {
+    "mode": 292,
+    "sha256": "aaa6663075403abb87b662a3c4f9c533ab9f1c04ae3a341cb8d92a4c918fc0d5",
+  },
+  "plugin/commands/deploy": {
+    "link": "../../commands/deploy",
+  },
+  "plugin/skills/alpha": {
+    "link": "../../skills/alpha",
+  },
+  "rules.md": {
+    "mode": 292,
+    "sha256": "00e0f5c59e8789e4dfdce83e18c7056bb3152c5367098fa97b258a2295157094",
+  },
+  "rules/style/a.md": {
+    "mode": 292,
+    "sha256": "eb52d91cb3c1f82bf8130a16a857cf9a781dd0596bbd7a9c25db7f4ab826f217",
+  },
+  "rules/style/b.md": {
+    "mode": 292,
+    "sha256": "ae713486cc1fcf06c4e60ca385a67e04cf0a4c61efdd068a1c8dbf75a3027d1c",
+  },
+  "rules/style/notes.txt": {
+    "mode": 292,
+    "sha256": "e698006e71d37f1478307db2366378ea07708a4f3b85c030636876c7646057cd",
+  },
+  "settings.json": {
+    "mode": 292,
+    "sha256": "27d311078ceab196d603fbc271efe0a02c6bf1d2dee968b06be4f88731176154",
+  },
+  "skills/alpha/SKILL.md": {
+    "mode": 292,
+    "sha256": "3ad824bfa32d2dc2f429fb9658dbfc6e3306a43842c683ffdc26a01767b62d4f",
+  },
+}
+`;

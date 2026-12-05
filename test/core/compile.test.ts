@@ -36,6 +36,7 @@ function inputOf(suit: BuiltSuit, over: SampleOver = {}): CompileInput {
     skipped: [],
     ambient: { items: [], hash: digestOf([]) },
     caps: over.caps ?? fakeCaps(),
+    validator: "native",
     ...(over.model === undefined ? {} : { model: over.model }),
   });
 }
