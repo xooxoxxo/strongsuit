@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { vi } from "vitest";
 
 /**
- * Creates a temporary fake STRONGSUIT_HOME with library and skills fixtures.
+ * Creates a temporary fake legacy Claude home (STRONGSUIT_LEGACY_HOME) with
+ * library and skills fixtures.
  * Returns the path; caller is responsible for cleanup (rmSync with recursive: true).
  */
 export function makeTempHome(): string {
@@ -38,11 +39,11 @@ This is a test skill.
 }
 
 /**
- * Dynamically imports modules after setting STRONGSUIT_HOME.
+ * Dynamically imports modules after setting STRONGSUIT_LEGACY_HOME.
  * Must be called after vi.resetModules() to ensure paths.ts reads the new env.
  */
 export async function loadModules(tempHome: string) {
-  process.env.STRONGSUIT_HOME = tempHome;
+  process.env.STRONGSUIT_LEGACY_HOME = tempHome;
 
   // Import all modules fresh with the new env
   const activate = await import("../src/activate.js");

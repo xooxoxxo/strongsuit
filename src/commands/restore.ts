@@ -6,7 +6,7 @@ import { restoreInitBackup, listInitBackups } from "../backup.js";
 export function runRestore(scope: Scope): void {
   const backups = listInitBackups(scope);
   if (backups.length === 0) {
-    console.log(
+    console.error(
       chalk.yellow(
         "No init backup exists for this scope. Backups are taken automatically by 'suit init'."
       )

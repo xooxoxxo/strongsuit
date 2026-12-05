@@ -12,17 +12,17 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { parseClaudeArgs } from "../../src/core/adapters/claude/args.js";
 import { depsDir, strongsuitHome } from "../../src/core/home.js";
 import { latestSessionFor } from "../../src/core/launch/sessions.js";
-import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
+import { readLockV2, type SuitLock } from "../../src/core/lock.js";
 import {
   FIXTURE_SERVER_MJS,
   makeWritableRecursive,
   outsideDir,
+  pendingBatchSuit,
   reviewedLocal,
   runCli,
   syntheticClaudeHome,
   useTempHome,
   withFakeClaudeOnPath,
-  writeLibraryFile,
   writeSuit,
 } from "../core/helpers.js";
 
@@ -55,11 +55,7 @@ function entry(name: string): SuitLock | undefined {
 const server = (n: string): string => `  ${n}: {command: '${FIXTURE_SERVER_MJS}', args: [${n}]}\n`;
 
 /** An unreviewed local suit `s` (as `suit new` leaves it): skill `a` and server `one`. */
-function unreviewed(): void {
-  writeLibraryFile("skills", "a", { "SKILL.md": "first" });
-  writeSuit("s", `version: 2\nname: s\nskills: [a]\nmcp:\n${server("one")}`);
-  recordLocalOrigin("s", "suit new");
-}
+const unreviewed = (): void => pendingBatchSuit("s");
 
 /** A reviewed `s` with server `one`, then server `two` added to the suit file. */
 async function withAddedServer(): Promise<void> {

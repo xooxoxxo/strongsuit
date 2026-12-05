@@ -105,6 +105,7 @@ suit status [--json]                   # The sessions `suit run` started in this
 suit review <suit>                     # Review a suit's changes and approve or refuse them
 suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit
 suit resume [session-id]               # Resume a conversation in the suit it was born with
+suit prune [--dry-run]                 # Remove cached builds and package copies nothing needs any more
 suit completion <shell>                # bash/zsh completion
 ```
 
@@ -137,6 +138,8 @@ Every command is scriptable without a terminal:
 - `suit tailor <set> --skills a,b,c` defines a set non-interactively (the flag names the full set and overwrites without prompting).
 - `suit up/install/sync --yes` accept every reviewed component except code-executing ones (hooks); add `--approve-code-execution` to accept those too. `--yes` never re-approves content that drifted from its approved pin.
 - A command that would need a prompt on a non-TTY without these flags fails with guidance instead of hanging.
+- `--no-input` never prompts, even in a terminal: what needs an answer waits (`run`, `resume`, `review`) or fails with guidance.
+- Errors go to stderr. An unknown command exits 2.
 
 **Exit codes:**
 
@@ -144,7 +147,7 @@ Every command is scriptable without a terminal:
 |---|---|
 | `0` | success |
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
-| `2` | usage: no suit named, an unknown suit or session, a missing argument |
+| `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
 | `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |

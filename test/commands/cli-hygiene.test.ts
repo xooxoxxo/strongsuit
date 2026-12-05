@@ -1,0 +1,200 @@
+/**
+ * `suit prune` and CLI hygiene (plan Task 16b, clig.dev): errors on stderr,
+ * exit 2 for usage, `--no-input` never prompts, core commands first in the
+ * help, and the legacy Claude home under its own variable.
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { cacheDir, lockFilePath } from "../../src/core/home.js";
+import { outsideDir, pendingBatchSuit, runCli, syntheticClaudeHome, useTempHome, withFakeClaudeOnPath } from "../core/helpers.js";
+
+useTempHome();
+
+const T = 60_000;
+const DAY = 24 * 60 * 60 * 1000;
+
+/** A cache artifact `artifacts/<k>` last used `days` ago. */
+function staleArtifact(k: string, days: number): string {
+  const dir = path.join(cacheDir(), k);
+  fs.mkdirSync(path.join(dir, "artifact"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "artifact", "settings.json"), "{}\n");
+  const index = path.join(cacheDir(), "index.json");
+  const doc = fs.existsSync(index) ? JSON.parse(fs.readFileSync(index, "utf8")) : {};
+  doc[k] = { digest: "a".repeat(64), lastUsed: new Date(Date.now() - days * DAY).toISOString() };
+  fs.writeFileSync(index, JSON.stringify(doc));
+  return dir;
+}
+
+describe("usage errors", () => {
+  it("an unknown command exits 2 and writes only to stderr", async () => {
+    const r = await runCli(["nosuch"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe("unknown command 'nosuch'; see 'suit --help'\n");
+  });
+
+  it("an unknown command is escaped", async () => {
+    const r = await runCli(["no\nsuch\x1b[2J"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toBe("unknown command 'no\\nsuch\\x1b[2J'; see 'suit --help'\n");
+  });
+
+  it("no command prints the help on stdout and exits 0", async () => {
+    const r = await runCli([]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("Usage");
+    expect(r.stderr).toBe("");
+  });
+
+  it("suit show with no name exits 2, on stderr only", async () => {
+    const r = await runCli(["show"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("Missing required argument: suit name");
+  });
+
+  it("a legacy command's error goes to stderr and exits 1", async () => {
+    const r = await runCli(["legacy-import", outsideDir()]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("No SKILL.md found");
+    // The legacy exit code doesn't leak into the next command.
+    const next = await runCli(["list"]);
+    expect(next.code).toBe(0);
+    expect(process.exitCode).toBeUndefined();
+  });
+});
+
+describe("suit prune", () => {
+  it("--dry-run lists what would go and keeps it", async () => {
+    const stale = staleArtifact("1".repeat(64), 30);
+    const fresh = staleArtifact("2".repeat(64), 1);
+    const r = await runCli(["prune", "--dry-run"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`would remove artifacts/${"1".repeat(64)}`);
+    expect(r.stdout).not.toContain("2".repeat(64));
+    expect(r.stdout).toMatch(/kept 1\b/);
+    expect(r.stderr).toBe("");
+    expect([fs.existsSync(stale), fs.existsSync(fresh)]).toEqual([true, true]);
+  });
+
+  it("without --dry-run it removes what nothing needs", async () => {
+    const stale = staleArtifact("1".repeat(64), 30);
+    const fresh = staleArtifact("2".repeat(64), 1);
+    const r = await runCli(["prune"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`removed artifacts/${"1".repeat(64)}`);
+    expect(r.stdout).not.toContain("would");
+    expect([fs.existsSync(stale), fs.existsSync(fresh)]).toEqual([false, true]);
+  });
+
+  it("an empty cache says there is nothing to prune", async () => {
+    const r = await runCli(["prune"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("nothing to prune");
+  });
+
+  it("a refused prune exits 1 on stderr and removes nothing", async () => {
+    const stale = staleArtifact("1".repeat(64), 30);
+    fs.mkdirSync(path.dirname(lockFilePath()), { recursive: true });
+    fs.writeFileSync(lockFilePath(), "{");
+    const r = await runCli(["prune"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("the lock is unreadable; nothing pruned");
+    expect(fs.existsSync(stale)).toBe(true);
+  });
+});
+
+describe("--no-input", () => {
+  it("review with a pending batch never calls the prompter", async () => {
+    pendingBatchSuit("s");
+    const r = await runCli(["review", "s", "--no-input"], { tty: true });
+    expect(r.prompts).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "run with a pending batch never calls the prompter",
+    async () => {
+      syntheticClaudeHome({});
+      const prev = process.cwd();
+      process.chdir(outsideDir());
+      try {
+        withFakeClaudeOnPath();
+        pendingBatchSuit("s");
+        const r = await runCli(["run", "s", "--no-input"], { tty: true });
+        expect(r.code).toBe(3);
+        expect(r.prompts).toEqual([]);
+      } finally {
+        process.chdir(prev);
+      }
+    },
+    T,
+  );
+
+  it("a legacy picker refuses instead of prompting, even on a terminal", async () => {
+    const had = Object.prototype.hasOwnProperty.call(process.stdin, "isTTY");
+    const prev = process.stdin.isTTY;
+    process.stdin.isTTY = true;
+    try {
+      const r = await runCli(["tailor", "x", "--no-input"]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("needs a terminal");
+    } finally {
+      if (had) process.stdin.isTTY = prev;
+      else delete (process.stdin as { isTTY?: boolean }).isTTY;
+    }
+  }, 10_000);
+});
+
+describe("help", () => {
+  it("lists the core commands first, then the legacy ones under their own heading", async () => {
+    const r = await runCli(["--help"]);
+    expect(r.code).toBe(0);
+    const legacyAt = r.stdout.indexOf("Legacy (writes ~/.claude/strongsuit)");
+    expect(legacyAt).toBeGreaterThan(0);
+    const at = (cmd: string): number => r.stdout.search(new RegExp(`^ {4}${cmd}\\b`, "m"));
+    for (const core of ["new", "import", "show", "list", "status", "review", "run", "resume", "prune"]) {
+      expect(at(core), core).toBeGreaterThan(0);
+      expect(at(core), core).toBeLessThan(legacyAt);
+    }
+    for (const legacy of ["install", "sync", "adopt", "sets", "up", "off", "init", "restore", "migrate", "tailor", "legacy-show", "legacy-list"]) {
+      expect(at(legacy), legacy).toBeGreaterThan(legacyAt);
+    }
+  });
+
+  it("completion offers prune", async () => {
+    const r = await runCli(["completion", "bash"]);
+    expect(r.stdout).toMatch(/local commands="[^"]*\bprune\b/);
+    const z = await runCli(["completion", "zsh"]);
+    expect(z.stdout).toContain("'prune:");
+  });
+});
+
+// Last: it resets the module registry.
+describe("the legacy Claude home", () => {
+  it("test setup points STRONGSUIT_LEGACY_HOME at a temp dir", () => {
+    const legacy = process.env.STRONGSUIT_LEGACY_HOME;
+    expect(legacy).toBeDefined();
+    expect(fs.realpathSync(legacy!).startsWith(fs.realpathSync(os.tmpdir()))).toBe(true);
+    expect(legacy).not.toBe(process.env.STRONGSUIT_HOME);
+  });
+
+  it("reads STRONGSUIT_LEGACY_HOME, never STRONGSUIT_HOME", async () => {
+    const saved = process.env.STRONGSUIT_LEGACY_HOME;
+    const legacy = outsideDir();
+    process.env.STRONGSUIT_LEGACY_HOME = legacy;
+    vi.resetModules();
+    try {
+      const paths = await import("../../src/paths.js");
+      expect(paths.CLAUDE_HOME).toBe(legacy);
+      expect(paths.STRONGSUIT_DIR).toBe(path.join(legacy, "strongsuit"));
+    } finally {
+      process.env.STRONGSUIT_LEGACY_HOME = saved;
+      vi.resetModules();
+    }
+  });
+});

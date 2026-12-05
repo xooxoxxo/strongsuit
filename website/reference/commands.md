@@ -12,12 +12,14 @@ Global flags: `--project` targets `./.claude/*` (repo-local) instead of `~/.clau
 |---|---|
 | `0` | success |
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
-| `2` | usage: no suit named, an unknown suit or session, a missing argument |
+| `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
 | `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |
 
 `suit run` and `suit resume` otherwise exit with the `claude` session's own exit code; a session killed by a signal maps to `128+signal`.
+
+Errors go to stderr. `--no-input` never prompts, even in a terminal: what needs an answer waits (`run`, `resume`, `review`) or fails with guidance (legacy `tailor`, `up`, `install`, `sync`).
 
 ## Setup
 
@@ -114,6 +116,9 @@ Launches one `claude` session wearing the suit; no argument reads the nearest `.
 Re-materializes the suit the conversation was **born** with and re-applies its MCP flags (which a bare `claude --resume` silently loses). No id → the latest suit-launched session in this directory. Sessions launched with bare `claude` are not tracked and are refused by id.
 
 ## Misc
+
+### `suit prune [--dry-run]`
+Removes from the cache what nothing needs any more: compiled session builds not used for 7 days and named by no running session, package copies no reviewed suit references (kept while a review from the last day may still need them), and leftover temporary folders a day old. It prints each path it removes, then the space freed and how many entries it kept. `--dry-run` prints the same with `would remove` and removes nothing. An unreadable lock refuses the run: nothing is removed and it exits 1.
 
 ### `suit completion <shell>`
 Prints bash or zsh completion script.

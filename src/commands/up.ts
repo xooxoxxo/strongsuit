@@ -50,6 +50,8 @@ export interface UpOptions {
   yes?: boolean;
   /** Also approve RED components. Separate from `yes` on purpose. */
   approveCodeExecution?: boolean;
+  /** Whether a human can answer (`--no-input` passes false). Defaults to whether stdin is a terminal. */
+  interactive?: boolean;
 }
 
 /** Single operation in the journal for rollback. */
@@ -808,6 +810,7 @@ async function reviewSuit(
     reviewedDecisions = await reviewComponents(needReview, {
       yes: options.yes,
       approveCodeExecution: options.approveCodeExecution,
+      interactive: options.interactive,
     });
     decisions.push(...reviewedDecisions);
   }
@@ -927,7 +930,7 @@ export async function runUp(
     );
   } catch (err) {
     spinner.fail(`Failed to activate suit: ${(err as Error).message}`);
-    console.log(chalk.yellow("Rolled back all changes."));
+    console.error(chalk.yellow("Rolled back all changes."));
     process.exitCode = 1;
   }
 }
@@ -1020,7 +1023,7 @@ export async function runOff(scope: Scope): Promise<void> {
     );
   } catch (err) {
     spinner.fail(`Failed to deactivate: ${(err as Error).message}`);
-    console.log(chalk.yellow("Rolled back all changes."));
+    console.error(chalk.yellow("Rolled back all changes."));
     rollbackJournal(journal);
     process.exitCode = 1;
   }

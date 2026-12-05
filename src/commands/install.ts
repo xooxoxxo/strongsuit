@@ -28,6 +28,8 @@ export interface InstallOptions {
   yes?: boolean;
   /** Also approve RED components. */
   approveCodeExecution?: boolean;
+  /** Whether a human can answer (`--no-input` passes false). Defaults to whether stdin is a terminal. */
+  interactive?: boolean;
 }
 
 /**
@@ -61,6 +63,7 @@ export async function runInstall(
     const decisions = await reviewComponents(plan, {
       yes: options.yes,
       approveCodeExecution: options.approveCodeExecution,
+      interactive: options.interactive,
     });
 
     const approvedCount = decisions.filter((d) => d.approved).length;

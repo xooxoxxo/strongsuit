@@ -56,7 +56,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="new import show list status run resume review init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import completion"
+  local commands="new import show list status run resume review prune init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -142,6 +142,7 @@ _suit_completion() {
     'run:Launch one Claude session wearing a suit'
     'resume:Resume a suit-launched session in its suit'
     'review:Review a suit'"'"'s changes'
+    'prune:Remove cached builds and package copies nothing needs'
     'completion:Show shell completion script'
   )
 

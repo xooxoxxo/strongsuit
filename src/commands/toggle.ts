@@ -12,7 +12,7 @@ export function runEnable(skillName: string, scope: Scope): void {
       console.log(chalk.yellow(`  ⚠ also cleared its Claude Code /skills "off" toggle — it would have stayed unloaded.`));
     }
   } catch (err) {
-    console.log(chalk.red((err as Error).message));
+    console.error(chalk.red((err as Error).message));
     process.exitCode = 1;
   }
 }
@@ -22,7 +22,7 @@ export function runDisable(skillName: string, scope: Scope): void {
     disableSkill(skillName, scope);
     console.log(chalk.green(`Disabled "${skillName}" (${scope}).`));
   } catch (err) {
-    console.log(chalk.red((err as Error).message));
+    console.error(chalk.red((err as Error).message));
     process.exitCode = 1;
   }
 }
