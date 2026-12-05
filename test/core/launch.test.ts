@@ -133,8 +133,11 @@ describe("writeSecretFile", () => {
     const dir = path.join(outsideDir(), "home");
     const file = path.join(dir, "s.json");
     writeSecretFile(file, { mcpServers: { a: { command: "x", args: ["--k", "${K}"], env: { T: "Bearer ${K}" } } } }, reader({ K: "v1" }));
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    // Windows has no POSIX modes (a file reads back 0666); the content and O_EXCL checks still run there.
+    if (process.platform !== "win32") {
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    }
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ mcpServers: { a: { command: "x", args: ["--k", "v1"], env: { T: "Bearer v1" } } } });
     // O_EXCL: an existing file is never overwritten.
     expect(() => writeSecretFile(file, {}, reader({}))).toThrow();

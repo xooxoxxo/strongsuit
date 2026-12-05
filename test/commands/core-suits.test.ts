@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { libraryDir, lockFilePath, suitsDir } from "../../src/core/home.js";
+import { within } from "../../src/commands/core/import.js";
 import { recordSession } from "../../src/core/launch/sessions.js";
 import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
@@ -135,6 +136,21 @@ describe("suit import", () => {
       return [];
     }
   };
+
+  it("the inside-the-source check (R44) follows the platform's path rules", () => {
+    const w = path.win32;
+    expect(within("C:\\src\\skill", "C:\\src\\skill", w)).toBe(true);
+    expect(within("C:\\src\\skill", "c:\\SRC\\Skill\\nested\\ssh", w)).toBe(true);
+    expect(within("C:\\src\\skill", "C:\\src\\skill\\..hidden", w)).toBe(true);
+    expect(within("C:\\src\\skill", "C:\\src\\skill-other", w)).toBe(false);
+    expect(within("C:\\src\\skill", "C:\\src", w)).toBe(false);
+    expect(within("C:\\src\\skill", "D:\\src\\skill\\x", w)).toBe(false);
+    const p = path.posix;
+    expect(within("/src/skill", "/src/skill/a", p)).toBe(true);
+    expect(within("/src/skill", "/SRC/skill/a", p)).toBe(false);
+    expect(within("/src/skill", "/src/skill-other", p)).toBe(false);
+    expect(within("/src/skill", "/src", p)).toBe(false);
+  });
 
   it("refuses a link to an ancestor of the source and writes nothing (R44)", async () => {
     const [, src] = skillSource();

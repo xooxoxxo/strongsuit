@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { libraryDir } from "../../core/home.js";
-import { escapeText } from "../../core/review/plan.js";
+import { escapePath, escapeText } from "../../core/review/plan.js";
 import { checkName, type FileKind } from "../../core/manifest/types.js";
 import { err, EXIT, message, out } from "./format.js";
 
@@ -47,7 +47,15 @@ interface CopyOp {
 /** A refusal from `planCopy`; its message is already escaped. */
 class PlanError extends Error {}
 
-const within = (root: string, p: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+/**
+ * Whether `p` is `root` or inside it. `path.relative` compares as the
+ * platform does (case-insensitively on Windows); a path on another drive
+ * comes back absolute.
+ */
+export function within(root: string, p: string, paths: typeof path = path): boolean {
+  const r = paths.relative(root, p);
+  return r === "" || (r !== ".." && !r.startsWith(`..${paths.sep}`) && !paths.isAbsolute(r));
+}
 
 /**
  * Plans the copy of `root` (a real path) before anything is written (ruling
@@ -61,7 +69,7 @@ function planCopy(root: string): CopyOp[] {
   const seenDirs = new Set<string>();
   const visit = (at: string, rel: string): void => {
     if (ops.length >= IMPORT_ENTRY_CAP) throw new PlanError(`more than ${IMPORT_ENTRY_CAP} entries; import a smaller folder`);
-    const shown = escapeText(rel === "" ? "." : rel);
+    const shown = escapePath(rel === "" ? "." : rel);
     let real = at;
     if (fs.lstatSync(at).isSymbolicLink()) {
       try {
@@ -127,21 +135,21 @@ export function cmdImport(src: string, o: { as?: string; kind?: FileKind; quiet?
   try {
     st = fs.statSync(from);
   } catch (e) {
-    err(`can't import ${escapeText(from)}: ${escapeText(message(e))}`);
+    err(`can't import ${escapePath(from)}: ${escapeText(message(e))}`);
     return EXIT.error;
   }
 
   const single = st.isFile();
   if (single && (kind === "skills" || !from.endsWith(".md"))) {
-    err(kind === "skills" ? `a skill is a directory with SKILL.md; ${escapeText(from)} is a file` : `${escapeText(from)}: a single-file ${kind} entry is a .md file`);
+    err(kind === "skills" ? `a skill is a directory with SKILL.md; ${escapePath(from)} is a file` : `${escapePath(from)}: a single-file ${kind} entry is a .md file`);
     return EXIT.error;
   }
   if (!single && !st.isDirectory()) {
-    err(`${escapeText(from)} is neither a directory nor a file`);
+    err(`${escapePath(from)} is neither a directory nor a file`);
     return EXIT.error;
   }
   if (kind === "skills" && !fs.statSync(path.join(from, "SKILL.md"), { throwIfNoEntry: false })?.isFile()) {
-    err(`no SKILL.md in ${escapeText(from)}`);
+    err(`no SKILL.md in ${escapePath(from)}`);
     return EXIT.error;
   }
 
@@ -164,7 +172,7 @@ export function cmdImport(src: string, o: { as?: string; kind?: FileKind; quiet?
   try {
     ops = planCopy(fs.realpathSync(from));
   } catch (e) {
-    err(`can't import ${escapeText(from)}: ${e instanceof PlanError ? e.message : escapeText(message(e))}`);
+    err(`can't import ${escapePath(from)}: ${e instanceof PlanError ? e.message : escapeText(message(e))}`);
     return EXIT.error;
   }
 
@@ -179,7 +187,7 @@ export function cmdImport(src: string, o: { as?: string; kind?: FileKind; quiet?
     } catch {
       // Reported below with the copy error; the temp name starts with a dot.
     }
-    err(`can't import ${escapeText(from)}: ${escapeText(message(e))}`);
+    err(`can't import ${escapePath(from)}: ${escapeText(message(e))}`);
     return EXIT.error;
   }
   if (o.quiet !== true) out(`imported ${kind}/${name} into the library`);

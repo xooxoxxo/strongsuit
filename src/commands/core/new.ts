@@ -15,7 +15,7 @@ import { libraryDir, lockFilePath, userHome } from "../../core/home.js";
 import { LockUnreadableError, originOf, readLockV2, recordLocalOrigin } from "../../core/lock.js";
 import { parseManifestV2 } from "../../core/manifest/parse.js";
 import { checkName } from "../../core/manifest/types.js";
-import { escapeText } from "../../core/review/plan.js";
+import { escapePath, escapeText } from "../../core/review/plan.js";
 import { saveSuitV2, suitFile } from "../../core/suits.js";
 import { err, EXIT, message, out } from "./format.js";
 import { cmdImport } from "./import.js";
@@ -43,11 +43,11 @@ export async function cmdNew(name: string, o: { skills?: string[] }): Promise<nu
     return EXIT.error;
   }
   if (fs.existsSync(file)) {
-    err(`suit '${name}' exists; edit ${escapeText(file)}`);
+    err(`suit '${name}' exists; edit ${escapePath(file)}`);
     return EXIT.error;
   }
   if (fs.existsSync(path.dirname(file))) {
-    err(`${escapeText(path.dirname(file))} exists without a suit.yaml; move it or pick another name`);
+    err(`${escapePath(path.dirname(file))} exists without a suit.yaml; move it or pick another name`);
     return EXIT.error;
   }
   const read = readLockV2();
@@ -56,7 +56,7 @@ export async function cmdNew(name: string, o: { skills?: string[] }): Promise<nu
     return EXIT.error;
   }
   if (originOf(read, name) !== "unknown") {
-    err(`${escapeText(lockFilePath())} already has an entry for suit '${name}' (suits.${name}) but there is no suit file; remove that entry or pick another name`);
+    err(`${escapePath(lockFilePath())} already has an entry for suit '${name}' (suits.${name}) but there is no suit file; remove that entry or pick another name`);
     return EXIT.error;
   }
 
@@ -80,7 +80,7 @@ export async function cmdNew(name: string, o: { skills?: string[] }): Promise<nu
     err(escapeText(message(e)));
     return EXIT.error;
   }
-  out(`created suit '${name}': ${escapeText(file)}`);
+  out(`created suit '${name}': ${escapePath(file)}`);
   out(`review it before the first run: suit review ${name}`);
   return EXIT.ok;
 }
