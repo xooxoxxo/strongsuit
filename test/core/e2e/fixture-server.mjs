@@ -2,7 +2,7 @@
 /**
  * A stdio MCP server stand-in (plan Task 13): `fixture-server.mjs <name>`.
  *
- * On start it appends one JSON line `{ name, argv, envHashes }` to
+ * On start it appends one JSON line `{ name, argv, cwd, envHashes }` to
  * `$FIXTURE_MARKERS`: `envHashes` holds the sha256 of each variable named in
  * `FIXTURE_ENV_NAMES` (a comma list) that is set; never a value. Then it
  * answers `initialize` and `tools/list` (one tool, `<name>_ping`), one JSON
@@ -20,7 +20,7 @@ for (const n of (process.env.FIXTURE_ENV_NAMES ?? "").split(",")) {
   if (n !== "" && process.env[n] !== undefined) envHashes[n] = sha256(process.env[n]);
 }
 if (process.env.FIXTURE_MARKERS) {
-  fs.appendFileSync(process.env.FIXTURE_MARKERS, JSON.stringify({ name, argv: process.argv.slice(2), envHashes }) + "\n");
+  fs.appendFileSync(process.env.FIXTURE_MARKERS, JSON.stringify({ name, argv: process.argv.slice(2), cwd: process.cwd(), envHashes }) + "\n");
 }
 
 const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n");
