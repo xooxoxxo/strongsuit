@@ -334,6 +334,11 @@ export function treeOf(dir: string): Record<string, { mode: number; sha256: stri
       // Not there: only the given spelling.
     }
   }
+  // Also each path as it is spelled inside a JSON string (Windows backslashes doubled).
+  for (const [from, to] of [...swaps]) {
+    const escaped = JSON.stringify(from).slice(1, -1);
+    if (escaped !== from) swaps.push([escaped, to]);
+  }
   swaps.sort((a, b) => b[0].length - a[0].length);
   const out: Record<string, { mode: number; sha256: string } | { link: string }> = {};
   const visit = (abs: string, rel: string): void => {
@@ -341,7 +346,8 @@ export function treeOf(dir: string): Record<string, { mode: number; sha256: stri
       const p = path.join(abs, name);
       const r = rel === "" ? name : `${rel}/${name}`;
       const st = fs.lstatSync(p);
-      if (st.isSymbolicLink()) out[r] = { link: fs.readlinkSync(p) };
+      // Link targets with `/` whatever the platform's separator (Windows writes `..\..\x`).
+      if (st.isSymbolicLink()) out[r] = { link: fs.readlinkSync(p).split(path.sep).join("/") };
       else if (st.isDirectory()) visit(p, r);
       else {
         let text = fs.readFileSync(p).toString("latin1");

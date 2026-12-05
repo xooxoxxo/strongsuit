@@ -67,7 +67,7 @@ export function fakeClaude(over: { version?: string; helpWithout?: string[]; val
 
 /**
  * Writes `files` (paths relative to the home) under a fresh temp dir, points
- * `process.env.HOME` at it for the current test, and returns its real path.
+ * `process.env.HOME` and `USERPROFILE` at it for the current test, and returns its real path.
  * The previous `HOME` is restored and the dir removed when the test finishes.
  */
 export function syntheticClaudeHome(files: Record<string, string>): string {
@@ -77,12 +77,15 @@ export function syntheticClaudeHome(files: Record<string, string>): string {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, body);
   }
-  const had = Object.hasOwn(process.env, "HOME");
-  const prev = process.env.HOME;
-  process.env.HOME = home;
+  // os.homedir() reads HOME, and on Windows USERPROFILE instead.
+  const vars = ["HOME", "USERPROFILE"] as const;
+  const prev = vars.map((v) => [v, Object.hasOwn(process.env, v), process.env[v]] as const);
+  for (const v of vars) process.env[v] = home;
   onTestFinished(() => {
-    if (had) process.env.HOME = prev;
-    else delete process.env.HOME;
+    for (const [v, had, value] of prev) {
+      if (had) process.env[v] = value;
+      else delete process.env[v];
+    }
     fs.rmSync(home, { recursive: true, force: true });
   });
   return home;

@@ -115,8 +115,9 @@ function freshCache(): string {
   return dir;
 }
 
+/** `args` with the artifact dir as `<A>`, and the paths under it with `/` whatever the platform. */
 function normalizedArgs(args: string[], artifactDir: string): string[] {
-  return args.map((a) => a.split(artifactDir).join("<A>"));
+  return args.map((a) => (a.startsWith(artifactDir) ? `<A>${a.slice(artifactDir.length).split(path.sep).join("/")}` : a));
 }
 
 function readJson(dir: string, rel: string): Record<string, unknown> {
@@ -134,12 +135,13 @@ function copyOf(dir: string): string {
 describe("claude compile", () => {
   it("golden: the whole artifact and the final args, identical across independent builds, with a changed-input control", async () => {
     writeGoldenLibrary();
-    const a = compiledFor(claudeAdapter(), await claudeInput(GOLDEN, "g", { caps: CLAUDE_CAPS }));
+    // The guard home is given, so the artifact is the same on Windows (whose default is none, R35).
+    const a = compiledFor(claudeAdapter(), await claudeInput(GOLDEN, "g", { caps: CLAUDE_CAPS, guardHome: strongsuitHome() }));
     const treeA = treeOf(a.artifactDir);
     // Independent: another home (so another input hash and guard path) and another cache.
     const treeB = await inFreshHome(async () => {
       writeGoldenLibrary();
-      const b = compiledFor(claudeAdapter(), await claudeInput(GOLDEN, "g", { caps: CLAUDE_CAPS }), { cache: freshCache() });
+      const b = compiledFor(claudeAdapter(), await claudeInput(GOLDEN, "g", { caps: CLAUDE_CAPS, guardHome: strongsuitHome() }), { cache: freshCache() });
       expect(b.artifactDir).not.toBe(a.artifactDir);
       return treeOf(b.artifactDir);
     });
@@ -160,7 +162,7 @@ describe("claude compile", () => {
     ]);
     const treeC = await inFreshHome(async () => {
       writeGoldenLibrary();
-      return treeOf(compiledFor(claudeAdapter(), await claudeInput(GOLDEN_PLUS_ONE_SKILL, "g", { caps: CLAUDE_CAPS })).artifactDir);
+      return treeOf(compiledFor(claudeAdapter(), await claudeInput(GOLDEN_PLUS_ONE_SKILL, "g", { caps: CLAUDE_CAPS, guardHome: strongsuitHome() })).artifactDir);
     });
     expect(treeC).not.toEqual(treeA);
     expect(Object.keys(treeC).filter((k) => !(k in treeA))).toEqual(["plugin/skills/beta", "skills/beta/SKILL.md"]);
@@ -246,7 +248,8 @@ describe("claude compile", () => {
     const suit = await builtFrom(layers(false), "s");
     const r = compiledFor(claudeAdapter(), inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, ambient }));
     const settings = readJson(r.artifactDir, "settings.json");
-    expect(Object.keys(settings)).toEqual(["skillOverrides", "enabledPlugins", "permissions"]);
+    // Only the home guard makes permissions here, and Windows has none (R35).
+    expect(Object.keys(settings)).toEqual(["skillOverrides", "enabledPlugins", ...(process.platform === "win32" ? [] : ["permissions"])]);
     expect(settings.skillOverrides).toEqual({ theirs: "off" });
     expect(settings.enabledPlugins).toEqual({ "other@mkt": false, "own@mkt": true, "obj@mkt": true });
     expect(r.args).toContain("--strict-mcp-config");
@@ -265,26 +268,29 @@ describe("claude compile", () => {
     expect(i.args).not.toContain("--strict-mcp-config");
   });
 
-  it("shell, read-only, tool_deny and x-claude.permissions map to settings; the home guard is always there", async () => {
+  it("shell, read-only, tool_deny and x-claude.permissions map to settings; the home guard is always there, except on Windows", async () => {
     const yaml = "permissions: {shell: prompt, filesystem: read-only, tool_deny: [WebFetch]}\nx-claude: {permissions: {deny: ['Read(./.env)']}}\n";
     const r = compiledFor(claudeAdapter(), await claudeInput({ p: { yaml, skills: {} } }, "p", { caps: CLAUDE_CAPS }));
     const home = strongsuitHome();
-    expect(home.startsWith("/")).toBe(true);
+    // R35: no guard on Windows (its home isn't a `/` path the rule can name).
+    const win = process.platform === "win32";
+    expect(home.startsWith("/")).toBe(!win);
+    const guard = win ? [] : [`Edit(/${home}/**)`, `Write(/${home}/**)`];
     expect(readJson(r.artifactDir, "settings.json").permissions).toEqual({
       ask: ["Bash"],
-      deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "Read(./.env)", `Edit(/${home}/**)`, `Write(/${home}/**)`],
+      deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "Read(./.env)", ...guard],
     });
 
     const allow = await claudeInput({ q: { yaml: "permissions: {shell: allow}\nx-claude: {permissions: {allow: ['Read'], ask: ['WebSearch']}}\n", skills: {} } }, "q", { caps: CLAUDE_CAPS });
     expect(readJson(compiledFor(claudeAdapter(), allow).artifactDir, "settings.json").permissions).toEqual({
       allow: ["Bash", "Read"],
       ask: ["WebSearch"],
-      deny: [`Edit(/${home}/**)`, `Write(/${home}/**)`],
+      ...(win ? {} : { deny: guard }),
     });
 
     const deny = await claudeInput({ d: { yaml: "permissions: {shell: deny}\n", skills: {} } }, "d", { caps: CLAUDE_CAPS });
     expect(readJson(compiledFor(claudeAdapter(), deny).artifactDir, "settings.json").permissions).toEqual({
-      deny: ["Bash", `Edit(/${home}/**)`, `Write(/${home}/**)`],
+      deny: ["Bash", ...guard],
     });
   });
 
@@ -293,8 +299,14 @@ describe("claude compile", () => {
     const here = inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS });
     expect(here.guardHome).toBe(process.platform === "win32" ? "" : strongsuitHome());
     const win = inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, guardHome: "" });
-    expect(win.hash).not.toBe(here.hash);
+    const guarded = inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, guardHome: "/some/home" });
+    expect(win.hash).not.toBe(guarded.hash);
+    // The default is the empty one on Windows, the strongsuit home elsewhere.
+    expect(here.hash).toBe(process.platform === "win32" ? win.hash : inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, guardHome: strongsuitHome() }).hash);
     expect(readJson(compiledFor(claudeAdapter(), win).artifactDir, "settings.json")).toEqual({});
+    expect(readJson(compiledFor(claudeAdapter(), guarded).artifactDir, "settings.json")).toEqual({
+      permissions: { deny: ["Edit(//some/home/**)", "Write(//some/home/**)"] },
+    });
   });
 
   it("an unsupported x-claude.permissions key is a loss before launch", async () => {

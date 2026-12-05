@@ -11,7 +11,7 @@ import {
   helpFlags,
   probeClaude,
 } from "../../../src/core/adapters/claude/probe.js";
-import { setBinaryResolver, setToolRunner, spawnTool } from "../../../src/core/adapters/run-tool.js";
+import { findOnPath, setBinaryResolver, setToolRunner, spawnTool } from "../../../src/core/adapters/run-tool.js";
 import { testedNote, VERSIONS } from "../../../src/core/adapters/versions.js";
 import { claudeRunnable, fakeClaude, syntheticClaudeHome } from "../helpers.js";
 
@@ -84,6 +84,34 @@ function hungScript(): string {
   return bin;
 }
 
+describe("findOnPath", () => {
+  /** A dir holding `names`, each an executable file. */
+  function binDir(names: string[]): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-path-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    for (const n of names) fs.writeFileSync(path.join(dir, n), "x", { mode: 0o755 });
+    return dir;
+  }
+
+  it("on win32 a bare name is looked up with each PATHEXT suffix only, never as the extensionless shim", () => {
+    const dir = binDir(["claude", "claude.CMD", "claude.EXE"]);
+    expect(findOnPath("claude", { pathEnv: dir, platform: "win32", pathExt: ".COM;.EXE;.BAT;.CMD" })).toBe(path.join(dir, "claude.EXE"));
+    expect(findOnPath("claude", { pathEnv: dir, platform: "win32", pathExt: ".CMD;.EXE" })).toBe(path.join(dir, "claude.CMD"));
+    // An unset PATHEXT is cmd's default; a name with a suffix is taken as given.
+    const bat = binDir(["claude", "claude.BAT"]);
+    expect(findOnPath("claude", { pathEnv: bat, platform: "win32", pathExt: "" })).toBe(path.join(bat, "claude.BAT"));
+    expect(findOnPath("claude.CMD", { pathEnv: dir, platform: "win32", pathExt: ".EXE" })).toBe(path.join(dir, "claude.CMD"));
+    expect(findOnPath("claude", { pathEnv: binDir(["claude"]), platform: "win32", pathExt: ".EXE" })).toBeUndefined();
+  });
+
+  it("elsewhere PATHEXT plays no part and the first PATH dir with the name wins", () => {
+    const a = binDir(["claude.EXE"]);
+    const b = binDir(["claude"]);
+    expect(findOnPath("claude", { pathEnv: [a, "", b].join(path.delimiter), platform: "linux", pathExt: ".EXE" })).toBe(path.join(b, "claude"));
+    expect(findOnPath("claude", { pathEnv: a, platform: "linux" })).toBeUndefined();
+  });
+});
+
 describe("runTool", () => {
   it.skipIf(process.platform === "win32")("kills a tool that ignores SIGTERM at the timeout", () => {
     const started = Date.now();
@@ -99,7 +127,8 @@ describe("probeClaude", () => {
     const restore = fakeClaude();
     try {
       const p = await probeClaude();
-      expect(p.binary).toBe(path.resolve("/fake/claude"));
+      // The binary the resolver gave, verbatim (the fake's is a POSIX spelling on every platform).
+      expect(p.binary).toBe("/fake/claude");
       expect(p.version).toBe("2.1.336");
       expect(p.tested).toBe(true);
       expect(p.validator).toBe("native");

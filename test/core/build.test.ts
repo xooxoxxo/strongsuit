@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { assessFromCaps, type AmbientInventory, type AmbientItem } from "../../src/core/adapter.js";
-import { ARTIFACT_VAR, bindArtifact, buildSuit, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
+import { ARTIFACT_VAR, bindArtifact, buildSuit, defaultGuardHome, makeCompileInput, type BuiltSuit, type CompileInput } from "../../src/core/build.js";
 import { compile } from "../../src/core/compile.js";
 import { canonicalJson, digestOf } from "../../src/core/hash.js";
 import { defaultStrongsuitCache, depsDir, libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
@@ -319,7 +319,8 @@ describe("makeCompileInput", () => {
     expect(makeCompileInput({ ...base, harnessBinary: "/opt/claude" }).hash).not.toBe(makeCompileInput(base).hash);
     expect("launchArgs" in makeCompileInput(base)).toBe(false);
     expect(makeCompileInput(base).guardHome).toBe(process.platform === "win32" ? "" : strongsuitHome());
-    expect(makeCompileInput({ ...base, guardHome: "" }).hash).not.toBe(makeCompileInput(base).hash);
+    expect(makeCompileInput({ ...base, guardHome: "" }).hash).not.toBe(makeCompileInput({ ...base, guardHome: "/h" }).hash);
+    expect(makeCompileInput(base).hash).toBe(makeCompileInput({ ...base, guardHome: defaultGuardHome() }).hash);
   });
 
   it("the hash leaves out tree roots and an absent model, and covers the ambient inventory", () => {

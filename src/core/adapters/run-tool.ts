@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { programExts } from "../deps/resolve.js";
 
 export interface ToolResult {
   /** The exit code; null when the process didn't start or was killed. */
@@ -43,21 +44,33 @@ export const spawnTool: ToolRunner = (bin, args, opts = {}) => {
   return { status: r.status, stdout, stderr: stderr === "" && r.error ? r.error.message : stderr };
 };
 
-/** The first executable regular file named `name` in a `PATH` directory, as an absolute path. */
-const realResolver: BinaryResolver = (name) => {
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+/**
+ * The first executable regular file named `name` in a `pathEnv` directory, as
+ * an absolute path. On Windows a name without a suffix is tried with each
+ * PATHEXT suffix only, as cmd looks it up (`claude` finds `claude.exe`, never
+ * npm's extensionless sh shim beside it, which Windows can't run).
+ */
+export function findOnPath(name: string, opts: { pathEnv?: string; platform?: NodeJS.Platform; pathExt?: string } = {}): string | undefined {
+  const platform = opts.platform ?? process.platform;
+  const exts = path.extname(name) === "" ? programExts(platform, opts.pathExt ?? process.env.PATHEXT) : [];
+  const names = exts.length > 0 ? exts.map((e) => `${name}${e}`) : [name];
+  for (const dir of (opts.pathEnv ?? process.env.PATH ?? "").split(path.delimiter)) {
     if (dir === "") continue;
-    const p = path.resolve(dir, name);
-    try {
-      if (!fs.statSync(p).isFile()) continue;
-      fs.accessSync(p, fs.constants.X_OK);
-      return p;
-    } catch {
-      continue;
+    for (const n of names) {
+      const p = path.resolve(dir, n);
+      try {
+        if (!fs.statSync(p).isFile()) continue;
+        fs.accessSync(p, fs.constants.X_OK);
+        return p;
+      } catch {
+        continue;
+      }
     }
   }
   return undefined;
-};
+}
+
+const realResolver: BinaryResolver = (name) => findOnPath(name);
 
 let runner: ToolRunner | null = null;
 let resolver: BinaryResolver | null = null;
