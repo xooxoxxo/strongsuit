@@ -1,7 +1,8 @@
 /**
  * `suit show <suit> [--json]` (plan Task 15): the suit's components, its
  * review state (`reviewed`, `changed: <keys>`, `needs review`), the pins in
- * the lock and the owners left out at review, with their reasons.
+ * the lock and the owners left out at review, with their reasons. A suit
+ * whose live files don't stage is `unavailable: <problems>`.
  *
  * With `--json`, stdout holds one JSON document and nothing else. Keys and
  * reasons are raw there; the text form escapes them (`escapeText`).
@@ -18,7 +19,9 @@ import { unknownSuit } from "./review.js";
 /**
  * One phrase for a review state: `reviewed`, `changed: <keys>` (changed,
  * added and removed keys, sorted), `needs review` (never reviewed), or
- * `unavailable: <problem>` (the live suit doesn't stage). Keys go through
+ * `unavailable: <problems>` (the live suit doesn't stage: its manifest or a
+ * component fails to load). A drift with no changed key, only problems
+ * (an unusable dependency copy), reads `changed: <problems>`. Keys go through
  * `esc` (raw by default; `escapeText` for a terminal). Problems are already
  * escaped (`ReviewState.unreadable`).
  */

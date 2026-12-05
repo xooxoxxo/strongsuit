@@ -75,7 +75,7 @@ const HELP = `
     migrate                     Relocate a legacy skillsets/agentsuit root to strongsuit
     completion <shell>          Print shell completion (bash or zsh)
 
-  ${chalk.bold("Legacy")} (writes ~/.claude/strongsuit)
+  ${chalk.bold("Legacy")} (work on ~/.claude/strongsuit)
     tailor <suit> [flags]       Edit a legacy suit: interactive picker, or --skills a,b / --add x --remove y
     legacy-show <suit>          Legacy manifest: every component, active state, dangling entries flagged
     legacy-status [--short]     Worn suit, this folder's .suitrc, attention items
@@ -190,6 +190,10 @@ export async function main(argv: string[]): Promise<number> {
         await runAdopt(scope, { to: cli.flags.to });
         break;
       case "status":
+        if (cli.flags.short) {
+          err("--short moved: suit legacy-status --short");
+          return EXIT.usage;
+        }
         return await cmdStatus({ json: cli.flags.json });
       case "legacy-status":
         runStatus(scope, { short: cli.flags.short });

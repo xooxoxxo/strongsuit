@@ -77,10 +77,10 @@ Two honest mechanics, printed at launch rather than papered over:
 ## Before and after
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/xooxoxxo/strongsuit/main/assets/shots/suit-up.gif" alt="suit list, suit up coding, suit list: 7/7 skills and ~637 tokens become 3/7 and ~275" width="800">
+  <img src="https://raw.githubusercontent.com/xooxoxxo/strongsuit/main/assets/shots/suit-up.gif" alt="suit legacy-list, suit up coding, suit legacy-list: 7/7 skills and ~637 tokens become 3/7 and ~275" width="800">
 </p>
 
-Real output from a sandboxed library. `suit up coding` takes the loaded descriptions from 7/7 (~637 tokens) to 3/7 (~275). More shots in [`assets/shots/`](assets/shots/): [`suit status`](assets/shots/status.png), [`suit show`](assets/shots/show.png), [the review pipeline](assets/shots/install-review.png), [`suit run`](assets/shots/run.png).
+Real output from a sandboxed library. `suit up coding` takes the loaded descriptions from 7/7 (~637 tokens) to 3/7 (~275). More shots in [`assets/shots/`](assets/shots/): [`suit legacy-status`](assets/shots/status.png), [`suit legacy-show`](assets/shots/show.png) (legacy output), [the review pipeline](assets/shots/install-review.png), [`suit run`](assets/shots/run.png).
 
 Token counts are **estimates** (SKILL.md bytes / 4), useful for spotting bloated skills at a glance, not measurements. The real savings show up in your Claude Code session context.
 
@@ -94,38 +94,41 @@ Token counts are **estimates** (SKILL.md bytes / 4), useful for spotting bloated
 
 ## Commands
 
+Core commands (suits in `~/.strongsuit`, one session at a time):
+
 ```bash
-suit init                              # One-time: migrate existing skills into the library (backup first)
-suit restore                           # Put the active skills dir back to its pre-init state
 suit new <suit> [--skills a,b]         # Create a suit; a skill only in ~/.claude/skills is copied in
+suit import <path> [--as <name>] [--kind <kind>]  # Copy a skill dir, or a commands/agents/rules .md, into the library
 suit show <suit> [--json]              # Components, review state, pins, what was left out
 suit list [--json]                     # Every suit with its origin and review state
 suit status [--json]                   # The sessions `suit run` started in this directory (latest 5)
-suit import <path> [--as <name>] [--kind <kind>]  # Copy a skill dir, or a commands/agents/rules .md, into the library
+suit review <suit>                     # Review a suit's changes and approve or refuse them
+suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit
+suit resume [session-id]               # Resume a conversation in the suit it was born with
+suit completion <shell>                # bash/zsh completion
+```
+
+Legacy commands, which work on `~/.claude/strongsuit` and the global `~/.claude`:
+
+```bash
+suit init                              # One-time: migrate existing skills into the library (backup first)
+suit restore                           # Put the active skills dir back to its pre-init state
+suit tailor <suit> [flags]             # Edit a legacy suit: picker, or --skills a,b / --add x --remove y
 suit sets                              # List every defined set; mark the currently active one
 suit adopt [--to <suit>]               # Library skills installed by other tools (marketplace, npx skills)
 suit up <suit>                         # Atomically activate a suit (use <set> is an alias)
 suit off                               # Deactivate all managed entries
 suit install <source> [--yes]          # Fetch a remote suit (owner/repo[@ref], URL, dir) through review
 suit sync <suit> [--yes]               # Re-fetch; drifted components blocked until re-reviewed
-suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit (or the nearest .suitrc one)
-suit resume [session-id]               # Resume a conversation re-dressed in the suit it was born with
 suit enable <skill>                    # Turn on one skill (outside any set)
 suit disable <skill>                   # Turn off one skill
-suit completion <shell>                # bash/zsh completion
-```
-
-Legacy commands, which work on `~/.claude/strongsuit`:
-
-```bash
-suit tailor <suit> [flags]             # Edit a legacy suit: picker, or --skills a,b / --add x --remove y
 suit legacy-show <suit>                # Legacy manifest: active state, dangling components flagged
 suit legacy-status [--short]           # Worn suit, .suitrc here, attention items
 suit legacy-list                       # Legacy library with on/off + token estimates
 suit legacy-import <path> [--as <name>]  # Copy a skill into the legacy library
 ```
 
-Most commands accept `--project` to target `./.claude/skills` (repo-local) instead of the global `~/.claude/skills`. Define suits once; activate them globally or per project.
+Most legacy commands accept `--project` to target `./.claude/skills` (repo-local) instead of the global `~/.claude/skills`. The core commands don't take `--project`: they never write to `~/.claude` or `./.claude`.
 
 ### Scripting and CI
 

@@ -6,9 +6,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { libraryDir, suitsDir } from "../../src/core/home.js";
+import { libraryDir, lockFilePath, suitsDir } from "../../src/core/home.js";
 import { recordSession } from "../../src/core/launch/sessions.js";
-import { readLockV2, type SuitLock } from "../../src/core/lock.js";
+import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
 import { FIXTURE_SERVER_MJS, outsideDir, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "../core/helpers.js";
 
@@ -72,7 +72,44 @@ describe("suit new", () => {
   });
 });
 
+describe("suit new refusals", () => {
+  it("a lock entry with no suit file names the lock and the key", async () => {
+    syntheticClaudeHome({});
+    recordLocalOrigin("coding", "suit new");
+    const r = await runCli(["new", "coding"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(lockFilePath());
+    expect(r.stderr).toContain("(suits.coding)");
+    expect(r.stderr).toContain("remove that entry or pick another name");
+    expect(fs.existsSync(path.join(suitsDir(), "coding"))).toBe(false);
+  });
+
+  it("a suit dir without suit.yaml says so instead of naming a missing file", async () => {
+    syntheticClaudeHome({});
+    fs.mkdirSync(path.join(suitsDir(), "coding"), { recursive: true });
+    const r = await runCli(["new", "coding"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("exists without a suit.yaml");
+    expect(r.stderr).not.toContain("edit");
+  });
+});
+
 describe("suit import", () => {
+  it("copies a linked source from its target, never as a link", async () => {
+    const dir = outsideDir();
+    const real = path.join(dir, "real");
+    fs.mkdirSync(real);
+    fs.writeFileSync(path.join(real, "SKILL.md"), "s");
+    fs.symlinkSync(path.join(real, "SKILL.md"), path.join(real, "LINKED.md"));
+    fs.symlinkSync(real, path.join(dir, "link"));
+    const r = await runCli(["import", path.join(dir, "link")]);
+    expect(r.code).toBe(0);
+    const dest = path.join(libraryDir(), "skills", "link");
+    expect(fs.lstatSync(dest).isDirectory()).toBe(true);
+    expect(fs.lstatSync(path.join(dest, "LINKED.md")).isFile()).toBe(true);
+    expect(fs.readFileSync(path.join(dest, "LINKED.md"), "utf8")).toBe("s");
+  });
+
   it("copies a directory into library/<kind>/<name>, never moving it", async () => {
     const src = path.join(outsideDir(), "my-skill");
     fs.mkdirSync(src);
@@ -167,6 +204,21 @@ describe("suit status", () => {
     expect(r.stdout).toMatch(/\* s6/);
   });
 
+  it("--short points at legacy-status and exits 2", async () => {
+    const r = await runCli(["status", "--short"]);
+    expect(r.code).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("--short moved: suit legacy-status --short");
+  });
+
+  it("a STRONGSUIT_SESSION_ID with no record says so", async () => {
+    process.env[SESSION_ENV] = "gone";
+    const r = await runCli(["status"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("this shell: session gone (no record)");
+    expect(JSON.parse((await runCli(["status", "--json"])).stdout).current).toBeNull();
+  });
+
   it("with no sessions says so and exits 0", async () => {
     delete process.env[SESSION_ENV];
     const r = await runCli(["status", "--json"]);
@@ -180,6 +232,9 @@ describe("suit list", () => {
     const r = await runCli(["list"]);
     expect(r.code).toBe(0);
     expect(r.stdout.trim()).toBe("no suits yet: suit new <name>");
+    const json = await runCli(["list", "--json"]);
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual({ suits: [] });
   });
 
   it("names each suit with its origin and review state", async () => {

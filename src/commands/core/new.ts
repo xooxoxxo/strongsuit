@@ -42,8 +42,12 @@ export async function cmdNew(name: string, o: { skills?: string[] }): Promise<nu
     err(escapeText(message(e)));
     return EXIT.error;
   }
-  if (fs.existsSync(file) || fs.existsSync(path.dirname(file))) {
+  if (fs.existsSync(file)) {
     err(`suit '${name}' exists; edit ${escapeText(file)}`);
+    return EXIT.error;
+  }
+  if (fs.existsSync(path.dirname(file))) {
+    err(`${escapeText(path.dirname(file))} exists without a suit.yaml; move it or pick another name`);
     return EXIT.error;
   }
   const read = readLockV2();
@@ -52,7 +56,7 @@ export async function cmdNew(name: string, o: { skills?: string[] }): Promise<nu
     return EXIT.error;
   }
   if (originOf(read, name) !== "unknown") {
-    err(`the lock already has an entry for suit '${name}'; remove it from the lock or pick another name`);
+    err(`${escapeText(lockFilePath())} already has an entry for suit '${name}' (suits.${name}) but there is no suit file; remove that entry or pick another name`);
     return EXIT.error;
   }
 

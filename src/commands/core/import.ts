@@ -2,8 +2,8 @@
  * `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
  * (plan Task 15): copies a directory, or a `.md` file for kinds other than
  * skills, into `library/<kind>/<name>`. It never moves or links: a source
- * that is a link is copied from its target, and links inside it are copied
- * as the files they point to. An existing name exits 1.
+ * that is a link, and every link inside it, is copied as what it points to
+ * (`copyFollowingLinks`). An existing name exits 1.
  *
  * The copy goes to a temp name beside the destination, then is renamed, so
  * a failed copy leaves nothing in the library.
@@ -29,6 +29,27 @@ function exists(p: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Copies `src` to `dest`, following every link (`fs.cpSync`'s `dereference`
+ * only follows the top-level source). A link back to a directory being
+ * copied is refused, not followed forever. File modes are kept.
+ */
+function copyFollowingLinks(src: string, dest: string, ancestors: string[]): void {
+  const st = fs.statSync(src);
+  if (st.isDirectory()) {
+    const real = fs.realpathSync(src);
+    if (ancestors.includes(real)) throw new Error(`${src} links back to a directory being copied`);
+    fs.mkdirSync(dest, { mode: 0o700 });
+    for (const e of fs.readdirSync(src)) copyFollowingLinks(path.join(src, e), path.join(dest, e), [...ancestors, real]);
+    fs.chmodSync(dest, st.mode & 0o777);
+  } else if (st.isFile()) {
+    fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+    fs.chmodSync(dest, st.mode & 0o777);
+  } else {
+    throw new Error(`${src} is neither a file nor a directory`);
   }
 }
 
@@ -75,7 +96,7 @@ export function cmdImport(src: string, o: { as?: string; kind?: FileKind; quiet?
   fs.mkdirSync(kindDir, { recursive: true });
   const tmp = path.join(kindDir, `.import-${name}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
-    fs.cpSync(fs.realpathSync(from), tmp, { recursive: true, dereference: true, errorOnExist: true, force: false });
+    copyFollowingLinks(fs.realpathSync(from), tmp, []);
     fs.renameSync(tmp, dest);
   } catch (e) {
     fs.rmSync(tmp, { recursive: true, force: true });

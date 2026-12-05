@@ -4,7 +4,7 @@
 suit <command> [args] [flags]
 ```
 
-Global flags: `--project` targets `./.claude/*` (repo-local) instead of `~/.claude/*`. Applies to most commands.
+Global flags: `--project` targets `./.claude/*` (repo-local) instead of `~/.claude/*`. Applies to most legacy commands; the core commands don't take it.
 
 **Exit codes:**
 
@@ -39,7 +39,17 @@ Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as 
 Copies a directory, or a `.md` file for kinds other than skills, into `library/<kind>/<name>`. The default kind is `skills`, and a skill needs `SKILL.md`. It never moves or links: a link is copied from its target. A name already in the library exits 1.
 
 ### `suit show <suit> [--json]`
-The suit's components, its review state (`reviewed`, `changed: <keys>`, `needs review`), the pins in the lock (key, hash, how it was approved) and the owners left out at review, with their reasons. An unknown suit exits 2.
+The suit's components, its review state, the pins in the lock (key, hash, how it was approved) and the owners left out at review, with their reasons. An unknown suit exits 2.
+
+Review states, also used by `suit list`:
+
+| State | Meaning |
+|---|---|
+| `reviewed` | the live suit matches what was approved |
+| `changed: <keys>` | items changed, added or removed since the review |
+| `changed: <problems>` | no item changed, but a dependency copy is missing or unusable |
+| `needs review` | never reviewed |
+| `unavailable: <problems>` | the live suit can't be read: its manifest or a component fails to load |
 
 ### `suit list [--json]`
 Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
