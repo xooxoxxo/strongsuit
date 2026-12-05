@@ -261,6 +261,14 @@ const MUTATIONS = [
     testFile: "test/core/launch.test.ts",
     test: "a secret reaches only its server, through a 0600 file that is gone afterwards…",
   },
+  {
+    file: "src/commands/core/import.ts",
+    what: "import follows a link outside the source",
+    find: "      if (!within(root, real)) throw",
+    replace: "      if (false) throw",
+    testFile: "test/commands/core-suits.test.ts",
+    test: "refuses a link to a private folder outside the source (R44)",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

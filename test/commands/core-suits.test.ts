@@ -5,7 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { libraryDir, lockFilePath, suitsDir } from "../../src/core/home.js";
 import { recordSession } from "../../src/core/launch/sessions.js";
 import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
@@ -119,6 +119,76 @@ describe("suit import", () => {
     expect(fs.readFileSync(path.join(libraryDir(), "skills", "renamed", "SKILL.md"), "utf8")).toBe("s");
     expect(fs.existsSync(path.join(src, "SKILL.md"))).toBe(true);
   });
+
+  /** A skill folder in a fresh outside dir; returns [outside dir, skill dir]. */
+  function skillSource(): [string, string] {
+    const dir = outsideDir();
+    const src = path.join(dir, "src");
+    fs.mkdirSync(src);
+    fs.writeFileSync(path.join(src, "SKILL.md"), "s");
+    return [dir, src];
+  }
+  const libraryHas = (): string[] => {
+    try {
+      return fs.readdirSync(path.join(libraryDir(), "skills"));
+    } catch {
+      return [];
+    }
+  };
+
+  it("refuses a link to an ancestor of the source and writes nothing (R44)", async () => {
+    const [, src] = skillSource();
+    fs.symlinkSync("..", path.join(src, "up"));
+    const r = await runCli(["import", src]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("link 'up' points outside the source");
+    expect(libraryHas()).toEqual([]);
+  });
+
+  it("refuses a link to a private folder outside the source (R44)", async () => {
+    const [, src] = skillSource();
+    const secret = outsideDir();
+    fs.writeFileSync(path.join(secret, "id_ed25519"), "private");
+    fs.mkdirSync(path.join(src, "nested"));
+    fs.symlinkSync(secret, path.join(src, "nested", "ssh"));
+    const r = await runCli(["import", src]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain(`link '${path.join("nested", "ssh")}' points outside the source`);
+    expect(libraryHas()).toEqual([]);
+  });
+
+  it("refuses a directory reached twice inside the source (fan-out)", async () => {
+    const [, src] = skillSource();
+    fs.mkdirSync(path.join(src, "d"));
+    fs.writeFileSync(path.join(src, "d", "f"), "f");
+    fs.symlinkSync("d", path.join(src, "e1"));
+    fs.symlinkSync("d", path.join(src, "e2"));
+    const r = await runCli(["import", src]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("'e1' reaches a directory already copied");
+    expect(libraryHas()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a failed copy with a read-only folder exits 1 and leaves no temp copy",
+    async () => {
+      const [, src] = skillSource();
+      fs.mkdirSync(path.join(src, "a-ro"));
+      fs.writeFileSync(path.join(src, "a-ro", "f"), "f");
+      fs.chmodSync(path.join(src, "a-ro"), 0o500);
+      fs.mkdirSync(path.join(src, "b"));
+      fs.writeFileSync(path.join(src, "b", "unreadable"), "x");
+      fs.chmodSync(path.join(src, "b", "unreadable"), 0o000);
+      onTestFinished(() => {
+        fs.chmodSync(path.join(src, "a-ro"), 0o700);
+        fs.chmodSync(path.join(src, "b", "unreadable"), 0o600);
+      });
+      const r = await runCli(["import", src]);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("can't import");
+      expect(libraryHas()).toEqual([]);
+    },
+  );
 
   it("copies a .md file for kinds other than skills; an existing name exits 1", async () => {
     const src = path.join(outsideDir(), "deploy.md");

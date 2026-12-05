@@ -1,9 +1,10 @@
 /**
  * `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
  * (plan Task 15): copies a directory, or a `.md` file for kinds other than
- * skills, into `library/<kind>/<name>`. It never moves or links: a source
- * that is a link, and every link inside it, is copied as what it points to
- * (`copyFollowingLinks`). An existing name exits 1.
+ * skills, into `library/<kind>/<name>`. It never moves or links: the
+ * source is resolved to its real root, and a link inside it is copied as
+ * what it points to only when that is inside the root (ruling R44,
+ * `planCopy`); otherwise nothing is written. An existing name exits 1.
  *
  * The copy goes to a temp name beside the destination, then is renamed, so
  * a failed copy leaves nothing in the library.
@@ -32,24 +33,90 @@ function exists(p: string): boolean {
   }
 }
 
+/** The most entries one import copies (a backstop; ruling R44). */
+export const IMPORT_ENTRY_CAP = 10_000;
+
+interface CopyOp {
+  /** Path inside the copy; "" is the root. */
+  rel: string;
+  from: string;
+  dir: boolean;
+  mode: number;
+}
+
+/** A refusal from `planCopy`; its message is already escaped. */
+class PlanError extends Error {}
+
+const within = (root: string, p: string): boolean => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+
 /**
- * Copies `src` to `dest`, following every link (`fs.cpSync`'s `dereference`
- * only follows the top-level source). A link back to a directory being
- * copied is refused, not followed forever. File modes are kept.
+ * Plans the copy of `root` (a real path) before anything is written (ruling
+ * R44). Links are followed only when their real path is inside `root`; a
+ * link pointing outside, a dangling link, a directory reached twice (a loop
+ * or a fan-out) and more than IMPORT_ENTRY_CAP entries are refused. Errors
+ * name the path relative to the source, escaped.
  */
-function copyFollowingLinks(src: string, dest: string, ancestors: string[]): void {
-  const st = fs.statSync(src);
-  if (st.isDirectory()) {
-    const real = fs.realpathSync(src);
-    if (ancestors.includes(real)) throw new Error(`${src} links back to a directory being copied`);
-    fs.mkdirSync(dest, { mode: 0o700 });
-    for (const e of fs.readdirSync(src)) copyFollowingLinks(path.join(src, e), path.join(dest, e), [...ancestors, real]);
-    fs.chmodSync(dest, st.mode & 0o777);
-  } else if (st.isFile()) {
-    fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(dest, st.mode & 0o777);
-  } else {
-    throw new Error(`${src} is neither a file nor a directory`);
+function planCopy(root: string): CopyOp[] {
+  const ops: CopyOp[] = [];
+  const seenDirs = new Set<string>();
+  const visit = (at: string, rel: string): void => {
+    if (ops.length >= IMPORT_ENTRY_CAP) throw new PlanError(`more than ${IMPORT_ENTRY_CAP} entries; import a smaller folder`);
+    const shown = escapeText(rel === "" ? "." : rel);
+    let real = at;
+    if (fs.lstatSync(at).isSymbolicLink()) {
+      try {
+        real = fs.realpathSync(at);
+      } catch {
+        throw new PlanError(`link '${shown}' points nowhere`);
+      }
+      if (!within(root, real)) throw new PlanError(`link '${shown}' points outside the source; copy what it points to into the folder instead`);
+    }
+    const st = fs.statSync(real);
+    if (st.isDirectory()) {
+      if (seenDirs.has(real)) throw new PlanError(`'${shown}' reaches a directory already copied (a link loop or a second link to it)`);
+      seenDirs.add(real);
+      ops.push({ rel, from: real, dir: true, mode: st.mode & 0o777 });
+      for (const e of fs.readdirSync(real).sort()) visit(path.join(real, e), rel === "" ? e : path.join(rel, e));
+    } else if (st.isFile()) {
+      ops.push({ rel, from: real, dir: false, mode: st.mode & 0o777 });
+    } else {
+      throw new PlanError(`'${shown}' is neither a file nor a directory`);
+    }
+  };
+  visit(root, "");
+  return ops;
+}
+
+/**
+ * Carries out `ops` into `dest`. Directories stay owner-writable until every
+ * file is in; the source modes are set in a second pass, deepest first.
+ */
+function runCopy(ops: CopyOp[], dest: string): void {
+  for (const op of ops) {
+    const to = path.join(dest, op.rel);
+    if (op.dir) fs.mkdirSync(to, { mode: 0o700 });
+    else fs.copyFileSync(op.from, to, fs.constants.COPYFILE_EXCL);
+  }
+  for (const op of [...ops].reverse()) fs.chmodSync(path.join(dest, op.rel), op.mode);
+}
+
+/** Removes a partial copy, making its directories writable first. */
+function removeCopy(p: string): void {
+  const open = (d: string): void => {
+    let st: fs.Stats;
+    try {
+      st = fs.lstatSync(d);
+    } catch {
+      return;
+    }
+    if (!st.isDirectory()) return;
+    fs.chmodSync(d, 0o700);
+    for (const e of fs.readdirSync(d)) open(path.join(d, e));
+  };
+  try {
+    open(p);
+  } finally {
+    fs.rmSync(p, { recursive: true, force: true });
   }
 }
 
@@ -93,13 +160,25 @@ export function cmdImport(src: string, o: { as?: string; kind?: FileKind; quiet?
     return EXIT.error;
   }
 
+  let ops: CopyOp[];
+  try {
+    ops = planCopy(fs.realpathSync(from));
+  } catch (e) {
+    err(`can't import ${escapeText(from)}: ${e instanceof PlanError ? e.message : escapeText(message(e))}`);
+    return EXIT.error;
+  }
+
   fs.mkdirSync(kindDir, { recursive: true });
   const tmp = path.join(kindDir, `.import-${name}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
   try {
-    copyFollowingLinks(fs.realpathSync(from), tmp, []);
+    runCopy(ops, tmp);
     fs.renameSync(tmp, dest);
   } catch (e) {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    try {
+      removeCopy(tmp);
+    } catch {
+      // Reported below with the copy error; the temp name starts with a dot.
+    }
     err(`can't import ${escapeText(from)}: ${escapeText(message(e))}`);
     return EXIT.error;
   }

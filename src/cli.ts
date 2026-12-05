@@ -84,7 +84,7 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --project     Operate on ./.claude/* instead of ~/.claude/*
+    --project     Legacy commands: operate on ./.claude/* instead of ~/.claude/*
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
     --add a,b / --remove c    tailor: merge changes into the skill list
     --as <name>               import: the name in the library
