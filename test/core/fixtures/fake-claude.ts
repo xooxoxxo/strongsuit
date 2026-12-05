@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { onTestFinished } from "vitest";
 import { CLAUDE_OPTIONAL_FLAGS, CLAUDE_REQUIRED_FLAGS } from "../../../src/core/adapters/claude/probe.js";
 import { runTool, setBinaryResolver, setToolRunner, type ToolResult } from "../../../src/core/adapters/run-tool.js";
@@ -102,3 +103,45 @@ function realClaudeRuns(): boolean {
 }
 
 export const claudeRunnable: boolean = realClaudeRuns();
+
+/** test/core/e2e/fake-claude.mjs: the runnable `claude` stand-in (Task 13). */
+export const FAKE_CLAUDE_MJS = fileURLToPath(new URL("../e2e/fake-claude.mjs", import.meta.url));
+/** test/core/e2e/fixture-server.mjs: the runnable stdio MCP server stand-in (Task 13). */
+export const FIXTURE_SERVER_MJS = fileURLToPath(new URL("../e2e/fixture-server.mjs", import.meta.url));
+
+/**
+ * Puts `fake-claude.mjs` first on `PATH` as `claude` (a script that runs it
+ * with this Node), and points `FAKE_CLAUDE_LOG` and `FIXTURE_MARKERS` at
+ * fresh files in a temp dir. `restore()` puts the three variables back; the
+ * dir (with the log and markers) is removed when the test finishes.
+ */
+export function withFakeClaudeOnPath(): { logFile: string; markers: string; restore(): void } {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-fake-claude-")));
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  const sq = (s: string) => `'${s.split("'").join("'\\''")}'`;
+  fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh\nexec ${sq(process.execPath)} ${sq(FAKE_CLAUDE_MJS)} "$@"\n`, { mode: 0o755 });
+  const logFile = path.join(dir, "claude.log");
+  const markers = path.join(dir, "markers.log");
+  fs.writeFileSync(logFile, "");
+  fs.writeFileSync(markers, "");
+  const names = ["FAKE_CLAUDE_LOG", "FIXTURE_MARKERS", "PATH"] as const;
+  const prev = names.map((n) => [n, Object.hasOwn(process.env, n), process.env[n]] as const);
+  process.env.FAKE_CLAUDE_LOG = logFile;
+  process.env.FIXTURE_MARKERS = markers;
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  let restored = false;
+  const restore = (): void => {
+    if (restored) return;
+    restored = true;
+    for (const [n, had, v] of prev) {
+      if (had) process.env[n] = v;
+      else delete process.env[n];
+    }
+  };
+  onTestFinished(() => {
+    restore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return { logFile, markers, restore };
+}

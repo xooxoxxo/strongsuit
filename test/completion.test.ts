@@ -185,7 +185,7 @@ describe("completion.ts", () => {
   });
 
   describe("runCompletion with invalid shell", () => {
-    it("exits with error for unknown shell", async () => {
+    it("returns a usage code for an unknown shell, without exiting", async () => {
       await loadModules(tempHome);
       const { runCompletion } = await import("../src/commands/completion.js");
 
@@ -197,15 +197,13 @@ describe("completion.ts", () => {
         }
       };
 
-      let exitCode: number | null = null;
       const originalExit = process.exit;
-      process.exit = ((code?: number) => {
-        exitCode = code ?? 1;
-        throw new Error(`Process exit with code ${exitCode}`);
+      process.exit = (() => {
+        throw new Error("process.exit called");
       }) as never;
 
       try {
-        expect(() => runCompletion("fish")).toThrow();
+        expect(runCompletion("fish")).toBe(2);
       } finally {
         console.error = originalError;
         process.exit = originalExit;

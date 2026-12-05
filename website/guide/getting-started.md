@@ -39,7 +39,7 @@ Two safety facts before you run it:
 Check the result:
 
 ```bash
-suit list
+suit legacy-list
 ```
 
 Every skill shows on/off state and an estimated token cost — that's what its description costs *every session* while active.
@@ -57,7 +57,7 @@ A suit is stored as a YAML manifest at `~/.claude/strongsuit/suits/coding/suit.y
 
 ```bash
 suit up coding      # activate: exactly this suit's components, atomically
-suit list           # 3/12 active, ~61 of ~340 tokens loaded
+suit legacy-list    # 3/12 active, ~61 of ~340 tokens loaded
 suit off            # deactivate everything managed
 ```
 

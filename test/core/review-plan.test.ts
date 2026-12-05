@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { sha256Hex } from "../../src/core/hash.js";
-import { buildPlan, renderItem, renderOverview, type ReviewItemV2 } from "../../src/core/review/plan.js";
+import { buildPlan, escapePath, renderItem, renderOverview, type ReviewItemV2 } from "../../src/core/review/plan.js";
 import { stageSuit } from "../../src/core/stage.js";
 import { fakeResolver, outsideDir, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
@@ -336,6 +336,13 @@ describe("rendering", () => {
 
   it("a backslash is shown doubled, so it can't pose as an escape", () => {
     expect(renderItem(item({ detail: "a\\x1b" }))).toContain("a\\\\x1b");
+  });
+
+  it("a Windows path keeps single backslash separators; each segment is still escaped", () => {
+    expect(escapePath("C:\\Users\\a b\\suit.lock", "\\")).toBe("C:\\Users\\a b\\suit.lock");
+    expect(escapePath("C:\\x\x1b[2J\\y", "\\")).toBe("C:\\x\\x1b[2J\\y");
+    // On POSIX a backslash is part of a name, so it is still doubled.
+    expect(escapePath("/tmp/a\\b\n", "/")).toBe("/tmp/a\\\\b\\n");
   });
 
   it("escapes a staged file's terminal sequences", async () => {

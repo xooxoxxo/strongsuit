@@ -26,11 +26,11 @@
     "dist"
   ],
   "bin": {
-    "suit": "./dist/cli.js"
+    "suit": "./dist/bin.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "dev": "tsx src/cli.ts",
+    "dev": "tsx src/bin.ts",
     "test": "vitest run",
     "docs:dev": "vitepress dev website",
     "docs:build": "vitepress build website",

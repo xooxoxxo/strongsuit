@@ -9,7 +9,7 @@
  */
 
 import type { DepRecord } from "../deps/detect.js";
-import type { IntegrityResolver } from "../deps/resolve.js";
+import { verifyDepArtifact, type IntegrityResolver } from "../deps/resolve.js";
 import { lockFilePath } from "../home.js";
 import { launchProblem, type LaunchTarget } from "../launch-rules.js";
 import { LockUnreadableError, type LockRead, type SuitLock } from "../lock.js";
@@ -59,6 +59,33 @@ export function checkingResolver(resolver: IntegrityResolver, lockDeps: DepRecor
 }
 
 /**
+ * `checkingResolver`, except for an owner whose npm and pypi packages all
+ * have a `pinned` lock record and one of those copies no longer verifies
+ * (deleted from the cache, say): that owner is resolved in prefetch mode
+ * against its lock records, without `update`, which repairs the copies at
+ * the recorded versions (ruling R30). A different dependency set comes back
+ * unpinned (`CLOSURE_CHANGED`). An owner with any package the lock has no
+ * pinned record of is only checked, so nothing new is ever downloaded.
+ */
+export function repairingResolver(resolver: IntegrityResolver, lockDeps: DepRecord[]): IntegrityResolver {
+  return {
+    resolve: (deps, opts) => {
+      const owners = new Set(deps.map((d) => d.owner));
+      const previous = lockDeps.filter((d) => owners.has(d.owner));
+      const byKey = new Map(previous.map((d) => [d.key, d]));
+      const packages = deps.filter((d) => d.kind === "npm" || d.kind === "pypi");
+      const recorded = packages.map((d) => byKey.get(d.key));
+      const repair =
+        packages.length > 0 &&
+        recorded.every((r) => r !== undefined && r.status === "pinned") &&
+        recorded.some((r) => !verifyDepArtifact(r!).ok);
+      if (!repair) return resolver.resolve(deps, { ...opts, mode: "check", previous });
+      return resolver.resolve(deps, { ...opts, mode: "prefetch", previous, update: false });
+    },
+  };
+}
+
+/**
  * A stage made in check mode (`checkingResolver`) holds an owner inactive
  * when it needs a package the lock has no record of: a new owner, or one
  * whose package changed. Such an owner isn't broken, it is unreviewed. The
@@ -95,12 +122,15 @@ const UNKNOWN_DETAIL = "(previous detail unknown)";
  * unchanged it is decided (not pending; the review leaves the owner out); a
  * changed one asks again. A refused item that leaves the suit is not a
  * removal to approve: it was never part of the approved suit.
+ * `reconsiderRefused` (`suit review`, ruling R29) lists an unchanged
+ * refused item as `new` with `refusedBefore`, so a mistaken no can be undone.
  */
 export function pendingFrom(
   items: ReviewItemV2[],
   lock: SuitLock | undefined,
   held: Iterable<string> = [],
   previous: Map<string, ReviewItemV2> = new Map(),
+  opts: { reconsiderRefused?: boolean } = {},
 ): Pending[] {
   const pinned = lock?.items ?? {};
   const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
@@ -112,7 +142,9 @@ export function pendingFrom(
   const out: Pending[] = [];
   for (const item of items) {
     if (!has(item.key)) out.push({ item, state: "new" });
-    else if (pinned[item.key].hash !== item.hash) {
+    else if (opts.reconsiderRefused === true && pinned[item.key].via === "refused" && pinned[item.key].hash === item.hash) {
+      out.push({ item, state: "new", refusedBefore: true });
+    } else if (pinned[item.key].hash !== item.hash) {
       const before = approved(item.key);
       out.push(before === undefined ? { item, state: "changed" } : { item, state: "changed", previousDetail: before });
     }
