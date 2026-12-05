@@ -19,6 +19,11 @@ import { runInstall } from "./commands/install.js";
 import { runSync } from "./commands/sync.js";
 import { cmdResume, cmdRun, type ResumeFlags } from "./commands/core/run.js";
 import { cmdReview } from "./commands/core/review.js";
+import { cmdNew } from "./commands/core/new.js";
+import { cmdShow } from "./commands/core/show.js";
+import { cmdStatus } from "./commands/core/status.js";
+import { cmdList } from "./commands/core/list.js";
+import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
 import { err, EXIT, message, out } from "./commands/core/format.js";
 import type { Scope } from "./activate.js";
 
@@ -41,16 +46,16 @@ const HELP = `
   ${chalk.bold("Usage")}
     $ suit <command> [args] [--project]
 
+  ${chalk.bold("Suits")}
+    new <suit> [--skills a,b]   Create a suit (a skill only in ~/.claude/skills is copied into the library)
+    import <path> [--as name] [--kind k]   Copy a skill dir (or a commands/agents/rules .md) into the library
+    show <suit> [--json]        Components, review state, pins and what was left out
+    list [--json]               Every suit with its origin and review state
+    status [--json]             The sessions 'suit run' started in this directory
+
   ${chalk.bold("The closet")} — what you own
     install <source> [--yes]    Fetch a remote suit (owner/repo[@ref], URL, dir) through quarantine + review
-    import <path> [--as name]   Copy a local skill folder into the library
     adopt [--to <suit>]         Library skills that arrived via other installers (marketplace, npx skills)
-    list                        Show every skill in the library and whether it's active
-
-  ${chalk.bold("The tailor")} — shaping suits
-    tailor <suit> [flags]       THE edit command: interactive picker, or --skills a,b / --add x --remove y
-    show <suit>                 Full manifest: every component, active state, dangling entries flagged
-    status [--short]            Where am I: worn suit, this folder's .suitrc, session, attention items
     sets                        Show defined suits and which one (if any) is active
 
   ${chalk.bold("Wear globally")} — your default outfit, every new session
@@ -70,14 +75,20 @@ const HELP = `
     migrate                     Relocate a legacy skillsets/agentsuit root to strongsuit
     completion <shell>          Print shell completion (bash or zsh)
 
-  ${chalk.bold("Aliases")} (older names, still work)
-    new <set> [--skills a,b]    = tailor    ·    use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
+  ${chalk.bold("Legacy")} (writes ~/.claude/strongsuit)
+    tailor <suit> [flags]       Edit a legacy suit: interactive picker, or --skills a,b / --add x --remove y
+    legacy-show <suit>          Legacy manifest: every component, active state, dangling entries flagged
+    legacy-status [--short]     Worn suit, this folder's .suitrc, attention items
+    legacy-list                 Every skill in the legacy library and whether it's active
+    legacy-import <path> [--as name]   Copy a skill folder into the legacy library
+    use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
     --project     Operate on ./.claude/* instead of ~/.claude/*
-    --skills a,b,c            tailor/new: replace the suit's skill list (validated, no prompt)
+    --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
     --add a,b / --remove c    tailor: merge changes into the skill list
-    --as <name>   import: rename the skill in the library
+    --as <name>               import: the name in the library
+    --kind <kind>             import: skills (default), commands, agents or rules
     --yes                     Approve reviewed remote components except code-executing ones
     --approve-code-execution  Also approve hooks and other code-executing components
     --continue                run: resume the latest suit-launched session here
@@ -87,11 +98,11 @@ const HELP = `
     --allow-untested          run: launch on an untested claude version
     --update                  review: re-resolve floating packages
     --allow-young-deps        review: accept packages younger than 5 days
-    --json                    review: print the outcome as JSON
+    --json                    review/show/list/status: print one JSON document
 
   ${chalk.bold("Examples")}
     $ suit init
-    $ suit tailor coding --skills docx,pptx
+    $ suit new coding --skills docx,pptx
     $ suit up coding                  # default outfit
     $ suit run writing -- -p "draft"  # one session only
     $ suit review coding
@@ -127,6 +138,7 @@ export async function main(argv: string[]): Promise<number> {
         json: { type: "boolean", default: false },
         project: { type: "boolean", default: false },
         as: { type: "string" },
+        kind: { type: "string" },
         yes: { type: "boolean", default: false },
         approveCodeExecution: { type: "boolean", default: false },
         continue: { type: "boolean", default: false },
@@ -167,6 +179,8 @@ export async function main(argv: string[]): Promise<number> {
         runRestore(scope);
         break;
       case "list":
+        return await cmdList({ json: cli.flags.json });
+      case "legacy-list":
         runList(scope);
         break;
       case "sets":
@@ -176,14 +190,23 @@ export async function main(argv: string[]): Promise<number> {
         await runAdopt(scope, { to: cli.flags.to });
         break;
       case "status":
+        return await cmdStatus({ json: cli.flags.json });
+      case "legacy-status":
         runStatus(scope, { short: cli.flags.short });
         break;
       case "show":
         requireArg(args[0], "suit name");
+        return await cmdShow(args[0], { json: cli.flags.json });
+      case "legacy-show":
+        requireArg(args[0], "suit name");
         runShow(args[0], scope);
         break;
+      case "new": {
+        requireArg(args[0], "suit name");
+        const skills = splitList(cli.flags.skills);
+        return await cmdNew(args[0], skills === undefined ? {} : { skills });
+      }
       case "tailor":
-      case "new":
         requireArg(args[0], "suit name");
         await runTailor(args[0], {
           skills: splitList(cli.flags.skills),
@@ -258,7 +281,16 @@ export async function main(argv: string[]): Promise<number> {
         requireArg(args[1], "skill name");
         await runTailor(args[0], { remove: [args[1]] });
         break;
-      case "import":
+      case "import": {
+        requireArg(args[0], "path");
+        const kind = cli.flags.kind ?? "skills";
+        if (!isFileKind(kind)) {
+          err(`--kind must be one of ${FILE_KINDS.join(", ")}`);
+          return EXIT.usage;
+        }
+        return cmdImport(args[0], cli.flags.as === undefined ? { kind } : { as: cli.flags.as, kind });
+      }
+      case "legacy-import":
         requireArg(args[0], "path");
         runImport(args[0], cli.flags.as);
         break;

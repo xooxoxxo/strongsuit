@@ -56,7 +56,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="init restore install sync list sets new use enable disable add remove import run resume review completion"
+  local commands="new import show list status run resume review init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -66,7 +66,7 @@ _suit_completion() {
 
   # Complete arguments based on command
   case "\$prev" in
-    new|use)
+    tailor|use|up|legacy-show)
       # Complete set names
       local sets=\$(suit completion --list-sets 2>/dev/null)
       COMPREPLY=($(compgen -W "\$sets" -- "\$cur"))
@@ -76,7 +76,7 @@ _suit_completion() {
       local skills=\$(suit completion --list-skills 2>/dev/null)
       COMPREPLY=($(compgen -W "\$skills" -- "\$cur"))
       ;;
-    run|review)
+    run|review|show)
       # Complete suit names
       local suits=\$(suit completion --list-suits 2>/dev/null)
       COMPREPLY=($(compgen -W "\$suits" -- "\$cur"))
@@ -93,8 +93,11 @@ _suit_completion() {
         COMPREPLY=($(compgen -W "\$sets" -- "\$cur"))
       fi
       ;;
-    import)
+    import|legacy-import)
       # File/directory completion (default behavior)
+      ;;
+    --kind)
+      COMPREPLY=($(compgen -W "skills commands agents rules" -- "\$cur"))
       ;;
     as)
       # The --as flag takes a custom name (just let user type)
@@ -120,15 +123,22 @@ _suit_completion() {
     'restore:Put the active skills dir back to its pre-init state'
     'install:Fetch a remote suit into quarantine, review it, register it'
     'sync:Re-fetch an installed suit; drifted components blocked until re-reviewed'
-    'list:Show every skill in the library and whether it'"'"'s active'
+    'new:Create a suit'
+    'show:Show a suit'"'"'s components, review state and pins'
+    'list:List suits with origin and review state'
+    'status:Sessions suit run started in this directory'
     'sets:Show defined sets and which one (if any) is active'
-    'new:Interactively pick skills for a new (or existing) set'
+    'tailor:Edit a legacy suit'
+    'legacy-show:Show a legacy suit manifest'
+    'legacy-status:Legacy worn suit and attention items'
+    'legacy-list:Show every skill in the legacy library and whether it'"'"'s active'
+    'legacy-import:Copy a skill folder into the legacy library'
     'use:Activate exactly the skills in a set, deactivating everything else'
     'enable:Activate a single skill without changing set membership'
     'disable:Deactivate a single skill without changing set membership'
     'add:Add a skill to a set'"'"'s definition'
     'remove:Remove a skill from a set'"'"'s definition'
-    'import:Copy an external skill folder into the library'
+    'import:Copy a skill folder or .md file into the library'
     'run:Launch one Claude session wearing a suit'
     'resume:Resume a suit-launched session in its suit'
     'review:Review a suit'"'"'s changes'
@@ -149,7 +159,7 @@ _suit_completion() {
       ;;
     args)
       case \${words[2]} in
-        use|new)
+        use|up|tailor|legacy-show)
           # Complete with set names
           local sets=\$(suit completion --list-sets 2>/dev/null)
           _values 'sets' \$(echo "\$sets" | tr '\n' ' ')
@@ -159,7 +169,7 @@ _suit_completion() {
           local skills=\$(suit completion --list-skills 2>/dev/null)
           _values 'skills' \$(echo "\$skills" | tr '\n' ' ')
           ;;
-        run|review)
+        run|review|show)
           # Complete with suit names
           local suits=\$(suit completion --list-suits 2>/dev/null)
           _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
@@ -176,9 +186,9 @@ _suit_completion() {
             _values 'sets' \$(echo "\$sets" | tr '\n' ' ')
           fi
           ;;
-        import)
+        import|legacy-import)
           # File/directory completion
-          _files -/
+          _files
           ;;
       esac
       ;;

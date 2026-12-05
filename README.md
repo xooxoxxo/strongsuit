@@ -19,7 +19,7 @@ A **suit** is a named bundle of Claude Code customization: skills, commands, age
 npm install -g strongsuit         # gives you the `suit` command
 
 suit init                         # adopt existing skills into the library (backup taken first)
-suit new coding --skills docx,pptx,xlsx
+suit tailor coding --skills docx,pptx,xlsx
 suit up coding                    # activate globally
 suit run writing                  # or: wear a suit for ONE session, no global changes
 ```
@@ -97,11 +97,12 @@ Token counts are **estimates** (SKILL.md bytes / 4), useful for spotting bloated
 ```bash
 suit init                              # One-time: migrate existing skills into the library (backup first)
 suit restore                           # Put the active skills dir back to its pre-init state
-suit list                              # Show library with on/off + token estimates
+suit new <suit> [--skills a,b]         # Create a suit; a skill only in ~/.claude/skills is copied in
+suit show <suit> [--json]              # Components, review state, pins, what was left out
+suit list [--json]                     # Every suit with its origin and review state
+suit status [--json]                   # The sessions `suit run` started in this directory (latest 5)
+suit import <path> [--as <name>] [--kind <kind>]  # Copy a skill dir, or a commands/agents/rules .md, into the library
 suit sets                              # List every defined set; mark the currently active one
-suit tailor <suit> [flags]             # THE edit command: picker, or --skills a,b / --add x --remove y
-suit show <suit>                       # Full manifest: active state, dangling components flagged
-suit status [--short]                  # Where am I: worn suit, .suitrc here, session, attention items
 suit adopt [--to <suit>]               # Library skills installed by other tools (marketplace, npx skills)
 suit up <suit>                         # Atomically activate a suit (use <set> is an alias)
 suit off                               # Deactivate all managed entries
@@ -111,8 +112,17 @@ suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit (or
 suit resume [session-id]               # Resume a conversation re-dressed in the suit it was born with
 suit enable <skill>                    # Turn on one skill (outside any set)
 suit disable <skill>                   # Turn off one skill
-suit import <path> [--as <name>]       # Copy a skill into the library
 suit completion <shell>                # bash/zsh completion
+```
+
+Legacy commands, which work on `~/.claude/strongsuit`:
+
+```bash
+suit tailor <suit> [flags]             # Edit a legacy suit: picker, or --skills a,b / --add x --remove y
+suit legacy-show <suit>                # Legacy manifest: active state, dangling components flagged
+suit legacy-status [--short]           # Worn suit, .suitrc here, attention items
+suit legacy-list                       # Legacy library with on/off + token estimates
+suit legacy-import <path> [--as <name>]  # Copy a skill into the legacy library
 ```
 
 Most commands accept `--project` to target `./.claude/skills` (repo-local) instead of the global `~/.claude/skills`. Define suits once; activate them globally or per project.
@@ -121,7 +131,7 @@ Most commands accept `--project` to target `./.claude/skills` (repo-local) inste
 
 Every command is scriptable without a terminal:
 
-- `suit new <set> --skills a,b,c` defines a set non-interactively (the flag names the full set and overwrites without prompting).
+- `suit tailor <set> --skills a,b,c` defines a set non-interactively (the flag names the full set and overwrites without prompting).
 - `suit up/install/sync --yes` accept every reviewed component except code-executing ones (hooks); add `--approve-code-execution` to accept those too. `--yes` never re-approves content that drifted from its approved pin.
 - A command that would need a prompt on a non-TTY without these flags fails with guidance instead of hanging.
 

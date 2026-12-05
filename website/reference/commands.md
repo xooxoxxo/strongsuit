@@ -30,10 +30,29 @@ Returns the active skills directory to its exact pre-init state from the snapsho
 ### `suit migrate`
 Relocates a legacy `~/.claude/skillsets` or `~/.claude/agentsuit` root to `~/.claude/strongsuit`. One-time, for upgrades from old versions.
 
+## Suits
+
+### `suit new <name> [--skills a,b]`
+Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as one you made here, so its review is one batch. A skill that is not in the library but is in `~/.claude/skills/<skill>` is copied into the library (a copy, never a link) and named in the output. A skill in neither place exits 1 and names it; nothing is written. An existing suit exits 1 and names its file. Review the suit before its first run: `suit review <name>`.
+
+### `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
+Copies a directory, or a `.md` file for kinds other than skills, into `library/<kind>/<name>`. The default kind is `skills`, and a skill needs `SKILL.md`. It never moves or links: a link is copied from its target. A name already in the library exits 1.
+
+### `suit show <suit> [--json]`
+The suit's components, its review state (`reviewed`, `changed: <keys>`, `needs review`), the pins in the lock (key, hash, how it was approved) and the owners left out at review, with their reasons. An unknown suit exits 2.
+
+### `suit list [--json]`
+Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
+
+### `suit status [--json]`
+The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
+
+`--json` on `show`, `list` and `status` prints one JSON document on stdout and nothing else.
+
 ## Inspecting
 
-### `suit list`
-Every library skill: on/off state, estimated token cost (`bytes/4` — an estimate, not a measurement), `[external]`/`[manual-only]`/broken-link badges, and an active-total footer. On an empty library, prints the getting-started path instead.
+### `suit legacy-list`
+Every legacy library skill: on/off state, estimated token cost (`bytes/4` — an estimate, not a measurement), `[external]`/`[manual-only]`/broken-link badges, and an active-total footer. On an empty library, prints the getting-started path instead.
 
 ### `suit sets`
 All defined sets (suits), the currently active one marked.
@@ -41,19 +60,19 @@ All defined sets (suits), the currently active one marked.
 ## Defining suits
 
 ### `suit tailor <name> [flags]`
-THE edit command. No flags: interactive picker, pre-checked with the suit's current members (creates or alters). Scripts: `--skills a,b,c` replaces the whole list, `--add x,y`/`--remove z` merge changes — all validated against the library. `new`, `add`, `remove` are aliases onto this. MCP servers, plugins and hooks: edit the suit's `suit.yaml` directly.
+Edits a legacy suit in `~/.claude/strongsuit`. No flags: interactive picker, pre-checked with the suit's current members (creates or alters). Scripts: `--skills a,b,c` replaces the whole list, `--add x,y`/`--remove z` merge changes — all validated against the library. `add` and `remove` are aliases onto this. MCP servers, plugins and hooks: edit the suit's `suit.yaml` directly.
 
-### `suit show <name>`
-The full manifest, human-shaped: skills with live on/off state, commands/agents/rules with resolution checks, MCP servers, plugins, hooks with their full commands. Components that no longer resolve in the library (uninstalled later) are flagged red; `suit up` will skip those with a warning.
+### `suit legacy-show <name>`
+The legacy manifest, human-shaped: skills with live on/off state, commands/agents/rules with resolution checks, MCP servers, plugins, hooks with their full commands. Components that no longer resolve in the library (uninstalled later) are flagged red; `suit up` will skip those with a warning.
 
-### `suit status [--short]`
+### `suit legacy-status [--short]`
 Orientation: what you're wearing globally (exact-match suit, or mixed/none, with token estimate and a leaner-set warning past ~2000), what this directory's `.suitrc` wants, the latest suit-launched session here, and attention items — skills toggled off in Claude Code's `/skills` panel, external arrivals, dangling components. `--short` prints one plain line for shell prompts: `coding · 3/12 · ~61tok`.
 
 ### `suit adopt [--to <suit>]`
-Skills installed by other tools (Claude Code marketplace, `npx skills`, hand-copied) appear as real directories among strongsuit's symlinks — `list`/`up` notice them in one line, and `adopt` libraries them (snapshot first) and optionally tailors them into a suit.
+Skills installed by other tools (Claude Code marketplace, `npx skills`, hand-copied) appear as real directories among strongsuit's symlinks — `legacy-list`/`up` notice them in one line, and `adopt` libraries them (snapshot first) and optionally tailors them into a suit.
 
-### `suit import <path> [--as <name>]`
-Copies an external skill folder into the library.
+### `suit legacy-import <path> [--as <name>]`
+Copies an external skill folder into the legacy library.
 
 ## Activating
 
