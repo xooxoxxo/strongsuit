@@ -5,7 +5,7 @@
 
 import { assessFromCaps, type Adapter, type Assessment, type LoadProfile } from "../../adapter.js";
 import { homeShown } from "../../home.js";
-import { escapeText } from "../../review/plan.js";
+import { escapePath, escapeText } from "../../review/plan.js";
 import { claudeInvocation, parseClaudeArgs } from "./args.js";
 import { compileClaude, validateClaude } from "./compile.js";
 import { claudeInventory } from "./inventory.js";
@@ -38,7 +38,7 @@ export function assessClaude(input: Parameters<Adapter["assess"]>[0]): Assessmen
     if (s.transport === "stdio" && s.cwd !== undefined && !a.skipped.some((x) => x.key === key)) {
       a.losses.push({
         code: "other",
-        message: `claude${v} starts MCP server '${escapeText(name)}' in the session directory, not ${escapeText(homeShown(s.cwd))}`,
+        message: `claude${v} starts MCP server '${escapeText(name)}' in the session directory, not ${escapePath(homeShown(s.cwd))}`,
         waivable: true,
       });
     }
