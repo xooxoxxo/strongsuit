@@ -33,6 +33,7 @@ function inputOf(suit: BuiltSuit, skipped: CompileInput["skipped"] = []): Compil
     skipped,
     ambient: { items: [], hash: digestOf([]) },
     caps: fakeCaps(),
+    validator: "native",
   });
 }
 

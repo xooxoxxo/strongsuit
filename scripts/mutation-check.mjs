@@ -229,6 +229,30 @@ const MUTATIONS = [
     testFile: "test/core/native-hooks.test.ts",
     test: "build blocks a native hook the merged suit can't honour…",
   },
+  {
+    file: "src/core/adapters/claude/settings.ts",
+    what: "settings drops a portable hook with no launch entry",
+    find: "if (!Object.hasOwn(input.launch, key)) throw new Error(`claude compile: ${key} has no launch entry`);",
+    replace: "if (!Object.hasOwn(input.launch, key)) return;",
+    testFile: "test/core/adapters/claude-compile.test.ts",
+    test: "a hook that should run but has no launch entry refuses to compile…",
+  },
+  {
+    file: "src/core/adapters/claude/settings.ts",
+    what: "settings drops a native command hook with no launch entry",
+    find: "if (!Object.hasOwn(input.launch, owner)) throw new Error(`claude compile: ${owner} has no launch entry`);",
+    replace: "if (!Object.hasOwn(input.launch, owner)) return;",
+    testFile: "test/core/adapters/claude-compile.test.ts",
+    test: "a hook that should run but has no launch entry refuses to compile…",
+  },
+  {
+    file: "src/core/adapters/claude/args.ts",
+    what: "short-alias cluster walk skipped",
+    find: '    if (a.length > 1 && a.startsWith("-")) {',
+    replace: "    if (false) {",
+    testFile: "test/core/adapters/claude-session.test.ts",
+    test: "a short alias with an attached value is read as commander reads it…",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

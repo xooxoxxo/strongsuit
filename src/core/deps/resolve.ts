@@ -116,7 +116,7 @@ interface ProgramSearch {
 }
 
 /** PATHEXT's suffixes on win32 (cmd's default when unset); none elsewhere. */
-function programExts(platform: NodeJS.Platform, pathExt: string | undefined): string[] {
+export function programExts(platform: NodeJS.Platform, pathExt: string | undefined): string[] {
   if (platform !== "win32") return [];
   return (pathExt || ".COM;.EXE;.BAT;.CMD").split(";").filter((e) => e.startsWith("."));
 }
