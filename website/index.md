@@ -77,7 +77,7 @@ finish review, the verdict, and DESIGN.md.
     <pre class="lb-term" aria-label="Terminal example"><code>$ suit up coding
   ✓ skills: docx, pptx, xlsx
 Suit "coding" active.
-$ suit status --short
+$ suit legacy-status --short
 coding · 3/12 · ~61tok</code></pre>
   </div>
   <aside class="lb-spec" aria-label="Suit specification">
@@ -159,11 +159,11 @@ MCP is exclusive: this session gets only the suit's servers.</code></pre>
   <p class="lb-fitting-sub">Tailoring is a command, not a config format.</p>
   <pre class="lb-term lb-term--wide" aria-label="Terminal example"><code>$ suit tailor coding --skills docx,pptx,xlsx
 Saved set "coding" with 3 skill(s).
-$ suit show coding
+$ suit legacy-show coding
 coding
 Skills
   ● on  docx     ● on  pptx     ● on  xlsx
-$ suit list
+$ suit legacy-list
  ● on   docx      ~18 tok
  ● on   pptx      ~19 tok
  ● on   xlsx      ~24 tok

@@ -259,9 +259,21 @@ function fromPrevious(dep: DepRecord, previous: Map<string, DepRecord>): DepReco
   return v.ok ? prev : unpin(dep, `dependency copy ${v.reason}`);
 }
 
+let defaultOverride: IntegrityResolver | null = null;
+
+/**
+ * Test seam (`runCli`): while set, `defaultResolver()` called without
+ * options returns `r`, so a command run in-process never reaches the network
+ * or the caller's PATH. `null` restores the real resolver.
+ */
+export function setDefaultResolver(r: IntegrityResolver | null): void {
+  defaultOverride = r;
+}
+
 export function defaultResolver(
   opts: { run?: Runner; fetch?: Fetcher; pathEnv?: string; platform?: NodeJS.Platform; pathExt?: string } = {},
 ): IntegrityResolver {
+  if (defaultOverride !== null && Object.keys(opts).length === 0) return defaultOverride;
   const run = opts.run ?? spawnRunner;
   const fetcher = opts.fetch ?? netFetch;
   return {

@@ -69,7 +69,7 @@ Valid events: `PreToolUse`, `PostToolUse`, `Notification`, `UserPromptSubmit`, `
 
 ## Sets and suits
 
-`suit new`, `suit add`, `suit remove`, and `suit sets` speak in "sets" — a set **is** a suit whose manifest only lists skills. Editing a set edits the manifest; there is no second storage format. A legacy `sets.json` from older versions is converted automatically on first read (the original is kept as `sets.json.migrated`).
+`suit tailor`, `suit add`, `suit remove`, and `suit sets` speak in "sets" — a set **is** a suit whose manifest only lists skills. Editing a set edits the manifest; there is no second storage format. A legacy `sets.json` from older versions is converted automatically on first read (the original is kept as `sets.json.migrated`).
 
 ## Editing
 
@@ -78,7 +78,7 @@ Manifests are plain files — edit them directly, or:
 ```bash
 suit add coding docx        # add a skill to a suit
 suit remove coding docx
-suit new coding --skills a,b,c   # replace the skill list wholesale
+suit tailor coding --skills a,b,c   # replace the skill list wholesale
 ```
 
 See the [manifest reference](/reference/manifest) for the full schema and validation rules.
