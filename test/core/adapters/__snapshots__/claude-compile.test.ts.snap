@@ -46,7 +46,7 @@ exports[`claude compile > golden: the whole artifact and the final args, identic
   },
   "settings.json": {
     "mode": 292,
-    "sha256": "27d311078ceab196d603fbc271efe0a02c6bf1d2dee968b06be4f88731176154",
+    "sha256": "6d0f6dad94bc755bc78cd7714a83e449e5a1043606a6abe3b878e379b05e26b1",
   },
   "skills/alpha/SKILL.md": {
     "mode": 292,

@@ -170,8 +170,8 @@ export interface Adapter {
   probe(): Promise<ProbeResult>;
   /** Reads config; never starts servers. `suitSkills` names the suit's skills. */
   inventory(entry: EntryPoint, cwd: string, suitSkills: string[]): Promise<AmbientInventory>;
-  /** `args` is the caller's kept arguments (`ParsedArgs.kept`). */
-  assess(input: { suit: BuiltSuit; caps: CapabilityTable; ambient: AmbientInventory; args: string[]; cwd: string }): Assessment;
+  /** `args` is the caller's kept arguments (`ParsedArgs.kept`); `version` is the probed harness version, when known. */
+  assess(input: { suit: BuiltSuit; caps: CapabilityTable; ambient: AmbientInventory; args: string[]; cwd: string; version?: string }): Assessment;
   /**
    * Takes each owner's command, args, cwd and env from `input.launch` only,
    * never from the manifest. Executable entries of an `x-<harness>` block (native hooks and the

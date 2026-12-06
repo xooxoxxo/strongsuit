@@ -262,7 +262,7 @@ const MUTATIONS = [
     test: "a secret reaches only its server, through a 0600 file that is gone afterwards…",
   },
   {
-    file: "src/commands/core/import.ts",
+    file: "src/core/copy.ts",
     what: "import follows a link outside the source",
     find: "      if (!within(root, real)) throw",
     replace: "      if (false) throw",

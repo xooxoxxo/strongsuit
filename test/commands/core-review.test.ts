@@ -2,7 +2,10 @@
  * `suit review` on the core (plan Task 14), through `runCli`.
  */
 
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { defaultLegacyRoot } from "../../src/core/migrate.js";
 import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
 import { formatOutcome } from "../../src/commands/core/format.js";
 import { RejectedRestrictionError } from "../../src/core/review/review-suit.js";
@@ -93,6 +96,31 @@ describe("suit review", () => {
   it("an unknown suit exits 2; a missing name exits 2", async () => {
     expect((await runCli(["review", "nosuch"])).code).toBe(2);
     expect((await runCli(["review"])).code).toBe(2);
+  });
+
+  it("an unknown suit that is a legacy suit points at migrate, then review (run, resume, show and review)", async () => {
+    // The legacy home is the test setup's STRONGSUIT_LEGACY_HOME.
+    const dir = path.join(defaultLegacyRoot(), "suits", "old");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "suit.yaml"), "name: old\nskills: []\n");
+    onTestFinished(() => fs.rmSync(defaultLegacyRoot(), { recursive: true, force: true }));
+    const hint = "no suit 'old' (suits: none); it is a legacy suit: run 'suit migrate', then 'suit review old'";
+    for (const argv of [["review", "old"], ["run", "old"], ["show", "old"]]) {
+      const r = await runCli(argv);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain(hint);
+    }
+    const plain = await runCli(["review", "other"]);
+    expect(plain.code).toBe(2);
+    expect(plain.stderr).not.toContain("legacy");
+  });
+
+  it("an error escapes control characters (m3)", async () => {
+    writeSuit("s", 'version: 2\nname: s\nskills: ["a\\x07b"]\n');
+    const r = await runCli(["review", "s", "--yes"]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("invalid name 'a\\x07b'");
+    expect(r.stderr).not.toContain("\x07");
   });
 
   it("formatOutcome escapes keys and reasons", () => {

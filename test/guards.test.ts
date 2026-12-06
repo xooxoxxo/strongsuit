@@ -47,14 +47,15 @@ describe("G1: homedir isolation guard", () => {
 });
 
 /**
- * G3: Path-containment guard — all managed paths must be inside STRONGSUIT_HOME.
+ * G3: Path-containment guard — all managed paths must be inside the legacy
+ * Claude home, STRONGSUIT_LEGACY_HOME.
  * Scans allManagedPaths() for user scope only and verifies
  * that every computed path is within the temp home root.
- * (Project scope paths are legitimately outside STRONGSUIT_HOME by design.)
+ * (Project scope paths are legitimately outside STRONGSUIT_LEGACY_HOME by design.)
  */
 describe("G3: path-containment guard", () => {
-  it("all user-scoped managed paths are contained within STRONGSUIT_HOME", () => {
-    const tempHome = process.env.STRONGSUIT_HOME;
+  it("all user-scoped managed paths are contained within STRONGSUIT_LEGACY_HOME", () => {
+    const tempHome = process.env.STRONGSUIT_LEGACY_HOME;
     expect(tempHome).toBeDefined();
     if (!tempHome) return;
 

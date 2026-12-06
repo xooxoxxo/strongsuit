@@ -24,7 +24,10 @@ import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
+import { cmdPrune } from "./commands/core/prune.js";
+import { cmdMigrate } from "./commands/core/migrate.js";
 import { err, EXIT, message, out } from "./commands/core/format.js";
+import { escapeText } from "./core/review/plan.js";
 import type { Scope } from "./activate.js";
 
 export { EXIT };
@@ -44,7 +47,7 @@ function requireArg(value: string | undefined, label: string): asserts value is 
 
 const HELP = `
   ${chalk.bold("Usage")}
-    $ suit <command> [args] [--project]
+    $ suit <command> [args] [flags]
 
   ${chalk.bold("Suits")}
     new <suit> [--skills a,b]   Create a suit (a skill only in ~/.claude/skills is copied into the library)
@@ -52,31 +55,25 @@ const HELP = `
     show <suit> [--json]        Components, review state, pins and what was left out
     list [--json]               Every suit with its origin and review state
     status [--json]             The sessions 'suit run' started in this directory
-
-  ${chalk.bold("The closet")} — what you own
-    install <source> [--yes]    Fetch a remote suit (owner/repo[@ref], URL, dir) through quarantine + review
-    adopt [--to <suit>]         Library skills that arrived via other installers (marketplace, npx skills)
-    sets                        Show defined suits and which one (if any) is active
-
-  ${chalk.bold("Wear globally")} — your default outfit, every new session
-    up <suit>                   Atomically activate all entries in a suit manifest
-    off                         Deactivate all managed entries
-    sync <suit>                 Re-fetch an installed suit; changed components blocked until re-reviewed
-    enable/disable <skill>      One-off toggle without changing any suit
-
-  ${chalk.bold("Wear for one session")} — one meeting, nothing global changes
+    review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [-- <args>]      Launch one Claude session wearing the suit (reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
-    review <suit>               Review a suit's changes and approve or refuse them
-
-  ${chalk.bold("Safety")}
-    init                        One-time: adopt existing skills into the library (backup taken first)
-    restore                     Put the active skills dir back to its pre-init state
-    migrate                     Relocate a legacy skillsets/agentsuit root to strongsuit
+    prune [--dry-run]           Remove cached builds and package copies nothing needs any more
+    migrate [--dry-run]         Copy the legacy suits, library and claudemd fragments here (~/.claude is untouched)
     completion <shell>          Print shell completion (bash or zsh)
 
-  ${chalk.bold("Legacy")} (work on ~/.claude/strongsuit)
+  ${chalk.bold("Legacy (work on ~/.claude/strongsuit and ~/.claude)")}
+    init                        One-time: adopt existing skills into the library (backup taken first)
+    restore                     Put the active skills dir back to its pre-init state
+    legacy-migrate              Relocate a legacy skillsets/agentsuit root to strongsuit
+    install <source> [--yes]    Fetch a remote suit (owner/repo[@ref], URL, dir) through quarantine + review
+    sync <suit>                 Re-fetch an installed suit; changed components blocked until re-reviewed
+    adopt [--to <suit>]         Library skills that arrived via other installers (marketplace, npx skills)
+    sets                        Show defined suits and which one (if any) is active
     tailor <suit> [flags]       Edit a legacy suit: interactive picker, or --skills a,b / --add x --remove y
+    up <suit>                   Atomically activate all entries in a suit manifest, globally
+    off                         Deactivate all managed entries
+    enable/disable <skill>      One-off toggle without changing any suit
     legacy-show <suit>          Legacy manifest: every component, active state, dangling entries flagged
     legacy-status [--short]     Worn suit, this folder's .suitrc, attention items
     legacy-list                 Every skill in the legacy library and whether it's active
@@ -84,28 +81,28 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --project     Legacy commands: operate on ./.claude/* instead of ~/.claude/*
+    --json                    review/show/list/status: print one JSON document
+    --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
+    --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
-    --add a,b / --remove c    tailor: merge changes into the skill list
     --as <name>               import: the name in the library
     --kind <kind>             import: skills (default), commands, agents or rules
-    --yes                     Approve reviewed remote components except code-executing ones
-    --approve-code-execution  Also approve hooks and other code-executing components
     --continue                run: resume the latest suit-launched session here
-    --no-input                run/resume/review: never ask; what needs you waits
     --strict                  run: a convenience warning is an error
     --allow-degraded-security <digest>   run: launch with exactly these security losses
     --allow-untested          run: launch on an untested claude version
     --update                  review: re-resolve floating packages
     --allow-young-deps        review: accept packages younger than 5 days
-    --json                    review/show/list/status: print one JSON document
+    --yes                     Approve reviewed components except code-executing ones
+    --approve-code-execution  Legacy: also approve hooks and other code-executing components
+    --add a,b / --remove c    tailor: merge changes into the skill list
+    --project                 Legacy: operate on ./.claude/* instead of ~/.claude/*
 
   ${chalk.bold("Examples")}
-    $ suit init
     $ suit new coding --skills docx,pptx
-    $ suit up coding                  # default outfit
-    $ suit run writing -- -p "draft"  # one session only
     $ suit review coding
+    $ suit run coding -- -p "draft"   # one session wears the suit
+    $ suit prune --dry-run
   `;
 
 /**
@@ -147,6 +144,7 @@ export async function main(argv: string[]): Promise<number> {
         remove: { type: "string" },
         to: { type: "string" },
         short: { type: "boolean", default: false },
+        dryRun: { type: "boolean", default: false },
       },
     }
   );
@@ -166,10 +164,19 @@ export async function main(argv: string[]): Promise<number> {
   // run and resume take the same launch flags (ruling R42): the blocked hint names them.
   const launchFlags: ResumeFlags = { noInput, strict: cli.flags.strict, allowUntested: cli.flags.allowUntested };
   if (cli.flags.allowDegradedSecurity !== undefined) launchFlags.allowDegradedSecurity = cli.flags.allowDegradedSecurity;
+  // Legacy commands ask through inquirer when stdin is a terminal; --no-input turns that off.
+  const legacyInput = noInput ? { interactive: false } : {};
+  // Legacy commands report failure through process.exitCode: start clean, and
+  // hand the code back (bin.ts sets it) rather than leave it set in this process.
+  const priorExitCode = process.exitCode;
+  process.exitCode = undefined;
+  let legacyCode: typeof process.exitCode;
 
   try {
     switch (command) {
       case "migrate":
+        return cmdMigrate({ dryRun: cli.flags.dryRun });
+      case "legacy-migrate":
         runMigrate();
         break;
       case "init":
@@ -180,6 +187,8 @@ export async function main(argv: string[]): Promise<number> {
         break;
       case "list":
         return await cmdList({ json: cli.flags.json });
+      case "prune":
+        return cmdPrune({ dryRun: cli.flags.dryRun });
       case "legacy-list":
         runList(scope);
         break;
@@ -216,6 +225,7 @@ export async function main(argv: string[]): Promise<number> {
           skills: splitList(cli.flags.skills),
           add: splitList(cli.flags.add) ?? [],
           remove: splitList(cli.flags.remove) ?? [],
+          ...legacyInput,
         });
         break;
       case "install":
@@ -224,6 +234,7 @@ export async function main(argv: string[]): Promise<number> {
           as: cli.flags.as,
           yes: cli.flags.yes,
           approveCodeExecution: cli.flags.approveCodeExecution,
+          ...legacyInput,
         });
         break;
       case "sync":
@@ -231,6 +242,7 @@ export async function main(argv: string[]): Promise<number> {
         await runSync(args[0], scope, {
           yes: cli.flags.yes,
           approveCodeExecution: cli.flags.approveCodeExecution,
+          ...legacyInput,
         });
         break;
       case "run":
@@ -254,6 +266,7 @@ export async function main(argv: string[]): Promise<number> {
         await runUp(args[0], scope, {
           yes: cli.flags.yes,
           approveCodeExecution: cli.flags.approveCodeExecution,
+          ...legacyInput,
         });
         break;
       case "use":
@@ -262,6 +275,7 @@ export async function main(argv: string[]): Promise<number> {
         await runUp(args[0], scope, {
           yes: cli.flags.yes,
           approveCodeExecution: cli.flags.approveCodeExecution,
+          ...legacyInput,
         });
         break;
       case "off":
@@ -301,13 +315,20 @@ export async function main(argv: string[]): Promise<number> {
       case "completion":
         requireArg(args[0], "shell");
         return runCompletion(args[0], args[1]);
-      default:
+      case undefined:
         out(cli.help);
-        return command === undefined ? EXIT.ok : EXIT.usage;
+        return EXIT.ok;
+      default:
+        err(`unknown command '${escapeText(command)}'; see 'suit --help'`);
+        return EXIT.usage;
     }
   } catch (e) {
-    err(chalk.red(message(e)));
+    // Each line escaped; a legacy command's own line breaks stay.
+    err(chalk.red(message(e).split("\n").map(escapeText).join("\n")));
     return e instanceof MissingArgError ? EXIT.usage : EXIT.error;
+  } finally {
+    legacyCode = process.exitCode;
+    process.exitCode = priorExitCode;
   }
-  return typeof process.exitCode === "number" ? process.exitCode : EXIT.ok;
+  return typeof legacyCode === "number" ? legacyCode : EXIT.ok;
 }

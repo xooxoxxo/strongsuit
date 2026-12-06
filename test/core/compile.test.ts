@@ -260,6 +260,18 @@ describe("compile", () => {
     expect(keyNames()).toEqual([]);
   });
 
+  it("lets the whole-sessions-dir deny glob through (R52), but not a path or glob naming one session", async () => {
+    const input = await sampleInput();
+    const sessions = path.join(strongsuitHome(), "sessions");
+    const withArg = (a: string): Adapter => editedAdapter((o) => o.args.push(a));
+    expect(() => compile(input, withArg(`Read(/${sessions}/**)`))).not.toThrow();
+    for (const a of [`Read(/${sessions}/abc/**)`, `Read(/${sessions}/**abc)`, `${sessions}/**/x`]) {
+      const err = caught(() => compile(input, withArg(a)));
+      expect(err).toBeInstanceOf(SecretInOutputError);
+      expect((err as SecretInOutputError).where).toBe("arg 2");
+    }
+  });
+
   it("binds the artifact placeholder in launch to finalDir before calling the adapter", async () => {
     const input = await sampleInput({ mcp: "  gh: {command: jq, args: ['.']}\n" });
     const { hash: _h, ...fields } = input;

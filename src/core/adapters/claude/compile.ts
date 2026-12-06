@@ -168,7 +168,7 @@ function mcpJson(input: CompileInput, off: Set<string>, notes: Note[]): { server
       const e = input.launch[key];
       entry = { type: "stdio", command: e.command, args: [...e.args] };
       if (e.env !== undefined) entry.env = { ...e.env };
-      if (e.cwd !== undefined) entry.cwd = e.cwd;
+      // No `cwd`: Claude ignores it (ruling R50); assess reports the loss.
     } else {
       entry = { type: s.transport, url: s.url };
       if (Object.keys(s.headers).length > 0) entry.headers = { ...s.headers };

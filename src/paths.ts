@@ -2,11 +2,12 @@ import os from "node:os";
 import path from "node:path";
 
 /**
- * Root of the Claude home dir. Overridable via STRONGSUIT_HOME for
- * testing/CI so nothing touches a real ~/.claude by accident.
+ * Root of the Claude home dir the legacy commands work on. Overridable via
+ * STRONGSUIT_LEGACY_HOME for testing/CI so nothing touches a real ~/.claude
+ * by accident. (STRONGSUIT_HOME is the core's strongsuit home, never this.)
  */
 export const CLAUDE_HOME =
-  process.env.STRONGSUIT_HOME ?? path.join(os.homedir(), ".claude");
+  process.env.STRONGSUIT_LEGACY_HOME || path.join(os.homedir(), ".claude");
 
 export function activeSkillsDir(scope: "user" | "project"): string {
   return scope === "project"

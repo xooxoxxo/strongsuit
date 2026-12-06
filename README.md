@@ -15,14 +15,17 @@ A **suit** is a named bundle of Claude Code customization: skills, commands, age
 
 ## Quick start
 
-```bash
-npm install -g strongsuit         # gives you the `suit` command
+> **Describes the next release.** strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](RELEASE-NOTES.md).
 
-suit init                         # adopt existing skills into the library (backup taken first)
-suit tailor coding --skills docx,pptx,xlsx
-suit up coding                    # activate globally
-suit run writing                  # or: wear a suit for ONE session, no global changes
+```bash
+npm install -g strongsuit            # gives you the `suit` command
+
+suit new coding --skills docx,pptx   # a suit; a skill only in ~/.claude/skills is copied in
+suit review coding                   # approve what it loads and runs
+suit run coding                      # ONE session wears it; nothing global changes
 ```
+
+Coming from 1.0.0: `suit migrate` copies your suits over, then `suit review <suit>` each one.
 
 ## Why
 
@@ -60,19 +63,21 @@ You approve each component individually. Approvals pin content by hash in `suit.
 
 ## Per-session suits
 
+> **Describes the next release.** strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](RELEASE-NOTES.md).
+
 ```bash
-suit run writing -- -p "draft the launch post"   # one session wears 'writing'
-echo writing > .suitrc                           # this directory's default suit
-suit run                                         # reads .suitrc (nearest ancestor wins)
+suit run writing                                 # one session wears 'writing'
+suit run writing -- -p "draft the launch post"   # claude args go after --
 suit resume                                      # resume, re-dressed in the suit it was born with
 ```
 
-`suit run` materializes the suit as an ephemeral plugin directory of library symlinks and launches `claude` with it: skills/commands/agents for that session only, and **exactly** the suit's MCP servers via strict config replacement. Zero global mutation; the temp dir is cleaned on exit.
+`suit run` compiles the suit into a cached build and launches `claude` with it: skills, commands and agents as a plugin, rules as an appended system prompt, **exactly** the suit's MCP servers, and its hooks and permissions in session settings. Nothing in `~/.claude` is written.
 
-Two honest mechanics, printed at launch rather than papered over:
-
-- **Skills are additive per session** — the session gets the suit *plus* the ambient global/project set. Keep the global set lean if you want sessions close to exclusive.
-- **MCP does not survive a bare resume** — skills replay with the conversation prefix, but MCP flags must be re-applied every launch. strongsuit records every launched session's suit, so `suit resume` and `suit run --continue` re-dress conversations correctly. Bare `claude --resume` gets the ambient config back; no hook can prevent that.
+- **Your own skills, plugins and MCP servers are hidden** in that session (`inherit: ambient` keeps them). What stays active from your Claude config is listed at launch.
+- **A suit runs once reviewed.** An unreviewed one asks in a terminal and exits 3 without one.
+- **`.suitrc` only suggests.** `suit run` with no suit named prints the suggestion and exits 2.
+- **Arguments that would undo the suit exit 4** before anything runs: the MCP, settings, plugin, agent and system-prompt flags, `--bare`, and the permission-skipping and session flags ([full list](https://xooxoxxo.github.io/strongsuit/reference/commands.html)).
+- **MCP does not survive a bare resume.** strongsuit records each session's suit, so `suit resume` and `suit run --continue`, run in the session's directory, re-dress it. Bare `claude --resume` gets the ambient config back; no hook can prevent that.
 
 ## Before and after
 
@@ -105,6 +110,8 @@ suit status [--json]                   # The sessions `suit run` started in this
 suit review <suit>                     # Review a suit's changes and approve or refuse them
 suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit
 suit resume [session-id]               # Resume a conversation in the suit it was born with
+suit prune [--dry-run]                 # Remove cached builds and package copies nothing needs any more
+suit migrate [--dry-run]               # Copy legacy suits and library here; ~/.claude is untouched
 suit completion <shell>                # bash/zsh completion
 ```
 
@@ -126,6 +133,7 @@ suit legacy-show <suit>                # Legacy manifest: active state, dangling
 suit legacy-status [--short]           # Worn suit, .suitrc here, attention items
 suit legacy-list                       # Legacy library with on/off + token estimates
 suit legacy-import <path> [--as <name>]  # Copy a skill into the legacy library
+suit legacy-migrate                    # Relocate a skillsets/agentsuit root (run before suit migrate)
 ```
 
 Most legacy commands accept `--project` to target `./.claude/skills` (repo-local) instead of the global `~/.claude/skills`. The core commands don't take `--project`: they never write to `~/.claude` or `./.claude`.
@@ -137,6 +145,8 @@ Every command is scriptable without a terminal:
 - `suit tailor <set> --skills a,b,c` defines a set non-interactively (the flag names the full set and overwrites without prompting).
 - `suit up/install/sync --yes` accept every reviewed component except code-executing ones (hooks); add `--approve-code-execution` to accept those too. `--yes` never re-approves content that drifted from its approved pin.
 - A command that would need a prompt on a non-TTY without these flags fails with guidance instead of hanging.
+- `--no-input` never prompts, even in a terminal: what needs an answer waits (`run`, `resume`, `review`) or fails with guidance.
+- Errors go to stderr. An unknown command exits 2.
 
 **Exit codes:**
 
@@ -144,26 +154,26 @@ Every command is scriptable without a terminal:
 |---|---|
 | `0` | success |
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
-| `2` | usage: no suit named, an unknown suit or session, a missing argument |
+| `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
 | `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |
 
-`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code; a session killed by a signal maps to `128+signal`.
+`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code (so 3–5 can also be claude's: check stderr); a session killed by a signal maps to `128+signal`.
 
 ## Session behavior
 
 - **New sessions read the current state of `.claude/skills`.** Activating, deactivating, or even editing a skill's description are all visible to a session started afterwards.
 - **Resumed sessions keep the skill context from when they started.** A resumed session replays the conversation prefix — including skills — from session creation time. Live mid-conversation switches are **not** visible to the running session.
-- **Practical guidance:** Switch suits, then start a fresh session — or bind sessions explicitly with `suit run`/`suit resume`, which also keeps MCP isolation intact across resumes.
+- **Practical guidance:** Switch suits, then start a fresh session — or wear a suit for one session with `suit run`; `suit resume` keeps it, MCP included.
 
 ## Limitations
 
 - **Token estimates are approximations.** `bytes / 4` over the whole file. Directionally useful for comparing skills, not a precise measurement. Do not present it as a measurement in marketing.
 - **Windows uses junctions.** Directory links are created as junctions (no Developer Mode needed); single-file components use file symlinks, which may require Developer Mode or elevation on some setups.
 - **Switching is manual, not automatic.** The tool does not detect what kind of work you are doing and adjust. That is intentional — implicit switching would be unpredictable.
-- **Per-session skills are additive**, not exclusive — see [docs/session-isolation.md](docs/session-isolation.md) for the measured details.
-- **Bare `claude --resume` bypasses the suit binding.** Skills survive a resume, MCP flags do not. Always resume suit-launched conversations with `suit resume` or `suit run --continue`; no hook can protect a bare resume.
+- **Per-session hiding has limits.** Own config `suit run` can't hide stays active and is listed at launch — see [docs/session-isolation.md](docs/session-isolation.md) for the measured details.
+- **Bare `claude --resume` bypasses the suit binding.** Resume suit-launched conversations with `suit resume` or `suit run --continue`; no hook can protect a bare resume.
 
 ## Support the project
 

@@ -22,8 +22,8 @@ import { formatTokens } from "../cost.js";
 import { MissingSecretError } from "../manifest/secrets.js";
 import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
-import { InsecureUrlError, systemSecretReader, writeSecretFile } from "./secret-file.js";
-import { recordSession, removeSessionRecord, sessionHome, type SessionRecord } from "./sessions.js";
+import { InsecureUrlError, sweepStaleSecretFiles, systemSecretReader, writeSecretFile } from "./secret-file.js";
+import { recordSession, removeSessionRecord, sessionById, sessionHome, type SessionRecord } from "./sessions.js";
 
 export interface LaunchOptions {
   spec: string;
@@ -182,6 +182,12 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
   const resume = o.resumeId !== undefined;
   const id = o.resumeId ?? randomUUID();
   const adapter = claudeAdapter();
+  try {
+    // Secret files an earlier launcher was killed before removing (R53 m2).
+    sweepStaleSecretFiles();
+  } catch {
+    // A cleanup convenience: the launch goes on (fails open).
+  }
 
   let r: PrepareResult;
   try {
@@ -244,7 +250,9 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
     }
 
     // The launcher's pid from the first write, so prune keeps the artifact from now on.
-    record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt: new Date().toISOString(), artifactKey: r.compiled.key };
+    // A resume keeps the session's launchedAt (m1): it is still the session started then.
+    const launchedAt = (resume ? sessionById(id)?.launchedAt : undefined) ?? new Date().toISOString();
+    record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt, artifactKey: r.compiled.key };
     recordSession({ ...record, pid: process.pid });
     for (const l of bannerLines(r)) o.print(l);
 

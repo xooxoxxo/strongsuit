@@ -1,5 +1,9 @@
 # Suit manifest
 
+::: info Legacy manifest
+This page describes the v1 manifest used by `suit tailor` and the `legacy-*` commands. Suits made with `suit new` or `suit migrate` use the version 2 format under `~/.strongsuit/suits`; its reference comes with the next release. See [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+:::
+
 One YAML file per suit: `~/.claude/strongsuit/suits/<name>/suit.yaml`. The directory name must match the `name` field.
 
 ## Top level
@@ -43,6 +47,8 @@ mcp:
 ```
 
 `name` plus either `command` (stdio) or `type`+`url` (http/sse). Mixing the shapes in one entry is a validation error.
+
+Next release, core suits: on Claude a stdio server's `cwd` isn't applied (Claude starts every server in the session directory), so a suit that sets one gets a degraded-security loss: it launches only with `--allow-degraded-security <digest>`. The digest includes the claude version, so it changes with each claude update.
 
 ### `plugins` — two shapes
 

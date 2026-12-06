@@ -312,7 +312,7 @@ export async function prepare(p: PrepareInput): Promise<PrepareResult> {
   // 11. Assess and classify what launches. Anything blocked returns before
   // compile. A dependency block can't be waived, so then no digest is offered.
   const launching = withoutOwners(suit, deps.off);
-  const assessment = adapter.assess({ suit: launching, caps, ambient, args: parsed.kept, cwd: p.cwd });
+  const assessment = adapter.assess({ suit: launching, caps, ambient, args: parsed.kept, cwd: p.cwd, version: probe.version });
   const support = classifySupport(assessment, launching, adapter.harness, { strict, degradedConsent: p.flags.degradedConsent });
   const blocked = [...deps.blocked, ...support.blocked.map((f) => f.message)];
   if (blocked.length > 0) {

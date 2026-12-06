@@ -4,6 +4,7 @@
  * model call); every spawn has a hard timeout.
  */
 
+import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -11,18 +12,18 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { parseClaudeArgs } from "../../src/core/adapters/claude/args.js";
 import { depsDir, strongsuitHome } from "../../src/core/home.js";
-import { latestSessionFor } from "../../src/core/launch/sessions.js";
-import { readLockV2, recordLocalOrigin, type SuitLock } from "../../src/core/lock.js";
+import { latestSessionFor, recordSession, sessionById, sessionHome } from "../../src/core/launch/sessions.js";
+import { readLockV2, type SuitLock } from "../../src/core/lock.js";
 import {
   FIXTURE_SERVER_MJS,
   makeWritableRecursive,
   outsideDir,
+  pendingBatchSuit,
   reviewedLocal,
   runCli,
   syntheticClaudeHome,
   useTempHome,
   withFakeClaudeOnPath,
-  writeLibraryFile,
   writeSuit,
 } from "../core/helpers.js";
 
@@ -55,11 +56,7 @@ function entry(name: string): SuitLock | undefined {
 const server = (n: string): string => `  ${n}: {command: '${FIXTURE_SERVER_MJS}', args: [${n}]}\n`;
 
 /** An unreviewed local suit `s` (as `suit new` leaves it): skill `a` and server `one`. */
-function unreviewed(): void {
-  writeLibraryFile("skills", "a", { "SKILL.md": "first" });
-  writeSuit("s", `version: 2\nname: s\nskills: [a]\nmcp:\n${server("one")}`);
-  recordLocalOrigin("s", "suit new");
-}
+const unreviewed = (): void => pendingBatchSuit("s");
 
 /** A reviewed `s` with server `one`, then server `two` added to the suit file. */
 async function withAddedServer(): Promise<void> {
@@ -288,6 +285,26 @@ describe.skipIf(process.platform === "win32")("suit run", () => {
   );
 
   it(
+    "a launch sweeps a secret file a killed launcher left in a dead session (m2)",
+    async () => {
+      syntheticClaudeHome({});
+      inDir();
+      withFakeClaudeOnPath();
+      await reviewedLocal("s", "", {});
+      const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+      recordSession({ id: "old", suit: "s", harness: "claude", cwd: "/", launchedAt: new Date().toISOString(), artifactKey: "a".repeat(64), pid: dead });
+      fs.mkdirSync(sessionHome("old"), { recursive: true, mode: 0o700 });
+      const stale = path.join(sessionHome("old"), "claude-mcp-secret.0123abcd.json");
+      fs.writeFileSync(stale, "{}\n", { mode: 0o600 });
+      const at = new Date(Date.now() - 10 * 60_000);
+      fs.utimesSync(stale, at, at);
+      expect((await runCli(["run", "s"])).code).toBe(0);
+      expect(fs.existsSync(stale)).toBe(false);
+    },
+    T,
+  );
+
+  it(
     "forwards claude's exit code",
     async () => {
       syntheticClaudeHome({});
@@ -353,6 +370,31 @@ describe.skipIf(process.platform === "win32")("suit resume", () => {
       const calls = lines(logFile);
       expect(calls).toHaveLength(3);
       for (const c of calls.slice(1)) expect(c.argv.slice(-2)).toEqual(["--resume", id]);
+    },
+    T,
+  );
+
+  it(
+    "resume <id> from another directory exits 2 naming where it started; there, it resumes and keeps launchedAt (m1)",
+    async () => {
+      syntheticClaudeHome({});
+      const repo = inDir();
+      const { logFile } = withFakeClaudeOnPath();
+      await reviewedLocal("s", "", {});
+      expect((await runCli(["run", "s"])).code).toBe(0);
+      const first = latestSessionFor(repo)!;
+
+      process.chdir(outsideDir());
+      const elsewhere = await runCli(["resume", first.id]);
+      expect(elsewhere.code).toBe(2);
+      expect(elsewhere.stderr).toContain(`session ${first.id} started in ${repo}; cd there and resume`);
+      expect(lines(logFile)).toHaveLength(1);
+      expect(sessionById(first.id)).toEqual(first);
+
+      process.chdir(repo);
+      expect((await runCli(["resume", first.id])).code).toBe(0);
+      expect(lines(logFile)).toHaveLength(2);
+      expect(sessionById(first.id)).toMatchObject({ cwd: repo, launchedAt: first.launchedAt });
     },
     T,
   );

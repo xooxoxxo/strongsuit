@@ -144,7 +144,8 @@ function permissionsOf(input: CompileInput): Partial<Record<ClaudePermissionList
   for (const l of CLAUDE_PERMISSION_LISTS) lists[l].push(...x.lists[l]);
 
   // D3: the agent never edits the strongsuit home. The path starts with `/`, so the rule starts with `//`.
-  if (input.guardHome !== "") lists.deny.push(`Edit(/${input.guardHome}/**)`, `Write(/${input.guardHome}/**)`);
+  // R52: nor reads the sessions dir, where the per-invocation secret files are.
+  if (input.guardHome !== "") lists.deny.push(`Edit(/${input.guardHome}/**)`, `Write(/${input.guardHome}/**)`, `Read(/${input.guardHome}/sessions/**)`);
 
   const out: Partial<Record<ClaudePermissionList, string[]>> = {};
   for (const l of CLAUDE_PERMISSION_LISTS) if (lists[l].length > 0) out[l] = [...new Set(lists[l])];
