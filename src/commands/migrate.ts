@@ -19,6 +19,8 @@ export interface MigrateResult {
 }
 
 /**
+ * `suit legacy-migrate` (was `suit migrate` until plan Task 16, which gave
+ * that name to the copy into the strongsuit home).
  * Relocates legacy installations to the new ~/.claude/strongsuit root.
  * Handles migration from both ~/.claude/skillsets and ~/.claude/agentsuit.
  * - Moves library entries: real dirs moved; symlink entries recreated at new path.

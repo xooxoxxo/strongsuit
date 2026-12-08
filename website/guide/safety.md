@@ -40,4 +40,4 @@ Anything fetched by `suit install` exists only under `~/.claude/strongsuit/quara
 
 Green tests are not treated as evidence on their own. Every safety guard in this list has a **mutation test**: the guard was deliberately removed or inverted, and the suite was verified to go red — the ledger ignoring ownership, rollback journalling the wrong target, `--yes` approving code execution, drift activating anyway, cleanup deleting arbitrary paths, the sweeper touching live processes' dirs. A guard whose removal no test notices doesn't count as a guarantee.
 
-Additionally, the test suite enforces containment guards: every path the tool may touch is enumerated and asserted to live inside `~/.claude` (or the OS temp dir for ephemeral session materialization), and the tests themselves run against a sandboxed home — they cannot reach your real config.
+Additionally, the test suite enforces containment guards: every path the legacy commands may touch is enumerated and asserted to live inside `~/.claude` (or the OS temp dir), and the tests themselves run against a sandboxed home — they cannot reach your real config.

@@ -152,6 +152,11 @@ skill, ambient directory with ~99 `mcp__` tools — the session answered
 `codeword=CODEWORD-JADE-3311 mcp_count=0` and exited 0, leaving the real
 `~/.claude` and the OS temp dir byte-untouched.
 
+Note: `STRONGSUIT_HOME` no longer means the legacy Claude home. It now names
+the strongsuit home (`~/.strongsuit`); the legacy commands read their Claude
+home from `STRONGSUIT_LEGACY_HOME` (default `~/.claude`). To repeat the
+measurement above, sandbox with `STRONGSUIT_LEGACY_HOME`.
+
 ## .suitrc binding (XO-193)
 
 `.suitrc` (nearest ancestor, one name, `#` comments) names the suit for new

@@ -46,8 +46,8 @@ const MUTATIONS = [
   {
     file: "src/core/review/decide.ts",
     what: "let `yes` approve changed (remote)",
-    find: 'if (state !== "new") return undefined;',
-    replace: "if (false) return undefined;",
+    find: 'if (state !== "new" || p.refusedBefore === true) return undefined;',
+    replace: "if (p.refusedBefore === true) return undefined;",
     testFile: "test/core/decide.test.ts",
     test: "yes never approves red or changed…",
   },
@@ -252,6 +252,22 @@ const MUTATIONS = [
     replace: "    if (false) {",
     testFile: "test/core/adapters/claude-session.test.ts",
     test: "a short alias with an attached value is read as commander reads it…",
+  },
+  {
+    file: "src/core/launch/run.ts",
+    what: "the secret file is left after exit",
+    find: "    if (secretPath !== undefined) fs.rmSync(secretPath, { force: true });",
+    replace: "",
+    testFile: "test/core/launch.test.ts",
+    test: "a secret reaches only its server, through a 0600 file that is gone afterwards…",
+  },
+  {
+    file: "src/core/copy.ts",
+    what: "import follows a link outside the source",
+    find: "      if (!within(root, real)) throw",
+    replace: "      if (false) throw",
+    testFile: "test/commands/core-suits.test.ts",
+    test: "refuses a link to a private folder outside the source (R44)",
   },
 ];
 

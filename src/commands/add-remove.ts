@@ -7,7 +7,8 @@ import { LIBRARY_DIR } from "../paths.js";
 
 export function runAdd(setName: string, skillName: string): void {
   if (!findSkill(skillName)) {
-    console.log(chalk.red(`"${skillName}" is not in the library. Run \`suit import <path>\` first.`));
+    console.error(chalk.red(`"${skillName}" is not in the library. Run \`suit import <path>\` first.`));
+    process.exitCode = 1;
     return;
   }
   const sets = loadSets();
@@ -22,7 +23,8 @@ export function runRemove(setName: string, skillName: string): void {
   const sets = loadSets();
   const current = sets[setName];
   if (!current) {
-    console.log(chalk.red(`No set named "${setName}".`));
+    console.error(chalk.red(`No set named "${setName}".`));
+    process.exitCode = 1;
     return;
   }
   sets[setName] = current.filter((s) => s !== skillName);
@@ -34,7 +36,8 @@ export function runImport(sourcePath: string, asName?: string): void {
   const resolved = path.resolve(sourcePath);
   const skillMd = path.join(resolved, "SKILL.md");
   if (!fs.existsSync(skillMd)) {
-    console.log(chalk.red(`No SKILL.md found at "${resolved}".`));
+    console.error(chalk.red(`No SKILL.md found at "${resolved}".`));
+    process.exitCode = 1;
     return;
   }
 
@@ -43,7 +46,8 @@ export function runImport(sourcePath: string, asName?: string): void {
   fs.mkdirSync(LIBRARY_DIR, { recursive: true });
 
   if (fs.existsSync(dest)) {
-    console.log(chalk.red(`"${name}" already exists in the library.`));
+    console.error(chalk.red(`"${name}" already exists in the library.`));
+    process.exitCode = 1;
     return;
   }
 

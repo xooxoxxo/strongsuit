@@ -363,6 +363,18 @@ export function escapeText(s: string): string {
   });
 }
 
+/**
+ * A file path, safe to print. Like `escapeText`, except that where `sep` is
+ * the backslash (Windows) each separator prints as one backslash, so the
+ * path can be copied. Every segment is still escaped through `escapeText`;
+ * Windows names can't hold control characters, so a separator followed by
+ * a segment can't be read as an escape of one.
+ */
+export function escapePath(p: string, sep: string = path.sep): string {
+  if (sep !== "\\") return escapeText(p);
+  return p.split("\\").map(escapeText).join("\\");
+}
+
 const RISK_LABEL: Record<RiskClass, string> = {
   red: chalk.red("RED"),
   orange: chalk.yellow("ORANGE"),

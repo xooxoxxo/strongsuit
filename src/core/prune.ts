@@ -25,7 +25,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { cacheIndexPath, dropFromIndex, readCacheIndex } from "./compile.js";
 import { withFileLock } from "./fslock.js";
-import { cacheDir, depsDir, libraryDir, lockFilePath, snapshotsDir, stagingDir, strongsuitCache, strongsuitHome, suitsDir } from "./home.js";
+import { cacheDir, depsDir, libraryDir, lockFilePath, snapshotsDir, stagingDir, strongsuitCache, suitsDir } from "./home.js";
+import { allSessions, pidAlive } from "./launch/sessions.js";
 import { readLockV2 } from "./lock.js";
 import { ownedForms, within } from "./owned-path.js";
 import { makeWritableRecursive } from "./publish.js";
@@ -66,46 +67,16 @@ function lstatOrNull(p: string): fs.Stats | null {
   }
 }
 
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: it runs, as another user.
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /**
- * The artifact keys named by session records (`<home>/sessions/*.json`,
- * `{ artifactKey, pid }`, written by the launcher) whose pid is alive. A
- * record that isn't a regular file or doesn't parse names nothing.
+ * The artifact keys named by session records (`sessions.ts`, written by the
+ * launcher) whose pid is alive. A record that isn't a regular file or isn't
+ * well-formed names nothing.
  */
 export function liveSessionArtifacts(): Set<string> {
-  const dir = path.join(strongsuitHome(), "sessions");
   const out = new Set<string>();
-  let names: string[];
-  try {
-    names = fs.readdirSync(dir);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as NodeJS.ErrnoException).code === "ENOTDIR") return out;
-    throw err;
-  }
-  for (const name of names) {
-    if (!name.endsWith(".json")) continue;
-    const file = path.join(dir, name);
-    if (!lstatOrNull(file)?.isFile()) continue;
-    let rec: unknown;
-    try {
-      rec = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {
-      continue;
-    }
-    if (rec === null || typeof rec !== "object") continue;
-    const { artifactKey, pid } = rec as Record<string, unknown>;
-    if (typeof artifactKey !== "string" || !KEY_RE.test(artifactKey)) continue;
-    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) continue;
-    if (alive(pid)) out.add(artifactKey);
+  for (const { artifactKey, pid } of allSessions()) {
+    if (!KEY_RE.test(artifactKey) || pid === undefined) continue;
+    if (pidAlive(pid)) out.add(artifactKey);
   }
   return out;
 }

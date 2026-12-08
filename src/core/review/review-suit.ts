@@ -24,7 +24,11 @@
  *   time (`--yes` can't approve it).
  * - A review that would change nothing returns `current` without committing.
  * - `contentOnly` (the `suit run` path, Task 14) stages in check mode, so it
- *   never downloads, and decides only the `content` class (`isContent`).
+ *   never downloads a new package, and decides only the `content` class
+ *   (`isContent`). The one fetch it makes is a repair (ruling R30): an
+ *   owner whose packages all have pinned lock records, one of whose copies
+ *   no longer verifies, is fetched again at the recorded versions; a
+ *   different dependency set unpins it (`CLOSURE_CHANGED`), so it stays out.
  *   Every other pending item keeps its pin and its approved definition from
  *   the previous snapshot; a new owner stays out, inactive `WAITING`.
  *
@@ -50,7 +54,7 @@ import { discardStage, stageSuit, type Stage, type StageSource, type StagedTree 
 import { treeHash, walkTree } from "../tree.js";
 import { decide, isContent, type DecideOptions, type Pending } from "./decide.js";
 import { buildPlan, escapeText, planOfSnapshot, type ReviewItemV2 } from "./plan.js";
-import { checkingResolver, pendingFrom, unholdUnfetched } from "./state.js";
+import { pendingFrom, repairingResolver, unholdUnfetched } from "./state.js";
 
 export interface ReviewSuitOptions {
   /** Where to stage from; the library by default. */
@@ -77,6 +81,12 @@ export interface ReviewSuitOptions {
    * item has to be carried but the previous snapshot doesn't load.
    */
   contentOnly?: boolean;
+  /**
+   * `suit review` (ruling R29): an unchanged item the owner refused before
+   * is pending again (`refusedBefore`), so a mistaken no can be undone.
+   * `suit run` never sets it.
+   */
+  reconsiderRefused?: boolean;
 }
 
 /** Why a `contentOnly` review leaves a new owner out. */
@@ -113,6 +123,18 @@ export class RejectedRestrictionError extends Error {
     this.name = "RejectedRestrictionError";
     this.keys = refused.map((r) => r.key);
     this.lines = lines;
+  }
+}
+
+/**
+ * A `contentOnly` review can't carry a layer's native hooks: its previous
+ * snapshot's block has no stored hook ids (ruling R33). The suit needs a
+ * full review (`suit review`); nothing changed.
+ */
+export class NativeHooksNeedReviewError extends RejectedRestrictionError {
+  constructor(refused: { key: string; reason: string }[]) {
+    super(refused);
+    this.name = "NativeHooksNeedReviewError";
   }
 }
 
@@ -236,8 +258,14 @@ function leftOut(key: string, reason: string, required = false): BodyInactive {
  * are unchanged (only a hand-edited lock holds one). Shared by `reviewSuit`
  * (which throws `RejectedRestrictionError`) and `inspectSuit` (which reports it).
  */
-export function blockersOf(stage: Stage, items: ReviewItemV2[], entry: SuitLock | undefined): { key: string; reason: string }[] {
+export function blockersOf(
+  stage: Stage,
+  items: ReviewItemV2[],
+  entry: SuitLock | undefined,
+  reconsiderRefused = false,
+): { key: string; reason: string }[] {
   const out = stage.inactive.filter((i) => i.required === true || i.key.startsWith("x:") || i.key.startsWith("xhook:")).map((i) => ({ key: i.key, reason: i.reason }));
+  if (reconsiderRefused) return out;
   for (const i of items) {
     const pin = entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, i.key) ? entry.items[i.key] : undefined;
     if (pin?.via === "refused" && pin.hash === i.hash && (i.restriction || i.type === "manifest")) out.push({ key: i.key, reason: NOT_APPROVED });
@@ -358,12 +386,13 @@ export interface Planned {
  * Plans `stage` and lists what is pending against `entry` (`pendingFrom`),
  * with the previous snapshot's details, and its permissions on a live
  * permissions change (D6). Shared by `reviewSuit` and `inspectSuit`.
+ * `reconsiderRefused`: see `ReviewSuitOptions`.
  */
-export function planAgainst(stage: Stage, entry: SuitLock | undefined): Planned {
+export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconsiderRefused = false): Planned {
   const items = buildPlan(stage);
   const held = stage.inactive.map((i) => i.key);
   const previous = previousOf(entry);
-  const pending = pendingFrom(items, entry, held, previous.plan);
+  const pending = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused });
   const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
   if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
   return { items, held, pending, previous };
@@ -458,7 +487,7 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
         else if (was.block !== undefined && nativeHookElements(was.block.hooks).length > 0) {
           // Its native hooks predate hook ids: carrying them would launch commands no dependency
           // review saw, and dropping them would drop approved restrictions. Refuse (fail closed).
-          throw new RejectedRestrictionError([{ key: at, reason: `review suit '${stage.suit}' again: its native hooks predate hook ids` }]);
+          throw new NativeHooksNeedReviewError([{ key: at, reason: `review suit '${stage.suit}' again: its native hooks predate hook ids` }]);
         }
         kept.carry.set(at, was);
       }
@@ -493,6 +522,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
   const origin: Origin = entry?.origin ?? { kind: "unknown" };
   const revision = entry?.revision ?? null;
   const contentOnly = opts.contentOnly === true;
+  const reconsider = opts.reconsiderRefused === true && !contentOnly;
   const pinnedBefore = (key: string): PinnedItem | undefined =>
     entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
 
@@ -503,7 +533,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
   const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
   if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
   if (opts.update !== undefined) stageOpts.update = opts.update;
-  const staged = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, contentOnly ? checkingResolver(resolver, lockDeps) : resolver, stageOpts);
+  const staged = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, contentOnly ? repairingResolver(resolver, lockDeps) : resolver, stageOpts);
   let consumed = false;
   try {
     // An owner held only for want of a download is pending, not broken.
@@ -512,15 +542,15 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
 
     // 3. Plan, and what is pending against the lock. Owners the stage holds
     // inactive are still listed: their pins are not removed.
-    const { items, held, pending, previous } = planAgainst(stage, entry);
+    const { items, held, pending, previous } = planAgainst(stage, entry, reconsider);
     if (previous.warning !== undefined) warnings.push(previous.warning);
 
     // C10, and a refused restriction: refused before anything is decided.
-    const blocked = blockersOf(stage, items, entry);
+    const blocked = blockersOf(stage, items, entry, reconsider);
     if (blocked.length > 0) throw new RejectedRestrictionError(blocked);
 
     // An explicit no for these very bytes stands: the item stays out, unasked.
-    const standing = items.filter((i) => pinnedBefore(i.key)?.via === "refused" && pinnedBefore(i.key)!.hash === i.hash);
+    const standing = reconsider ? [] : items.filter((i) => pinnedBefore(i.key)?.via === "refused" && pinnedBefore(i.key)!.hash === i.hash);
 
     // 4. Decide: one batch for a local suit, one item at a time otherwise
     // (nothing is printed when nothing is pending). contentOnly decides

@@ -11,6 +11,8 @@ import { ARTIFACT_TYPES, libraryPathForType } from "../artifact-types.js";
 export interface SyncOptions {
   yes?: boolean;
   approveCodeExecution?: boolean;
+  /** Whether a human can answer (`--no-input` passes false). Defaults to whether stdin is a terminal. */
+  interactive?: boolean;
 }
 
 /**
@@ -84,6 +86,7 @@ export async function runSync(name: string, scope: Scope, options: SyncOptions =
         ...(await reviewComponents(needHuman, {
           yes: options.yes,
           approveCodeExecution: options.approveCodeExecution,
+          interactive: options.interactive,
         }))
       );
     }
