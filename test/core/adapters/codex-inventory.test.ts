@@ -75,7 +75,6 @@ describe("codexInventory", () => {
     codexHomeEnv(alt);
     const inv = await codexInventory("interactive", repo(), []);
     expect(names(inv.items, "skills")).toEqual(["altskill"]);
-    expect(names(inv.items, "rules")).toEqual(["AGENTS.md"]);
   });
 
   it("lists MCP servers from the user config, hideable by mcpEnabled, names only", async () => {
@@ -160,31 +159,17 @@ describe("codexInventory", () => {
     expect(inv.items.some((i) => i.name.includes("gone@market") || i.name.endsWith("/off"))).toBe(false);
   });
 
-  it("lists AGENTS.md of the Codex home and the repo, rules/ and hooks as non-hideable own config", async () => {
+  it("lists the repo's AGENTS.md, and none of the Codex home's AGENTS.md, rules or hooks: a generated home loads none", async () => {
     codexHomeEnv(undefined);
     syntheticClaudeHome({
       ".codex/AGENTS.md": "mine",
       ".codex/rules/default.rules": "prefix_rule()",
-      ".codex/config.toml": "[features]\nhooks = true\n",
-      ".codex/hooks.json": JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "SECRET" }] }] } }),
+      ".codex/config.toml": "[features]\nhooks = true\n[[hooks.Stop]]\ntype = \"command\"\n",
+      ".codex/hooks.json": JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "x" }] }] } }),
     });
-    const r = repo({ "AGENTS.md": "repo" });
-    const inv = await codexInventory("interactive", r, []);
-    expect(on(inv.items, "rules").map((i) => [i.name, i.source, i.hideable])).toEqual([
-      ["AGENTS.md", "~/.codex", false],
-      ["AGENTS.md", ".", false],
-      ["default.rules", "~/.codex/rules", false],
-    ]);
-    const hooks = on(inv.items, "hooks");
-    expect(hooks).toHaveLength(1);
-    expect(hooks[0]).toMatchObject({ hideable: false, executable: true, source: "~/.codex/hooks.json" });
-    expect(JSON.stringify(inv)).not.toContain("SECRET");
-  });
-
-  it("lists no hooks unless features.hooks is true", async () => {
-    codexHomeEnv(undefined);
-    syntheticClaudeHome({ ".codex/hooks.json": JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command" }] }] } }) });
-    expect(on((await codexInventory("interactive", repo(), [])).items, "hooks")).toEqual([]);
+    const inv = await codexInventory("interactive", repo({ "AGENTS.md": "repo" }), []);
+    expect(on(inv.items, "rules").map((i) => [i.name, i.source, i.hideable])).toEqual([["AGENTS.md", ".", false]]);
+    expect(on(inv.items, "hooks")).toEqual([]);
   });
 
   it("gives a clear typed error for a malformed config.toml", async () => {

@@ -1,0 +1,81 @@
+# Suits on Codex
+
+::: info Describes the next release
+strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+:::
+
+```bash
+suit review coding
+suit run coding codex                  # one Codex session wears 'coding'
+suit run coding codex -- "fix the test"  # codex args go after --
+suit resume                            # the same thread, in the same suit
+```
+
+Checked against `codex-cli 0.173.0`. Other versions launch with an "untested" note. macOS and Linux are checked in CI; Windows is not.
+
+Each conversation gets its own generated `CODEX_HOME` in the strongsuit home. Your `~/.codex` (or `$CODEX_HOME`) is read, never written.
+
+## What the suit controls
+
+| Part of the suit | On Codex |
+|---|---|
+| Skills | Copied into the generated home. Your skills in `~/.agents/skills` and the repo's `.agents/skills` are switched off. |
+| MCP servers | The suit's servers. Yours, and a trusted project's, are listed as disabled. |
+| Plugins | Yours are disabled, with the servers they bundle. |
+| Rules | Developer instructions and the generated `AGENTS.md`. |
+| `filesystem` | `-s` (`read-only`, `workspace-write`, `danger-full-access`). |
+| `network` | `sandbox_workspace_write.network_access`. No effect with `filesystem: full`, which has no sandbox. |
+| `shell` | `deny` turns the shell tool off; `prompt` is approval policy `on-request`; `allow` is `never`. |
+| `tool_deny` | `disabled_tools` on the suit's MCP servers only. Codex's built-in tools, other than the shell, can't be denied. |
+
+`inherit: ambient` keeps your MCP servers, plugins and `~/.agents` skills instead of hiding them.
+
+## What a suit can't carry yet
+
+- **MCP servers with secret references** (`${…}`) are skipped. strongsuit has no way to deliver the secret to Codex yet.
+- **`sse` and `ws` MCP servers** are skipped. Codex has stdio and streamable HTTP.
+- **Hooks.** A suit with a required hook doesn't launch without `--allow-degraded-security <digest>`. An optional hook is skipped.
+- **Commands and agents** are skipped.
+
+Each skipped item is named at launch. `--strict` turns a skip into a refusal.
+
+## What stays yours
+
+Carried into the generated home: your model, model providers and base URL, reasoning effort, plugin marketplaces and entries, trust for the launch directory, and your login.
+
+**Not** carried: your Codex home's `AGENTS.md`, `rules/`, hooks, `notify`, `[features]`, prompts, and the skills in its `skills/` folder.
+
+The repo's `AGENTS.md` is loaded as usual, and the launch banner lists it as "also active". Bundled Codex skills are switched off when your Codex home has them on disk.
+
+### A trusted project's config
+
+Codex puts a trusted project's `.codex/config.toml` **above** the suit's profile. So a launch or resume is refused (exit 4) when that file would override the suit: the approval policy or reviewer, the shell tool, network access or extra writable folders, one of the suit's MCP servers, or something the suit hides. Its other settings apply, including its own `developer_instructions` (the suit's rules are still in `AGENTS.md`).
+
+This check covers projects you had already trusted. If Codex asks you to trust the directory during a session and you accept, that project's config loads unchecked until the next resume.
+
+## Login
+
+Codex must be logged in with **file storage**, or `OPENAI_API_KEY` must be set. The generated home holds a link to your `auth.json`; strongsuit never reads or copies it.
+
+- A login kept in the system keyring (`cli_auth_credentials_store = "keyring"`) is refused.
+- If Codex replaces the link with its own file during a session, strongsuit warns you when it exits. Run `codex login` in your own Codex home.
+
+## Resume
+
+`suit resume` runs `codex resume <thread>` in the conversation's own home. Run it from the directory the session started in. A bare `codex resume` doesn't see these threads, because they live in the generated home.
+
+Limits:
+
+- **The first thread wins.** A session resumes the first thread started in its home. A thread you open later with `/new` isn't the one `suit resume` brings back.
+- **No thread, nothing to resume.** If you quit before Codex recorded a thread, a bare `suit resume` takes the last session that has one.
+- **Provider and endpoint changes are refused.** A thread's history isn't sent to another model provider, or to the same provider at another URL. Restore it, or start a fresh thread with `suit run`.
+- **Suit changes keep old context.** If the suit changed, old instructions and skill descriptions stay in the thread's history. A fresh thread is the way to clear them.
+- Your account isn't compared: switching logins resumes the thread under the new one.
+
+## Arguments
+
+Arguments after `--` go to Codex. These are refused with exit 4: `-p`/`--profile`, `--ignore-user-config`, `--yolo` and the other bypass flags, `--approve-for-me`, `-s danger-full-access`, `--enable`/`--disable shell_tool`, `-C`/`--cd`, `--worktree`, `--remote`, `--cloud`, `--env`, `--last`, `--all`, any `codex` subcommand, and `-c` on anything the suit owns (`mcp_servers`, `skills`, `plugins`, `projects`, `profile`, `developer_instructions`, `sandbox…`, `approval_policy`, `approvals_reviewer`, `permissions`, `features`).
+
+Some are refused only when the suit sets the matching permission: `-a never` and `--full-auto` (shell), `-s` and `--add-dir` (filesystem), `--search` (network).
+
+`codex exec` is not available through `suit run`.

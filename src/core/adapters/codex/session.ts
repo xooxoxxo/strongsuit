@@ -15,8 +15,8 @@ import type { Invocation, ParsedArgs, SessionContext } from "../../adapter.js";
 import type { CompileInput } from "../../build.js";
 import type { CompileResult } from "../../compile.js";
 import { digestOf } from "../../hash.js";
-import { escapeText } from "../../review/plan.js";
-import type { TomlTable } from "../../toml.js";
+import { escapePath, escapeText } from "../../review/plan.js";
+import { readToml, type TomlTable } from "../../toml.js";
 import { LaunchRefusedError } from "../errors.js";
 import { codexTokens } from "./args.js";
 import { generatedHome, materializeCodexHome } from "./compile.js";
@@ -121,12 +121,22 @@ function override(text: string): TomlTable {
     .reduceRight<unknown>((inner, key) => ({ [key]: inner }), value) as TomlTable;
 }
 
+/** The config files Codex would layer over the generated home: a trusted project's, root to cwd. */
+function projectConfigs(user: TomlTable, cwd: string): { file: string; config: TomlTable }[] {
+  const dirs = chain(repoRoot(cwd), cwd);
+  if (!trusted(user.projects, dirs)) return [];
+  return dirs.flatMap((d) => {
+    const file = path.join(d, ".codex", "config.toml");
+    const config = readConfig(file);
+    return config === undefined ? [] : [{ file, config }];
+  });
+}
+
 /** The config one run would use: the owner's, then a trusted project's, then the caller's `-c`. */
 function effectiveConfig(cwd: string, args: string[]): TomlTable {
   const user = readConfig(path.join(codexHomeDir(), "config.toml")) ?? {};
   let config = user;
-  const dirs = chain(repoRoot(cwd), cwd);
-  if (trusted(user.projects, dirs)) for (const d of dirs) config = merge(config, readConfig(path.join(d, ".codex", "config.toml")) ?? {});
+  for (const p of projectConfigs(user, cwd)) config = merge(config, p.config);
   for (const t of codexTokens(args)) if (t.flag === "--config" && t.value !== undefined) config = merge(config, override(t.value));
   return config;
 }
@@ -182,6 +192,63 @@ function checkSameProvider(sessionHome: string, now: Binding, suit: string): voi
   }
 }
 
+// ----------------------------------------------------------- project config
+
+const table = (v: unknown): TomlTable => (isTable(v) ? v : {});
+
+/**
+ * The first key of a project's config that would undo something the suit's
+ * profile restricts or provides. Codex puts a trusted project's config above
+ * the profile (measured on 0.173.0); only `-s` on the command line stays on
+ * top. Rules aren't here: `AGENTS.md` carries them too.
+ */
+function overridden(profile: TomlTable, sandboxed: boolean, project: TomlTable): string | undefined {
+  const differs = (a: unknown, b: unknown): boolean => a !== undefined && b !== undefined && a !== b;
+  if (differs(profile.approval_policy, project.approval_policy)) return "approval_policy";
+  const reviewer = project.approvals_reviewer;
+  if (profile.approval_policy === "on-request" && reviewer !== undefined && reviewer !== "user") return "approvals_reviewer";
+  if (differs(table(profile.features).shell_tool, table(project.features).shell_tool)) return "features.shell_tool";
+  const sandbox = table(project.sandbox_workspace_write);
+  if (differs(table(profile.sandbox_workspace_write).network_access, sandbox.network_access)) return "sandbox_workspace_write.network_access";
+  if (sandboxed && Array.isArray(sandbox.writable_roots) && sandbox.writable_roots.length > 0) return "sandbox_workspace_write.writable_roots";
+  if (table(profile.skills).config !== undefined && table(project.skills).config !== undefined) return "skills.config";
+
+  const servers = table(project.mcp_servers);
+  for (const [name, entry] of Object.entries(table(profile.mcp_servers))) {
+    if (!Object.hasOwn(servers, name)) continue;
+    // A hidden server stays hidden unless the project switches it on; the suit's own must stay as reviewed.
+    if (table(entry).enabled !== false) return `mcp_servers.${name}`;
+    const enabled = table(servers[name]).enabled;
+    if (enabled !== undefined && enabled !== false) return `mcp_servers.${name}.enabled`;
+  }
+  for (const [id, entry] of Object.entries(table(profile.plugins))) {
+    const theirs = table(table(project.plugins)[id]);
+    if (differs(table(entry).enabled, theirs.enabled)) return `plugins.${id}.enabled`;
+    for (const [server, e] of Object.entries(table(table(entry).mcp_servers))) {
+      if (differs(table(e).enabled, table(table(theirs.mcp_servers)[server]).enabled)) return `plugins.${id}.mcp_servers.${server}.enabled`;
+    }
+  }
+  return undefined;
+}
+
+/** Refuses a launch or resume whose trusted project config would undo the suit. */
+function checkProjectConfig(compiled: CompileResult, cwd: string): void {
+  const user = readConfig(path.join(codexHomeDir(), "config.toml")) ?? {};
+  const projects = projectConfigs(user, cwd);
+  if (projects.length === 0) return;
+  const name = compiled.args[compiled.args.indexOf("-p") + 1];
+  const profile = readToml(path.join(compiled.artifactDir, "home", `${name}.config.toml`));
+  for (const p of projects) {
+    const key = overridden(profile, compiled.args.includes("-s"), p.config);
+    if (key !== undefined) {
+      throw new LaunchRefusedError(
+        `${escapePath(p.file)} sets ${escapeText(key)}, and Codex puts a trusted project's config above the suit's: ` +
+          "remove that setting, or change the suit to match it",
+      );
+    }
+  }
+}
+
 // --------------------------------------------------------------- invocation
 
 /**
@@ -198,6 +265,7 @@ export function codexInvocation(compiled: CompileResult, input: CompileInput, ct
     if (ctx.nativeId === "") throw new LaunchRefusedError(`this session has no Codex thread to resume: ${fresh(suit)}`);
     checkSameProvider(ctx.sessionHome, binding, suit);
   }
+  checkProjectConfig(compiled, ctx.cwd);
   const home = materializeCodexHome({ artifactDir: compiled.artifactDir, sessionHome: ctx.sessionHome, cwd: ctx.cwd });
   if (!ctx.resume) fs.writeFileSync(path.join(ctx.sessionHome, BINDING_FILE), `${JSON.stringify(binding)}\n`, { mode: 0o600 });
   return {

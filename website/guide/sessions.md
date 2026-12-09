@@ -11,7 +11,10 @@ suit review writing                       # once: approve what the suit loads an
 suit run writing                          # this session wears 'writing'
 suit run writing -- -p "draft the post"   # claude args go after --
 suit run writing claude                    # name the harness (claude is the default)
+suit run writing codex                     # the same suit on Codex
 ```
+
+This page describes Claude Code; [Suits on Codex](/guide/codex) covers what differs there.
 
 Nothing under `~/.claude` is written or linked. The suit is compiled once into a cached build (`suit prune` clears old ones) and handed to `claude` with flags.
 

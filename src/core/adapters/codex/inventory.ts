@@ -1,8 +1,8 @@
 /**
- * What Codex loads that a suit didn't bring: the owner's skills, MCP servers,
- * plugins, AGENTS.md, rules and hooks, read from the Codex home, `~/.agents`
- * and the repo. Names only, never values: no env value, command, URL or hook
- * body is recorded.
+ * What Codex would load that a suit didn't bring: the owner's skills, MCP
+ * servers and plugins, and the repo's AGENTS.md, read from the Codex home,
+ * `~/.agents` and the repo. Names only, never values: no env value, command or
+ * URL is recorded.
  *
  * Project config (`<dir>/.codex/config.toml`) counts only when the launch
  * directory, or an ancestor up to the repo root, has `trust_level = "trusted"`
@@ -94,18 +94,6 @@ function subdirs(dir: string): string[] {
     .sort(byName);
 }
 
-function files(dir: string): string[] {
-  try {
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((e) => !e.name.startsWith(".") && (e.isFile() || (e.isSymbolicLink() && fs.statSync(path.join(dir, e.name), { throwIfNoEntry: false })?.isFile())))
-      .map((e) => e.name)
-      .sort(byName);
-  } catch {
-    return [];
-  }
-}
-
 function item(surface: SurfaceKind, name: string, source: string, o: { executable: boolean; hideBy?: AmbientItem["hideBy"]; builtin?: boolean }): AmbientItem {
   const it: AmbientItem = { surface, name, source, executable: o.executable, hideable: o.hideBy !== undefined, builtin: o.builtin ?? false };
   if (o.hideBy !== undefined) it.hideBy = o.hideBy;
@@ -123,24 +111,6 @@ function skillsIn(dir: string, source: string, out: AmbientItem[]): void {
     const skillMd = path.join(dir, name, "SKILL.md");
     if (!fs.existsSync(skillMd)) continue;
     out.push(item("skills", name, source, { executable: false, hideBy: `skillsConfig:${skillMd}` }));
-  }
-}
-
-/** Hook entries of a hooks table (`{ <Event>: [ {hooks:[{type}]} | {type} ] }`) as non-hideable items. */
-function hooksIn(table: unknown, source: string, out: AmbientItem[]): void {
-  if (!isTable(table)) return;
-  for (const event of Object.keys(table).sort(byName)) {
-    const groups = table[event];
-    if (!Array.isArray(groups)) continue;
-    let n = 0;
-    for (const g of groups) {
-      const list = isTable(g) && Array.isArray(g.hooks) ? g.hooks : [g];
-      for (const h of list) {
-        n++;
-        const type = isTable(h) && typeof h.type === "string" ? h.type : "unknown";
-        out.push(item("hooks", `${event} #${n} (${type})`, source, { executable: true }));
-      }
-    }
   }
 }
 
@@ -215,24 +185,10 @@ export async function codexInventory(_entry: EntryPoint, cwd: string, _suitSkill
     }
   }
 
-  // Instructions: AGENTS.md of the Codex home and of each repo dir; rules/ files. Never hideable.
-  if (fs.existsSync(path.join(codexHome, "AGENTS.md"))) items.push(item("rules", "AGENTS.md", homeSource, { executable: false }));
+  // Instructions: each repo dir's AGENTS.md. Never hideable. The Codex home's
+  // AGENTS.md, rules/ and hooks aren't listed: a generated home loads none.
   for (const dir of dirs) {
     if (fs.existsSync(path.join(dir, "AGENTS.md"))) items.push(item("rules", "AGENTS.md", inRepo(root, dir), { executable: false }));
-  }
-  for (const name of files(path.join(codexHome, "rules"))) items.push(item("rules", name, `${homeSource}/rules`, { executable: false }));
-
-  // Hooks run only with [features] hooks = true.
-  const features = user.features;
-  if (isTable(features) && features.hooks === true) {
-    hooksIn(user.hooks, `${homeSource}/config.toml`, items);
-    const hooksJson = path.join(codexHome, "hooks.json");
-    try {
-      const doc: unknown = JSON.parse(fs.readFileSync(hooksJson, "utf8"));
-      hooksIn(isTable(doc) && isTable(doc.hooks) ? doc.hooks : doc, `${homeSource}/hooks.json`, items);
-    } catch (e) {
-      if (!absent(e)) items.push(item("hooks", "hooks.json (unreadable)", `${homeSource}/hooks.json`, { executable: true }));
-    }
   }
 
   return { items, hash: digestOf(items) };
