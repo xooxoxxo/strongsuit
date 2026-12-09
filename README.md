@@ -108,7 +108,7 @@ suit show <suit> [--json]              # Components, review state, pins, what wa
 suit list [--json]                     # Every suit with its origin and review state
 suit status [--json]                   # The sessions `suit run` started in this directory (latest 5)
 suit review <suit>                     # Review a suit's changes and approve or refuse them
-suit run [suit] [-- <claude args>]     # Launch ONE session wearing the suit
+suit run [suit] [harness] [-- <args>]  # Launch ONE session wearing the suit (harness: claude)
 suit resume [session-id]               # Resume a conversation in the suit it was born with
 suit prune [--dry-run]                 # Remove cached builds and package copies nothing needs any more
 suit migrate [--dry-run]               # Copy legacy suits and library here; ~/.claude is untouched
