@@ -1,16 +1,23 @@
 /**
- * The Codex adapter: probe, capability tables, inventory, assessment, compile
- * and validate. The launch contract (argument parsing, invocation) arrives in
- * C6 and throws "not yet" until then.
+ * The Codex adapter: probe, capability tables, inventory, assessment, compile,
+ * validate (`compile.ts`), arguments (`args.ts`) and the launch contract
+ * (`session.ts`).
  */
 
-import { assessFromCaps, type Adapter } from "../../adapter.js";
+import { assessFromCaps, type Adapter, type Assessment } from "../../adapter.js";
+import { parseCodexArgs, wideningArgs } from "./args.js";
 import { compileCodex, validateCodex } from "./compile.js";
 import { codexInventory } from "./inventory.js";
 import { probeCodex } from "./probe.js";
+import { codexAfterExit, codexChangedSuitNote, codexInvocation, codexThreadId } from "./session.js";
 
-function notYet(what: string, chunk: string): Error {
-  return new Error(`codex ${what} is not yet implemented (M3 ${chunk})`);
+/** The shared assessment, plus a loss that can't be waived per caller argument that widens the suit's permissions. */
+function assessCodex(input: Parameters<Adapter["assess"]>[0]): Assessment {
+  const a = assessFromCaps(input.suit, input.caps, input.ambient, "codex");
+  for (const message of wideningArgs(input.suit.resolved.manifest.permissions, input.args)) {
+    a.losses.push({ code: "permission-unenforced", message, waivable: false });
+  }
+  return a;
 }
 
 export function codexAdapter(): Adapter {
@@ -22,16 +29,14 @@ export function codexAdapter(): Adapter {
     ownsModel: (model) => /^(gpt-|codex-|o\d*(-|$))/.test(model),
     probe: probeCodex,
     inventory: codexInventory,
-    // The shared assessment.
-    assess: ({ suit, caps, ambient }) => assessFromCaps(suit, caps, ambient, "codex"),
+    assess: assessCodex,
     compile: compileCodex,
     validate: validateCodex,
     loadProfile: () => ({ skillDescCap: 1024, mcpSchemas: "upfront", eagerTools: [], rules: "full", agents: "none", commands: "none" }),
-    parseArgs: () => {
-      throw notYet("argument parsing", "C6");
-    },
-    invocation: () => {
-      throw notYet("invocation", "C6");
-    },
+    parseArgs: parseCodexArgs,
+    invocation: codexInvocation,
+    nativeIdIn: codexThreadId,
+    changedSuitNote: codexChangedSuitNote,
+    afterExit: codexAfterExit,
   };
 }

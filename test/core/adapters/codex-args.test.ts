@@ -1,0 +1,121 @@
+/** The Codex launch contract (M3 C6): which caller arguments are refused, and what a suit's permissions add to that. */
+
+import { describe, expect, it } from "vitest";
+import type { AmbientInventory } from "../../../src/core/adapter.js";
+import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
+import { parseCodexArgs } from "../../../src/core/adapters/codex/args.js";
+import { codexCaps } from "../../../src/core/adapters/codex/probe.js";
+import { digestOf } from "../../../src/core/hash.js";
+import { builtWithPermissions, useTempHome } from "../helpers.js";
+
+useTempHome();
+
+describe("parseCodexArgs", () => {
+  it("passes everything else through, and -c is config, not continue", () => {
+    const args = ["-m", "gpt-5", "-c", "model_reasoning_effort=high", "--no-alt-screen", "-i", "a.png", "execute the plan", "exec"];
+    expect(parseCodexArgs(args)).toEqual({ refused: [], kept: args, headless: false });
+    expect(parseCodexArgs(["-c", 'model="x"']).kept).toEqual(["-c", 'model="x"']);
+  });
+
+  it("keeps -s and -a values the suit's permissions decide on", () => {
+    const args = ["-s", "read-only", "-a", "never"];
+    expect(parseCodexArgs(args)).toEqual({ refused: [], kept: args, headless: false });
+  });
+
+  it.each([
+    [["-s", "danger-full-access"]],
+    [["--sandbox", "danger-full-access"]],
+    [["--sandbox=danger-full-access"]],
+    [["-sdanger-full-access"]],
+    [["-s=danger-full-access"]],
+    [["--dangerously-bypass-approvals-and-sandbox"]],
+    [["--yolo"]],
+    [["--dangerously-bypass-hook-trust"]],
+    [["--approve-for-me"]],
+    [["-p", "mine"]],
+    [["-pmine"]],
+    [["--profile", "mine"]],
+    [["--profile=mine"]],
+    [["--ignore-user-config"]],
+    [["-c", "mcp_servers.a.enabled=true"]],
+    [["-c", "mcp_servers={}"]],
+    [["-cskills.config=[]"]],
+    [["-c=skills.bundled.enabled=true"]],
+    [["--config=sandbox_mode=x"]],
+    [["--config", "sandbox_workspace_write.network_access=true"]],
+    [["-c", "approval_policy=never"]],
+    [["-c", " approval_policy = never"]],
+    [["-c", "approvals_reviewer=auto_review"]],
+    [["-c", "features.shell_tool=true"]],
+    [["-c", "features={shell_tool=true}"]],
+    [["-c", "developer_instructions=x"]],
+    [["-c", "plugins.x.enabled=true"]],
+    [["-c", "profile=x"]],
+    [["-c", "default_permissions=x"]],
+    [["-c", "permissions.p.network.enabled=true"]],
+    [["-c", "projects./x.trust_level=trusted"]],
+    [["--enable", "shell_tool"]],
+    [["--disable=shell_tool"]],
+    [["-C", "/elsewhere"]],
+    [["--cd=/elsewhere"]],
+    [["--worktree"]],
+    [["--remote", "ws://x:1"]],
+    [["--cloud"]],
+    [["--last"]],
+    [["--all"]],
+  ])("refuses %j and drops it with its value", (args) => {
+    const r = parseCodexArgs([...args, "hello"]);
+    expect(r.refused).toHaveLength(1);
+    expect(r.kept).toEqual(["hello"]);
+  });
+
+  it.each([[["exec", "hi"]], [["e", "hi"]], [["resume"]], [["-m", "gpt-5", "fork"]], [["--search", "login"]], [["app-server"]]])(
+    "refuses the subcommand in %j",
+    (args) => {
+      expect(parseCodexArgs(args).refused).toHaveLength(1);
+    },
+  );
+
+  it("checks arguments after -- too", () => {
+    expect(parseCodexArgs(["--", "--yolo"]).refused).toHaveLength(1);
+  });
+
+  it("never repeats a refused value in its message", () => {
+    const r = parseCodexArgs(["-c", "mcp_servers.a.env.TOKEN=hunter2"]);
+    expect(r.refused[0].message).not.toContain("hunter2");
+    expect(r.refused[0].message).toContain("mcp_servers");
+  });
+
+  it("keeps --enable of another feature", () => {
+    expect(parseCodexArgs(["--enable", "web_search_request"]).refused).toEqual([]);
+  });
+});
+
+describe("codex assess: caller arguments that widen the suit", () => {
+  const AMBIENT: AmbientInventory = { items: [], hash: digestOf([]) };
+  const losses = async (permissions: Record<string, unknown>, args: string[]) =>
+    codexAdapter().assess({ suit: await builtWithPermissions(permissions), caps: codexCaps("interactive"), ambient: AMBIENT, args, cwd: "." }).losses;
+
+  it.each([
+    [{ shell: "prompt" }, ["-a", "never"]],
+    [{ shell: "prompt" }, ["--ask-for-approval=never"]],
+    [{ shell: "prompt" }, ["-anever"]],
+    [{ shell: "prompt" }, ["--full-auto"]],
+    [{ filesystem: "read-only" }, ["-s", "workspace-write"]],
+    [{ filesystem: "read-only" }, ["--full-auto"]],
+    [{ filesystem: "workspace-write" }, ["--add-dir", "/x"]],
+    [{ network: "deny" }, ["--search"]],
+  ])("suit %j refuses %j with a loss that can't be waived", async (permissions, args) => {
+    const l = await losses(permissions, args);
+    expect(l).toHaveLength(1);
+    expect(l[0].waivable).toBe(false);
+  });
+
+  it.each([
+    [{ shell: "allow" }, ["-a", "never"]],
+    [{ shell: "prompt" }, ["-a", "on-request"]],
+    [{}, ["-s", "workspace-write", "--full-auto", "--search", "--add-dir", "/x"]],
+  ])("suit %j allows %j", async (permissions, args) => {
+    expect(await losses(permissions, args)).toEqual([]);
+  });
+});

@@ -7,3 +7,11 @@ export class HarnessUnavailableError extends Error {
     this.name = "HarnessUnavailableError";
   }
 }
+
+/** The adapter won't launch as asked (a login it can't use, a resume it can't do). Nothing was spawned. */
+export class LaunchRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LaunchRefusedError";
+  }
+}
