@@ -95,7 +95,15 @@ function claudeCaps(entryPoint: EntryPoint, flags: string[]): CapabilityTable {
       tool_deny: ["*"],
     },
     hookEvents: [...PORTABLE_HOOK_EVENTS],
-    hide: { skillOverrides: true, enabledPlugins: true, strictMcp: has("--strict-mcp-config") },
+    hide: {
+      skillOverrides: true,
+      enabledPlugins: true,
+      strictMcp: has("--strict-mcp-config"),
+      skillsConfig: false,
+      mcpEnabled: false,
+      pluginEnabled: false,
+      bundledSkills: false,
+    },
     nativeHooks: true,
     flags: [...flags],
   };

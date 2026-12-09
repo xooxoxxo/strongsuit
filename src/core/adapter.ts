@@ -21,9 +21,25 @@ export type EntryPoint = "interactive" | "resume" | "headless";
 export type SwapClass = "live" | "next-turn" | "resume" | "restart" | "unsupported";
 export type Visibility = "exclusive" | "additive" | "cannot-hide";
 export type SurfaceKind = "skills" | "commands" | "agents" | "rules" | "mcp" | "hooks";
-/** How compile hides an ambient item: per skill, per plugin, or every ambient MCP server at once. */
-export type HideMechanism = "skillOverrides" | "enabledPlugins" | "strictMcp";
-const HIDE_MECHANISMS: readonly HideMechanism[] = ["skillOverrides", "enabledPlugins", "strictMcp"];
+/** How compile hides an ambient item: per skill, per plugin, per MCP server, or every ambient MCP server at once. */
+export type HideMechanism =
+  | "skillOverrides"
+  | "enabledPlugins"
+  | "strictMcp"
+  // Codex: per skill by full SKILL.md path, per MCP server, per plugin, and the bundled skills as a group.
+  | "skillsConfig"
+  | "mcpEnabled"
+  | "pluginEnabled"
+  | "bundledSkills";
+const HIDE_MECHANISMS: readonly HideMechanism[] = [
+  "skillOverrides",
+  "enabledPlugins",
+  "strictMcp",
+  "skillsConfig",
+  "mcpEnabled",
+  "pluginEnabled",
+  "bundledSkills",
+];
 
 /**
  * Something the harness loads that the suit didn't bring. `builtin` marks an
