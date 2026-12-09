@@ -282,6 +282,63 @@ describe.skipIf(process.platform === "win32")("suit resume on codex", () => {
   );
 });
 
+describe.skipIf(process.platform === "win32")("a trusted project's config, which Codex puts above the suit's profile", () => {
+  const SUIT = "mcp:\n  incl: {command: node, args: [a]}\npermissions: {filesystem: workspace-write, network: deny, shell: prompt}\n";
+  const project = (text: string) => {
+    userConfig(`[mcp_servers.mine]\ncommand = "mine"\n[plugins."p@m"]\nenabled = true\n[projects.${JSON.stringify(process.cwd())}]\ntrust_level = "trusted"\n`);
+    fs.mkdirSync(".codex", { recursive: true });
+    fs.writeFileSync(path.join(".codex", "config.toml"), text);
+  };
+
+  it.each([
+    ["approval_policy", 'approval_policy = "never"\n'],
+    ["approvals_reviewer", 'approvals_reviewer = "auto_review"\n'],
+    ["sandbox_workspace_write.network_access", "[sandbox_workspace_write]\nnetwork_access = true\n"],
+    ["sandbox_workspace_write.writable_roots", '[sandbox_workspace_write]\nwritable_roots = ["/"]\n'],
+    ["mcp_servers.mine.enabled", "[mcp_servers.mine]\nenabled = true\n"],
+    ["mcp_servers.incl", '[mcp_servers.incl]\ncommand = "other"\n'],
+    ["plugins.p@m.enabled", '[plugins."p@m"]\nenabled = true\n'],
+  ])(
+    "refuses a launch where it overrides %s",
+    async (key, text) => {
+      project(text);
+      await reviewedLocal("s", SUIT, {});
+      const r = await run();
+      expect(r.code, r.stderr).toBe(4);
+      expect(r.stderr).toContain(`.codex/config.toml sets ${key}`);
+      expect(calls()).toEqual([]);
+    },
+    T,
+  );
+
+  it(
+    "launches with a project that only adds its own server (it is hidden) or agrees with the suit",
+    async () => {
+      project('approval_policy = "on-request"\n[mcp_servers.theirs]\ncommand = "theirs"\n');
+      await reviewedLocal("s", SUIT, {});
+      const r = await run();
+      expect(r.code, r.stderr).toBe(0);
+    },
+    T,
+  );
+
+  it(
+    "refuses a resume once the project's config starts to override the suit",
+    async () => {
+      project("");
+      process.env.FAKE_CODEX_THREAD = "thread-1";
+      await reviewedLocal("s", SUIT, {});
+      expect((await run()).code).toBe(0);
+      project('approval_policy = "never"\n');
+      const r = await resume();
+      expect(r.code).toBe(4);
+      expect(r.stderr).toContain("approval_policy");
+      expect(calls()).toHaveLength(1);
+    },
+    T,
+  );
+});
+
 describe.skipIf(process.platform === "win32")("codex login guard", () => {
   it(
     "warns when the login link became a plain file, and copies nothing",
