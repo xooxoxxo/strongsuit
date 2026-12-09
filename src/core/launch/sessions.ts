@@ -23,6 +23,10 @@ export interface SessionRecord {
   /** ISO 8601. */
   launchedAt: string;
   artifactKey: string;
+  /** The harness's own session id, when it isn't `id` (Codex names its threads). */
+  nativeId?: string;
+  /** The hash of the suit the session started with. */
+  suitRevision?: string;
   pid?: number;
 }
 
@@ -58,6 +62,8 @@ function asRecord(rec: unknown, id: string): SessionRecord | undefined {
     launchedAt: r.launchedAt as string,
     artifactKey: r.artifactKey as string,
   };
+  if (typeof r.nativeId === "string" && ID_RE.test(r.nativeId)) out.nativeId = r.nativeId;
+  if (typeof r.suitRevision === "string") out.suitRevision = r.suitRevision;
   if (r.pid !== undefined) {
     if (typeof r.pid !== "number" || !Number.isInteger(r.pid) || r.pid <= 0) return undefined;
     out.pid = r.pid;
@@ -82,6 +88,8 @@ export function recordSession(r: SessionRecord): void {
   const dir = sessionsDir();
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const rec: SessionRecord = { id: r.id, suit: r.suit, harness: r.harness, cwd: r.cwd, launchedAt: r.launchedAt, artifactKey: r.artifactKey };
+  if (r.nativeId !== undefined) rec.nativeId = r.nativeId;
+  if (r.suitRevision !== undefined) rec.suitRevision = r.suitRevision;
   if (r.pid !== undefined) rec.pid = r.pid;
   const tmp = path.join(dir, `.${r.id}.json.tmp-${randomBytes(4).toString("hex")}`);
   try {

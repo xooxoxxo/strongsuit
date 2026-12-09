@@ -62,7 +62,7 @@ function absent(e: unknown): boolean {
 }
 
 /** A TOML file: undefined when absent. A syntax error throws `TomlSyntaxError`; an unreadable file throws with its path. */
-function readConfig(file: string): TomlTable | undefined {
+export function readConfig(file: string): TomlTable | undefined {
   try {
     return readToml(file);
   } catch (e) {
@@ -145,7 +145,7 @@ function hooksIn(table: unknown, source: string, out: AmbientItem[]): void {
 }
 
 /** Whether `dir` (as written or by realpath) has `trust_level = "trusted"` in the user's `[projects]` table. */
-function trusted(projects: unknown, dirs: string[]): boolean {
+export function trusted(projects: unknown, dirs: string[]): boolean {
   if (!isTable(projects)) return false;
   const level = (dir: string) => {
     const entry = projects[dir] ?? projects[realpathOr(dir)];

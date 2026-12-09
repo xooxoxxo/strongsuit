@@ -24,7 +24,7 @@ import { homeShown } from "../../core/home.js";
 import { verifyDepArtifact } from "../../core/deps/resolve.js";
 import { parseLayerSpec } from "../../core/layers.js";
 import { launchSuit } from "../../core/launch/run.js";
-import { latestSessionFor, sessionById } from "../../core/launch/sessions.js";
+import { sessionById, sessionHome, sessionsFor, type SessionRecord } from "../../core/launch/sessions.js";
 import { readLockV2 } from "../../core/lock.js";
 import { inspectSuit } from "../../core/review/inspect.js";
 import { escapePath, escapeText } from "../../core/review/plan.js";
@@ -84,6 +84,15 @@ export async function cmdRun(spec: string | undefined, harnessName: string | und
   return runPath(spec, picked.harness, args, o, undefined);
 }
 
+/** Whether `r` can be resumed: a harness that names its own sessions must have left one. */
+function resumable(r: SessionRecord): boolean {
+  const picked = resolveHarness(r.harness);
+  // A harness with no adapter says so itself.
+  if (!picked.ok) return true;
+  const find = adapterFor(picked.harness).nativeIdIn;
+  return find === undefined || r.nativeId !== undefined || find(sessionHome(r.id)) !== undefined;
+}
+
 /** The launch flags `suit resume` takes (ruling R42): the blocked hint names them, so a resume must accept them. */
 export type ResumeFlags = Omit<RunFlags, "continue">;
 
@@ -92,11 +101,13 @@ export async function cmdResume(id: string | undefined, args: string[], o: Resum
   let suit: string;
   let harness: Harness;
   if (id === undefined) {
-    const latest = latestSessionFor(process.cwd());
+    const here = sessionsFor(process.cwd());
+    const latest = here.find(resumable) ?? here[0];
     if (latest === undefined) {
       err("no session started by 'suit run' in this directory: name one with 'suit resume <id>'");
       return EXIT.usage;
     }
+    if (latest !== here[0]) err(`the latest session here has no ${here[0].harness} thread to resume; resuming ${escapeText(latest.id)}`);
     ({ id: resumeId, suit, harness } = latest);
   } else {
     const rec = sessionById(id);

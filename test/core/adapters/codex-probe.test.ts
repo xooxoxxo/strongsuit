@@ -132,12 +132,6 @@ describe("codexAdapter", () => {
   it("has no model tiers, so a tier maps to no model", () => {
     expect(codexAdapter().tiers).toEqual({});
   });
-
-  it("the launch contract C6 owns throws 'not yet'", () => {
-    const a = codexAdapter();
-    expect(() => a.parseArgs([])).toThrow(/not yet/);
-    expect(() => a.invocation({} as never, {} as never, {} as never, {} as never)).toThrow(/not yet/);
-  });
 });
 
 describe("registry", () => {
