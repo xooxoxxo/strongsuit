@@ -1,5 +1,6 @@
 import { loadSets } from "../sets.js";
 import { listLibrarySkills } from "../library.js";
+import { ADAPTED_HARNESSES } from "../core/adapters/index.js";
 import { listSuitNames } from "../core/suits.js";
 
 /**
@@ -61,6 +62,12 @@ _suit_completion() {
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
     COMPREPLY=($(compgen -W "\$commands" -- "\$cur"))
+    return
+  fi
+
+  # suit run <suit> <harness>: the third word is a harness
+  if [ "\${COMP_WORDS[1]}" = "run" ] && [ \$cword -eq 3 ]; then
+    COMPREPLY=($(compgen -W "${ADAPTED_HARNESSES.join(" ")}" -- "\$cur"))
     return
   fi
 
@@ -139,7 +146,7 @@ _suit_completion() {
     'add:Add a skill to a set'"'"'s definition'
     'remove:Remove a skill from a set'"'"'s definition'
     'import:Copy a skill folder or .md file into the library'
-    'run:Launch one Claude session wearing a suit'
+    'run:Launch one session wearing a suit'
     'resume:Resume a suit-launched session in its suit'
     'review:Review a suit'"'"'s changes'
     'prune:Remove cached builds and package copies nothing needs'
@@ -172,7 +179,15 @@ _suit_completion() {
           local skills=\$(suit completion --list-skills 2>/dev/null)
           _values 'skills' \$(echo "\$skills" | tr '\n' ' ')
           ;;
-        run|review|show)
+        run)
+          if [ \${#words[@]} -eq 4 ]; then
+            _values 'harnesses' ${ADAPTED_HARNESSES.join(" ")}
+          else
+            local suits=\$(suit completion --list-suits 2>/dev/null)
+            _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
+          fi
+          ;;
+        review|show)
           # Complete with suit names
           local suits=\$(suit completion --list-suits 2>/dev/null)
           _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
