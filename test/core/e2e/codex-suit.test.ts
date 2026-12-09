@@ -60,8 +60,13 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       const userCodex = path.join(home, ".codex");
       fs.mkdirSync(userCodex);
       fs.writeFileSync(path.join(userCodex, "auth.json"), '{"fake":"login"}');
-      const ownerConfig = 'model = "gpt-owner"\nnotify = ["x"]\n[mcp_servers.mine]\ncommand = "mine"\n';
+      const ownerConfig = 'model = "gpt-owner"\nnotify = ["x"]\n[features]\nhooks = true\n[mcp_servers.mine]\ncommand = "mine"\n';
       fs.writeFileSync(path.join(userCodex, "config.toml"), ownerConfig);
+      // Their home's instructions, rules and hooks: a suit session loads none of them.
+      fs.writeFileSync(path.join(userCodex, "AGENTS.md"), "mine");
+      fs.mkdirSync(path.join(userCodex, "rules"));
+      fs.writeFileSync(path.join(userCodex, "rules", "own.rules"), "x");
+      fs.writeFileSync(path.join(userCodex, "hooks.json"), '{"Stop":[{"type":"command"}]}');
       process.env.CODEX_HOME = userCodex;
 
       const { logFile } = withFakeCodex();
@@ -98,6 +103,8 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       expect(first.stderr).toContain("mcp:keyed: secret references can't be delivered on codex yet");
       expect(first.stderr).toContain("mcp:stream: sse transport isn't supported on codex");
 
+      expect(first.stderr).not.toContain("also active from your codex config");
+
       const [rec] = sessionsFor(process.cwd());
       expect(rec).toMatchObject({ harness: "codex", nativeId: "thread-e2e" });
       const generated = path.join(sessionHome(rec.id), "codex-home");
@@ -130,7 +137,7 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       expect(fs.readdirSync(generated).filter((f) => f.endsWith(".config.toml"))).toEqual([`${resumedProfile}.config.toml`]);
       expect(calls()[1].env.CODEX_HOME).toBe(generated);
       expect(fs.readFileSync(path.join(userCodex, "config.toml"), "utf8")).toBe(ownerConfig);
-      expect(fs.readdirSync(userCodex).sort()).toEqual(["auth.json", "config.toml"]);
+      expect(fs.readdirSync(userCodex).sort()).toEqual(["AGENTS.md", "auth.json", "config.toml", "hooks.json", "rules"]);
     },
     T,
   );

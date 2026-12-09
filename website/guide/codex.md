@@ -45,11 +45,7 @@ Carried into the generated home: your model, model providers and base URL, reaso
 
 **Not** carried: your Codex home's `AGENTS.md`, `rules/`, hooks, `notify`, `[features]`, prompts, and the skills in its `skills/` folder.
 
-::: warning The launch banner overstates this
-It can list your Codex home's `AGENTS.md`, rules and hooks as "also active". They are not loaded in a suit session. A repo's `AGENTS.md` is.
-:::
-
-The repo's `AGENTS.md` is loaded as usual. Bundled Codex skills are switched off when your Codex home has them on disk.
+The repo's `AGENTS.md` is loaded as usual, and the launch banner lists it as "also active". Bundled Codex skills are switched off when your Codex home has them on disk.
 
 ### A trusted project's config
 
