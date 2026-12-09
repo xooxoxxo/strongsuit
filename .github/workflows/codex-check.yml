@@ -1,0 +1,105 @@
+name: codex-check
+
+# The real-Codex check (test/core/adapters/codex-real.test.ts) against the
+# real Codex CLI at the version src/core/adapters/versions.ts was checked on.
+# No login and no model: --strict-config, `debug prompt-input` and `mcp list`
+# call no provider, and the one test that starts a thread points it at a
+# loopback recorder that answers every request with an error. macOS and Linux
+# only.
+#
+# The version is installed only once it is at least 5 days old. Until then
+# the job prints a notice and passes without running the check; it never
+# installs a fresher or different version. The weekly run picks it up once
+# it has aged.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "47 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # = the codex row of src/core/adapters/versions.ts (test/workflows.test.ts checks it).
+  CODEX_VERSION: "0.173.0"
+
+jobs:
+  codex-check:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install codex (only if at least 5 days old)
+        id: install
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          before="$(node -e 'console.log(new Date(Date.now()-5*864e5).toISOString())')"
+          published="$(npm view @openai/codex time --json | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>console.log(JSON.parse(s)[process.argv[1]]??""))' "$CODEX_VERSION")"
+          if [ -z "$published" ]; then
+            echo "::error::@openai/codex@$CODEX_VERSION isn't published"
+            exit 1
+          fi
+          if [[ "$published" > "$before" ]]; then
+            echo "::notice::codex $CODEX_VERSION is younger than 5 days (published $published); real-Codex check skipped"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/codex"
+          npm install --prefix "$RUNNER_TEMP/codex" --no-fund --no-audit --before="$before" "@openai/codex@$CODEX_VERSION"
+          echo "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check the codex version
+        if: steps.install.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(codex --version)"
+          echo "$out"
+          case "$out" in
+            "codex-cli $CODEX_VERSION") ;;
+            *) echo "::error::codex --version printed '$out', not $CODEX_VERSION"; exit 1 ;;
+          esac
+
+      - name: Run the real-Codex check
+        if: steps.install.outputs.ready == 'true'
+        env:
+          STRONGSUIT_CODEX_CHECK: "1"
+        run: node_modules/.bin/vitest run test/core/adapters/codex-real.test.ts --reporter=json --outputFile=codex-check.json
+
+      - name: Require every test to have run and passed
+        if: steps.install.outputs.ready == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(grep -c 'it.skipIf(!codexRunnable)(' test/core/adapters/codex-real.test.ts)"
+          # shellcheck disable=SC2016 # a Node script: its ${} are JavaScript's
+          node -e '
+            const r = JSON.parse(require("node:fs").readFileSync("codex-check.json", "utf8"));
+            const expected = Number(process.argv[1]);
+            const ok = expected > 0 && r.numTotalTests === expected && r.numPendingTests === 0 && r.numTodoTests === 0 && r.numFailedTests === 0 && r.numPassedTests === expected;
+            console.log(`expected ${expected}: total ${r.numTotalTests}, passed ${r.numPassedTests}, pending ${r.numPendingTests}, todo ${r.numTodoTests}, failed ${r.numFailedTests}`);
+            if (!ok) {
+              console.log("::error::the Codex check skipped or lost a test; a skip never counts as a pass");
+              process.exit(1);
+            }
+          ' "$expected"

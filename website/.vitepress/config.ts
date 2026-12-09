@@ -87,6 +87,7 @@ export default defineConfig({
           { text: "Suits", link: "/guide/suits" },
           { text: "Installing remote suits", link: "/guide/review" },
           { text: "Per-session suits", link: "/guide/sessions" },
+          { text: "Suits on Codex", link: "/guide/codex" },
           { text: "Safety model", link: "/guide/safety" },
         ],
       },

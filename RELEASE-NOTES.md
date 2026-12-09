@@ -27,6 +27,10 @@
 
 ## Other changes
 
+- `suit run <suit> codex` launches a Codex session wearing the suit, and
+  `suit resume` brings the thread back. Checked on codex-cli 0.173.0. Limits:
+  https://xooxoxxo.github.io/strongsuit/guide/codex.html
+
 - `suit migrate` now copies the legacy suits, library and CLAUDE.md fragments
   from `~/.claude/strongsuit` into the strongsuit home and leaves `~/.claude`
   untouched (`--dry-run` prints the plan). The old relocation of a
