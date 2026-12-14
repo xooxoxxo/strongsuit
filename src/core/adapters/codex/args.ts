@@ -1,0 +1,172 @@
+/**
+ * The caller's arguments for Codex (M3 C6): which would undo the suit.
+ *
+ * `-c` is config here, never continue. Arguments that undo any suit are
+ * refused by `parseCodexArgs`; those that widen only some suits (an approval
+ * policy, a sandbox mode) are found by `wideningArgs`, which assessment runs
+ * with the suit's permissions. A refused argument is named by its flag or
+ * config key only, never its value: a value may hold a secret.
+ */
+
+import type { ParsedArgs } from "../../adapter.js";
+import type { Permissions } from "../../manifest/permissions.js";
+
+/** The short aliases that take a value, and their long form (`codex --help`). */
+const SHORT: Readonly<Record<string, string>> = {
+  c: "--config",
+  i: "--image",
+  m: "--model",
+  p: "--profile",
+  s: "--sandbox",
+  a: "--ask-for-approval",
+  C: "--cd",
+};
+
+const TAKES_VALUE = new Set([
+  ...Object.values(SHORT),
+  "--add-dir",
+  "--enable",
+  "--disable",
+  "--local-provider",
+  "--remote",
+  "--remote-auth-token-env",
+  "--env",
+]);
+
+/** `codex --help` commands and their aliases: a caller may only start or resume the TUI. */
+const SUBCOMMANDS = new Set(
+  (
+    "agents exec e review login logout mcp mcp-server plugin app-server remote-control app completion update doctor " +
+    "sandbox debug apply a resume queue archive delete migrate-rollouts migrate-nfs-db unarchive fork cloud exec-server features help"
+  ).split(" "),
+);
+
+export interface CodexToken {
+  /** The long flag (a short alias becomes it); undefined for a positional. */
+  flag?: string;
+  value?: string;
+  /** The arguments it came from. */
+  raw: string[];
+}
+
+/** Reads `args` as Codex's parser does. Arguments after `--` are read too (fail closed). */
+export function codexTokens(args: string[]): CodexToken[] {
+  const out: CodexToken[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    let flag: string;
+    let value: string | undefined;
+    if (a.startsWith("--") && a.length > 2) {
+      const eq = a.indexOf("=");
+      flag = eq > 0 ? a.slice(0, eq) : a;
+      if (eq > 0) value = a.slice(eq + 1);
+    } else if (a.length > 1 && a.startsWith("-") && a !== "--") {
+      const long = SHORT[a[1]];
+      flag = long ?? a;
+      // `-sread-only` and `-s=read-only`: the rest of the token is the value.
+      if (long !== undefined && a.length > 2) value = a.slice(a[2] === "=" ? 3 : 2);
+    } else {
+      out.push({ raw: [a] });
+      continue;
+    }
+    const t: CodexToken = { flag, raw: [a] };
+    if (value !== undefined) t.value = value;
+    else if (TAKES_VALUE.has(flag) && args[i + 1] !== undefined && !args[i + 1].startsWith("-")) {
+      t.value = args[++i];
+      t.raw.push(t.value);
+      // `--image <FILE>...` takes every following value.
+      while (flag === "--image" && args[i + 1] !== undefined && !args[i + 1].startsWith("-")) t.raw.push(args[++i]);
+    }
+    out.push(t);
+  }
+  return out;
+}
+
+const PERMISSIONS = "skips the suit's permissions; change the suit's permissions instead";
+const HOME = "would run outside the home the suit is set up in; it can't be combined with a suit";
+const DIRECTORY = "changes the working directory the suit was prepared for; cd there and run 'suit run' instead";
+const PROFILE = "is set by the suit; put the setting in the suit instead";
+const SESSION = "would lose the suit binding; use 'suit resume' instead";
+
+/** Flags refused for every suit. */
+const REFUSED: Readonly<Record<string, string>> = {
+  "--dangerously-bypass-approvals-and-sandbox": PERMISSIONS,
+  "--yolo": PERMISSIONS,
+  "--dangerously-bypass-hook-trust": PERMISSIONS,
+  "--approve-for-me": PERMISSIONS,
+  "--profile": PROFILE,
+  "--ignore-user-config": PROFILE,
+  "--cd": DIRECTORY,
+  "--worktree": DIRECTORY,
+  "--remote": HOME,
+  "--cloud": HOME,
+  "--env": HOME,
+  "--last": SESSION,
+  "--all": SESSION,
+};
+
+/** The config key a `-c` override sets, when the suit owns it. */
+function suitKey(override: string): string | undefined {
+  const key = override.split("=")[0].trim();
+  const top = key.split(".")[0].trim();
+  if (top.startsWith("sandbox")) return top;
+  if (["mcp_servers", "skills", "plugins", "projects", "profile", "profiles", "developer_instructions"].includes(top)) return top;
+  if (["approval_policy", "approvals_reviewer", "default_permissions", "permissions"].includes(top)) return top;
+  // The whole `features` table could turn the shell tool back on.
+  if (key === "features" || key === "features.shell_tool") return key;
+  return undefined;
+}
+
+function refusal(t: CodexToken): ParsedArgs["refused"][number] | undefined {
+  const shown = t.raw[0].startsWith("--") ? t.raw[0].split("=")[0] : t.raw[0].slice(0, 2);
+  const flag = t.flag!;
+  if (Object.hasOwn(REFUSED, flag)) return { arg: shown, message: `${shown} ${REFUSED[flag]}` };
+  if (flag === "--sandbox" && t.value === "danger-full-access") return { arg: shown, message: `${shown} danger-full-access ${PERMISSIONS}` };
+  if ((flag === "--enable" || flag === "--disable") && t.value === "shell_tool") {
+    return { arg: shown, message: `${shown} shell_tool ${PERMISSIONS}` };
+  }
+  const key = flag === "--config" && t.value !== undefined ? suitKey(t.value) : undefined;
+  if (key !== undefined) return { arg: shown, message: `${shown} ${key} ${PROFILE}` };
+  return undefined;
+}
+
+/** Splits the caller's arguments into refused and kept; `exec` isn't exposed (M3), so a run is never headless. */
+export function parseCodexArgs(args: string[]): ParsedArgs {
+  const refused: ParsedArgs["refused"] = [];
+  const kept: string[] = [];
+  let positionals = 0;
+  for (const t of codexTokens(args)) {
+    if (t.flag === undefined) {
+      const word = t.raw[0];
+      if (word !== "--" && positionals++ === 0 && SUBCOMMANDS.has(word)) {
+        refused.push({ arg: word, message: `the codex '${word}' command ${SESSION}` });
+        continue;
+      }
+    } else {
+      const r = refusal(t);
+      if (r !== undefined) {
+        refused.push(r);
+        continue;
+      }
+    }
+    kept.push(...t.raw);
+  }
+  return { refused, kept, headless: false };
+}
+
+/** The kept arguments that would widen a suit with these permissions, each as a message. */
+export function wideningArgs(p: Permissions, args: string[]): string[] {
+  const out: string[] = [];
+  const widens = (what: string, axis: string): void => {
+    out.push(`${what} widens the suit's ${axis} permission; change the suit's permissions instead`);
+  };
+  for (const t of codexTokens(args)) {
+    if (t.flag === "--ask-for-approval" && t.value === "never" && p.shell === "prompt") widens("--ask-for-approval never", "shell");
+    else if (t.flag === "--full-auto" && p.shell === "prompt") widens("--full-auto", "shell");
+    else if (t.flag === "--full-auto" && p.filesystem !== undefined) widens("--full-auto", "filesystem");
+    else if (t.flag === "--sandbox" && p.filesystem !== undefined) widens("--sandbox", "filesystem");
+    else if (t.flag === "--add-dir" && p.filesystem !== undefined && p.filesystem !== "full") widens("--add-dir", "filesystem");
+    else if (t.flag === "--search" && p.network === "deny") widens("--search", "network");
+  }
+  return out;
+}

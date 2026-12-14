@@ -16,13 +16,14 @@ import os from "node:os";
 import path from "node:path";
 import { hideableNow, type Invocation } from "../adapter.js";
 import { adapterFor, DEFAULT_HARNESS } from "../adapters/index.js";
-import { HarnessUnavailableError } from "../adapters/errors.js";
+import { HarnessUnavailableError, LaunchRefusedError } from "../adapters/errors.js";
 import { testedNote } from "../adapters/versions.js";
 import { formatTokens } from "../cost.js";
 import type { Harness } from "../manifest/types.js";
 import { MissingSecretError } from "../manifest/secrets.js";
 import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
+import { TomlSyntaxError } from "../toml.js";
 import { InsecureUrlError, sweepStaleSecretFiles, systemSecretReader, writeSecretFile } from "./secret-file.js";
 import { recordSession, removeSessionRecord, sessionById, sessionHome, type SessionRecord } from "./sessions.js";
 
@@ -53,7 +54,7 @@ type Prepared = Extract<PrepareResult, { ok: true }>;
  * The banner, one line each, every value escaped:
  * - `wearing <suit>@<hash8> · claude <version> · +<n> skills +<n> MCP · ~<cost> tok`
  *   (the skills and servers that launch; `hash8` is the artifact key's start);
- * - `hidden from your Claude config: <n> skills, <n> MCP servers`, when
+ * - `hidden from your <Claude|Codex> config: <n> skills, <n> MCP servers`, when
  *   compile hides any;
  * - each own-config line (`support.listed`, D8);
  * - each warning, and the untested-version note as `testedNote`.
@@ -73,7 +74,7 @@ export function bannerLines(r: Prepared): string[] {
     const hidden = input.ambient.items.filter((it) => !it.builtin && hideableNow(it, input.caps));
     const hiddenSkills = hidden.filter((it) => it.surface === "skills").length;
     const hiddenMcp = hidden.filter((it) => it.surface === "mcp").length;
-    if (hiddenSkills + hiddenMcp > 0) lines.push(`hidden from your Claude config: ${hiddenSkills} skills, ${hiddenMcp} MCP servers`);
+    if (hiddenSkills + hiddenMcp > 0) lines.push(`hidden from your ${input.harness === "codex" ? "Codex" : "Claude"} config: ${hiddenSkills} skills, ${hiddenMcp} MCP servers`);
   }
   for (const f of r.support.listed) lines.push(escapeText(f.message));
   for (const w of r.warnings) lines.push(escapeText(w));
@@ -229,11 +230,18 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
   };
 
   const cwd = path.resolve(o.cwd);
+  const prior = resume ? sessionById(id) : undefined;
+  // A harness that names its own sessions has none yet on a new launch; a
+  // resume takes the recorded one, or reads the home (a killed launcher recorded none).
+  const nativeId = adapter.nativeIdIn === undefined ? id : (prior?.nativeId ?? (resume ? adapter.nativeIdIn(home) : undefined) ?? "");
+  const ctx = { sessionId: id, sessionHome: home, cwd, nativeId, resume };
   let inv: Invocation;
   try {
-    inv = adapter.invocation(r.compiled, r.input, { sessionId: id, sessionHome: home, cwd, nativeId: id, resume }, r.parsed);
+    inv = adapter.invocation(r.compiled, r.input, ctx, r.parsed);
   } catch (err) {
     dropNewHome();
+    if (err instanceof LaunchRefusedError) return { kind: "not-launched", reason: "blocked", details: [err.message] };
+    if (err instanceof TomlSyntaxError) return { kind: "not-launched", reason: "invalid", details: [escapeText(err.message)] };
     throw err;
   }
 
@@ -254,10 +262,13 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
 
     // The launcher's pid from the first write, so prune keeps the artifact from now on.
     // A resume keeps the session's launchedAt (m1): it is still the session started then.
-    const launchedAt = (resume ? sessionById(id)?.launchedAt : undefined) ?? new Date().toISOString();
-    record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt, artifactKey: r.compiled.key };
+    const launchedAt = prior?.launchedAt ?? new Date().toISOString();
+    const suitRevision = prior?.suitRevision ?? r.input.suit.hash;
+    record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt, artifactKey: r.compiled.key, suitRevision };
+    if (adapter.nativeIdIn !== undefined && nativeId !== "") record.nativeId = nativeId;
     recordSession({ ...record, pid: process.pid });
     for (const l of bannerLines(r)) o.print(l);
+    if (suitRevision !== r.input.suit.hash && adapter.changedSuitNote !== undefined) o.print(adapter.changedSuitNote(r.input.suit.resolved.id));
 
     const early = guard.caught();
     if (early !== undefined) {
@@ -284,6 +295,12 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
   } finally {
     guard.remove();
     if (secretPath !== undefined) fs.rmSync(secretPath, { force: true });
+    // Only after a run: the id the harness gave the session, and what it left behind.
+    if (spawned && record !== undefined) {
+      const bound = record.nativeId ?? adapter.nativeIdIn?.(home);
+      if (bound !== undefined) record.nativeId = bound;
+      for (const l of adapter.afterExit?.(ctx) ?? []) o.print(l);
+    }
     // The pid is cleared once claude is gone.
     if (record !== undefined) recordSession(record);
   }

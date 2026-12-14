@@ -28,6 +28,7 @@ import { readToml, TomlSyntaxError, writeToml, type TomlTable } from "../../toml
 import { walkTree } from "../../tree.js";
 import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
+import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
 import { chain, codexHomeDir, repoRoot } from "./inventory.js";
 
@@ -214,7 +215,7 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
 // ------------------------------------------------------------- materialize
 
 /** The owner has no login a generated home can read. */
-export class CodexLoginError extends Error {
+export class CodexLoginError extends LaunchRefusedError {
   constructor(why: string) {
     super(`${why}: ${LOGIN_MESSAGE}`);
     this.name = "CodexLoginError";
@@ -270,7 +271,7 @@ function readUserConfig(file: string): TomlTable {
 /** The part of the owner's config a generated home carries over (D8): model and provider, plugins, marketplaces and the launch directory's trust. */
 function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   const base: TomlTable = {};
-  for (const k of ["model", "model_provider", "model_providers", "model_reasoning_effort", "marketplaces", "plugins"]) {
+  for (const k of ["model", "model_provider", "model_providers", "openai_base_url", "oss_provider", "model_reasoning_effort", "marketplaces", "plugins"]) {
     if (user[k] !== undefined) base[k] = user[k];
   }
   if (info.inheritAmbient && user.mcp_servers !== undefined) base.mcp_servers = user.mcp_servers;
@@ -283,6 +284,11 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   }
   if (info.hideBundled) base.skills = { bundled: { enabled: false } };
   return base;
+}
+
+/** Where a conversation's generated `CODEX_HOME` is. */
+export function generatedHome(sessionHome: string): string {
+  return path.join(sessionHome, "codex-home");
 }
 
 /**
@@ -302,7 +308,7 @@ export function materializeCodexHome(o: { artifactDir: string; sessionHome: stri
   if (!hasAuth && !process.env.OPENAI_API_KEY) throw new CodexLoginError("no Codex login file found and OPENAI_API_KEY isn't set");
 
   const info = readHomeInfo(o.artifactDir);
-  const home = path.join(o.sessionHome, "codex-home");
+  const home = generatedHome(o.sessionHome);
   installHome(o.artifactDir, home);
   fs.writeFileSync(path.join(home, "config.toml"), writeToml(baseConfig(user, info, o.cwd)));
 

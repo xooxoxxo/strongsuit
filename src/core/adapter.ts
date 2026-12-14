@@ -153,7 +153,7 @@ export interface SessionContext {
   sessionId: string;
   sessionHome: string;
   cwd: string;
-  /** The harness's own id for the session. */
+  /** The harness's own id for the session; empty while a harness that assigns it hasn't yet. */
   nativeId: string;
   resume: boolean;
 }
@@ -200,6 +200,16 @@ export interface Adapter {
   parseArgs(args: string[]): ParsedArgs;
   /** The process to spawn: `bin` is `input.harnessBinary`; the caller's args come only from `parsed.kept`. */
   invocation(compiled: CompileResult, input: CompileInput, ctx: SessionContext, parsed: ParsedArgs): Invocation;
+  /**
+   * Only for a harness that names its own sessions: the id of the one this
+   * session home holds, if it has one. Without it the launcher's id is the
+   * native id.
+   */
+  nativeIdIn?(sessionHome: string): string | undefined;
+  /** What to tell the owner on a resume whose suit differs from the one the session started with. */
+  changedSuitNote?(suit: string): string;
+  /** Lines to print once the harness has run and exited. */
+  afterExit?(ctx: SessionContext): string[];
 }
 
 const FILE_KINDS: readonly FileKind[] = ["skills", "commands", "agents", "rules"];

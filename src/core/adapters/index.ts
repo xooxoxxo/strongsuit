@@ -1,7 +1,6 @@
 /**
  * The adapter registry: which harnesses strongsuit can launch, and how to
- * get the adapter for one. Claude is complete; Codex has its probe and
- * capability tables (M3 chunk C3) and gains the rest in C4 to C6.
+ * get the adapter for one.
  */
 
 import type { Adapter } from "../adapter.js";
