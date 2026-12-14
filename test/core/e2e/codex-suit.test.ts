@@ -62,7 +62,7 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       fs.writeFileSync(path.join(userCodex, "auth.json"), '{"fake":"login"}');
       const ownerConfig = 'model = "gpt-owner"\nnotify = ["x"]\n[features]\nhooks = true\n[mcp_servers.mine]\ncommand = "mine"\n';
       fs.writeFileSync(path.join(userCodex, "config.toml"), ownerConfig);
-      // Their home's instructions, rules and hooks: a suit session loads none of them.
+      // Their home's instructions, exec-policy rules and hooks: a suit session carries the rules (H4) and loads neither of the others.
       fs.writeFileSync(path.join(userCodex, "AGENTS.md"), "mine");
       fs.mkdirSync(path.join(userCodex, "rules"));
       fs.writeFileSync(path.join(userCodex, "rules", "own.rules"), "x");
@@ -103,7 +103,10 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       expect(first.stderr).toContain("mcp:keyed: secret references can't be delivered on codex yet");
       expect(first.stderr).toContain("mcp:stream: sse transport isn't supported on codex");
 
-      expect(first.stderr).not.toContain("also active from your codex config");
+      // The owner's rules are carried and listed as active; their AGENTS.md and hooks are neither.
+      expect(first.stderr).toContain("also active from your codex config");
+      expect(first.stderr).toContain("rules/own.rules");
+      expect(first.stderr).not.toContain("hooks");
 
       const [rec] = sessionsFor(process.cwd());
       expect(rec).toMatchObject({ harness: "codex", nativeId: "thread-e2e" });
@@ -124,7 +127,8 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       expect(fs.readFileSync(path.join(generated, "skills", "alpha", "SKILL.md"), "utf8")).toContain("alpha body");
       expect(fs.readFileSync(path.join(generated, "AGENTS.md"), "utf8")).toContain("Use short sentences.");
       const base = readToml(path.join(generated, "config.toml"));
-      expect(base).toEqual({ model: "gpt-owner" });
+      // Plus the launch directory as untrusted (H3): the owner never trusted it.
+      expect(base).toEqual({ model: "gpt-owner", projects: { [fs.realpathSync(process.cwd())]: { trust_level: "untrusted" }, [process.cwd()]: { trust_level: "untrusted" } } });
       expect(fs.readlinkSync(path.join(generated, "auth.json"))).toBe(path.join(userCodex, "auth.json"));
 
       // Resume: no prompt, same home, same thread; the owner's files are untouched.
