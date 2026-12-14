@@ -58,6 +58,8 @@ interface HomeInfo {
   hideBundled: boolean;
   /** `inherit: ambient`: the owner's own MCP servers stay in the base config. */
   inheritAmbient: boolean;
+  /** Tools denied on the owner's own servers (`inherit: ambient`), per server: set in the base config. */
+  ownerDenied?: Record<string, string[]>;
 }
 
 function hasReference(v: unknown): boolean {
@@ -211,8 +213,13 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   const suitServers = Object.keys(servers).filter((s) => servers[s].enabled !== false);
   // Under `inherit: ambient` the owner's servers are in the base config: the profile layers `disabled_tools` over them.
   const ownerServers = inherit ? input.ambient.items.flatMap((it) => (it.surface === "mcp" && it.hideBy?.startsWith("mcpEnabled:") ? [it.hideBy.slice("mcpEnabled:".length)] : [])) : [];
-  for (const [server, tools] of deniedTools(p.tool_deny ?? [], [...suitServers, ...ownerServers])) {
-    (servers[server] ??= {}).disabled_tools = tools;
+  const denied = deniedTools(p.tool_deny ?? [], [...suitServers, ...ownerServers]);
+  const ownerDenied: Record<string, string[]> = {};
+  for (const [server, tools] of denied) {
+    // The profile is validated on its own, so an entry for the owner's server would need a transport of its own (measured on 0.173.0:
+    // "invalid transport"). The owner's server is in the base config: materialize adds the denial there.
+    if (suitServers.includes(server)) servers[server].disabled_tools = tools;
+    else ownerDenied[server] = tools;
   }
   if (Object.keys(servers).length > 0) doc.mcp_servers = servers;
 
@@ -222,7 +229,7 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   fs.writeFileSync(path.join(home, "AGENTS.md"), [...rules, noticeText(input)].join("\n"));
 
   fs.writeFileSync(path.join(home, `${profile}.config.toml`), writeToml(doc));
-  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit };
+  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit, ownerDenied };
   fs.writeFileSync(path.join(home, HOME_JSON), JSON.stringify(info, null, 2) + "\n");
   return { args, env: {}, notes };
 }
@@ -290,7 +297,13 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
     if (user[k] !== undefined) base[k] = user[k];
   }
   Object.assign(base, carriedSafety(user));
-  if (info.inheritAmbient && user.mcp_servers !== undefined) base.mcp_servers = user.mcp_servers;
+  if (info.inheritAmbient && user.mcp_servers !== undefined) {
+    base.mcp_servers = user.mcp_servers;
+    for (const [server, tools] of Object.entries(info.ownerDenied ?? {})) {
+      const entry = isTable(user.mcp_servers) ? user.mcp_servers[server] : undefined;
+      if (isTable(entry) && isTable(base.mcp_servers)) base.mcp_servers = { ...base.mcp_servers, [server]: { ...entry, disabled_tools: [...new Set([...(Array.isArray(entry.disabled_tools) ? (entry.disabled_tools as string[]) : []), ...tools])] } };
+    }
+  }
   if (isTable(user.projects)) {
     const trust: TomlTable = {};
     for (const dir of chain(repoRoot(cwd), cwd)) {

@@ -10,6 +10,7 @@ import { fakeCodex } from "../fixtures/fake-codex.js";
 afterEach(() => {
   setToolRunner(null);
   setBinaryResolver(null);
+  setCodexPlatform(null);
 });
 
 describe("codex versions", () => {
@@ -58,6 +59,7 @@ describe("probeCodex", () => {
   });
 
   it("throws HarnessUnavailableError when codex isn't on PATH", async () => {
+    setCodexPlatform("linux");
     setBinaryResolver(() => undefined);
     await expect(probeCodex()).rejects.toBeInstanceOf(HarnessUnavailableError);
     await expect(probeCodex()).rejects.toThrow("codex isn't runnable: no codex on PATH");

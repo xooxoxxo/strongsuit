@@ -344,18 +344,16 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
   );
 
   it.skipIf(!codexRunnable)(
-    "H1: under inherit: ambient the profile denies a tool of the owner's own server, and --strict-config takes it",
+    "H1: under inherit: ambient the generated home denies a tool of the owner's own server, and the server stays enabled",
     async () => {
-      // prepare runs the real validator on the profile; the profile layers `disabled_tools` over the base's server.
+      // prepare runs the real validator on the profile (which holds no owner server: it would need a transport of its own).
       const w = await wear({ extra: "inherit: ambient", permissions: "{filesystem: read-only, tool_deny: [mcp__excl__echo]}" });
-      const doc = readToml(path.join(w.home, `${w.profile}.config.toml`)) as { mcp_servers?: Record<string, TomlTable> };
-      expect(doc.mcp_servers?.excl).toEqual({ disabled_tools: ["echo"] });
-      const mcp = await codex(["-p", w.profile, "mcp", "list", "--json"], w.work, codexEnv(w.home));
-      expect(mcp.status, mcp.stderr).toBe(0);
-      const excl = (JSON.parse(mcp.stdout) as { name: string; enabled: boolean; disabled_tools?: string[] }[]).find((s) => s.name === "excl");
-      // The owner's server keeps its transport (the base's) and is enabled, with the tool denied.
-      expect(excl).toMatchObject({ enabled: true });
-      if (excl?.disabled_tools !== undefined) expect(excl.disabled_tools).toEqual(["echo"]);
+      const base = readToml(path.join(w.home, "config.toml")) as { mcp_servers?: Record<string, TomlTable> };
+      expect(base.mcp_servers?.excl.disabled_tools).toEqual(["echo"]);
+      const strict = await codex(["--strict-config", "-p", w.profile], w.work, codexEnv(w.home));
+      expect(strict.stderr).toContain("stdin is not a terminal");
+      expect(strict.stderr).not.toContain("unknown configuration field");
+      expect(await mcpEnabled(w)).toMatchObject({ excl: true });
     },
     T,
   );

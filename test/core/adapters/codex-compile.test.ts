@@ -397,13 +397,15 @@ describe("H1: tool_deny is enforced per entry or reported", () => {
     expect(l[0].message).toContain("mcp__ghost__x");
   });
 
-  it("the owner's server: hidden when the suit is exclusive (nothing to deny), denied in the profile under inherit: ambient", async () => {
+  it("the owner's server: hidden when the suit is exclusive (nothing to deny), denied next to the owner's server under inherit: ambient", async () => {
     const hidden = await suitWith("{tool_deny: [mcp__node_repl__js]}");
     expect((await assess(hidden)).losses).toEqual([]);
     const kept = await suitWith("{tool_deny: [mcp__node_repl__js]}", "inherit: ambient\n");
     expect((await assess(kept)).losses).toEqual([]);
-    const doc = profileDoc(compiled(kept).artifactDir, kept);
-    expect((doc.mcp_servers as Record<string, unknown>).node_repl).toEqual({ disabled_tools: ["js"] });
+    // The profile is validated on its own and needs a transport, so the denial goes in the base next to the owner's server (see materialize).
+    const r = compiled(kept);
+    expect((profileDoc(r.artifactDir, kept).mcp_servers as Record<string, unknown> | undefined)?.node_repl).toBeUndefined();
+    expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json"))).toMatchObject({ ownerDenied: { node_repl: ["js"] } });
   });
 
   it("an owner server that stays visible and can't be denied is a loss", async () => {
@@ -483,6 +485,18 @@ describe("H4: the owner's exec-policy rules and safety settings reach the genera
     expect(fs.existsSync(path.join(first, "rules", "old.rules"))).toBe(true);
     const second = await generated({}, session);
     expect(fs.existsSync(path.join(second, "rules"))).toBe(false);
+  });
+
+  it("under inherit: ambient the base denies the tool on the owner's own server (H1)", async () => {
+    writeRules();
+    const i = await input({ ia: { yaml: "inherit: ambient\npermissions: {tool_deny: [mcp__node_repl__js, mcp__node_repl__eval]}\n", skills: {} } }, "ia", {
+      ambient: inventory([ambientItem({ surface: "mcp", name: "node_repl", hideBy: "mcpEnabled:node_repl", executable: true })]),
+    });
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    fs.writeFileSync(path.join(user, "config.toml"), '[mcp_servers.node_repl]\ncommand = "repl"\n');
+    const h = materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome: path.join(outsideDir(), "s"), cwd: outsideDir(), userCodexHome: user });
+    expect((base(h).mcp_servers as Record<string, unknown>).node_repl).toEqual({ command: "repl", disabled_tools: ["eval", "js"] });
   });
 
   it("carries the owner's approval policy, sandbox mode and shell environment policy", async () => {
