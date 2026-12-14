@@ -56,7 +56,7 @@ const HELP = `
     list [--json]               Every suit with its origin and review state
     status [--json]             The sessions 'suit run' started in this directory
     review <suit>               Review a suit's changes and approve or refuse them
-    run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default; reviews what changed first)
+    run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
     prune [--dry-run]           Remove cached builds and package copies nothing needs any more
     migrate [--dry-run]         Copy the legacy suits, library and claudemd fragments here (~/.claude is untouched)

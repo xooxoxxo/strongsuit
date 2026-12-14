@@ -23,6 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { hideableNow, type AdapterOutput, type Note, type ValidationResult } from "../../adapter.js";
 import type { CompileInput } from "../../build.js";
+import type { McpServerV2 } from "../../manifest/types.js";
 import { noticeText } from "../../notice.js";
 import { readToml, TomlSyntaxError, writeToml, type TomlTable } from "../../toml.js";
 import { walkTree } from "../../tree.js";
@@ -64,6 +65,13 @@ function hasReference(v: unknown): boolean {
   if (Array.isArray(v)) return v.some(hasReference);
   if (isTable(v)) return Object.values(v).some(hasReference);
   return false;
+}
+
+/** Why Codex can't be given the suit's server `s`; undefined when it can. */
+export function codexServerSkip(s: McpServerV2): string | undefined {
+  if (s.transport !== "stdio" && s.transport !== "http") return `${s.transport} transport isn't supported on codex`;
+  // Secrets are delivered by the launcher (Task 12), which has no Codex path yet.
+  return hasReference(s) ? "secret references can't be delivered on codex yet" : undefined;
 }
 
 /** The suit's rule files in path order, as text ending in a newline. */
@@ -133,6 +141,12 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
     const key = `mcp:${name}`;
     if (off.has(key)) continue;
     const s = m.mcp[name];
+    // The assessment skips these; this holds for a caller that didn't assess.
+    const skip = codexServerSkip(s);
+    if (skip !== undefined) {
+      notes.push({ level: "warn", code: "skipped", message: `${key}: ${skip}` });
+      continue;
+    }
     let entry: TomlTable;
     if (s.transport === "stdio") {
       // Launch entries only, never the manifest's command (adapter.ts).
@@ -141,17 +155,9 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
       entry = { command: e.command, args: [...e.args] };
       if (e.env !== undefined && Object.keys(e.env).length > 0) entry.env = { ...e.env };
       if (e.cwd !== undefined) entry.cwd = e.cwd;
-    } else if (s.transport === "http") {
+    } else {
       entry = { url: s.url };
       if (Object.keys(s.headers).length > 0) entry.http_headers = { ...s.headers };
-    } else {
-      notes.push({ level: "warn", code: "skipped", message: `${key}: ${s.transport} transport isn't supported on codex` });
-      continue;
-    }
-    if (hasReference(entry)) {
-      // Secrets are delivered by the launcher (Task 12), which has no Codex path yet.
-      notes.push({ level: "warn", code: "skipped", message: `${key}: secret references can't be delivered on codex yet` });
-      continue;
     }
     servers[name] = entry;
   }

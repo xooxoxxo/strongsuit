@@ -6,16 +6,28 @@
 
 import { assessFromCaps, type Adapter, type Assessment } from "../../adapter.js";
 import { parseCodexArgs, wideningArgs } from "./args.js";
-import { compileCodex, validateCodex } from "./compile.js";
+import { codexServerSkip, compileCodex, validateCodex } from "./compile.js";
 import { codexInventory } from "./inventory.js";
 import { probeCodex } from "./probe.js";
 import { codexAfterExit, codexChangedSuitNote, codexInvocation, codexThreadId } from "./session.js";
 
-/** The shared assessment, plus a loss that can't be waived per caller argument that widens the suit's permissions. */
+/**
+ * The shared assessment, plus a loss that can't be waived per caller argument
+ * that widens the suit's permissions, and each server Codex can't be given.
+ * Compile writes no Codex hooks yet, so every suit hook is assessed as
+ * unsupported (the table's `hooks` surface stays on for the owner's own).
+ */
 function assessCodex(input: Parameters<Adapter["assess"]>[0]): Assessment {
-  const a = assessFromCaps(input.suit, input.caps, input.ambient, "codex");
+  const { surfaces } = input.caps;
+  const caps = { ...input.caps, surfaces: { ...surfaces, hooks: { ...surfaces.hooks, supported: false } } };
+  const a = assessFromCaps(input.suit, caps, input.ambient, "codex");
   for (const message of wideningArgs(input.suit.resolved.manifest.permissions, input.args)) {
     a.losses.push({ code: "permission-unenforced", message, waivable: false });
+  }
+  for (const [name, s] of Object.entries(input.suit.resolved.manifest.mcp)) {
+    const key = `mcp:${name}`;
+    const reason = codexServerSkip(s);
+    if (reason !== undefined && !a.skipped.some((x) => x.key === key)) a.skipped.push({ key, reason });
   }
   return a;
 }

@@ -18,10 +18,10 @@ Global flags: `--project` targets `./.claude/*` (repo-local) instead of `~/.clau
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
 | `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
-| `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
+| `4` | blocked: a refused harness argument, a missing harness, a login or project config the suit can't run with, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |
 
-`suit run` and `suit resume` otherwise exit with the `claude` session's own exit code (so 3–5 can also be claude's: check stderr); a session killed by a signal maps to `128+signal`.
+`suit run` and `suit resume` otherwise exit with the harness session's own exit code (so 3–5 can also be the harness's: check stderr); a session killed by a signal maps to `128+signal`.
 
 Errors go to stderr. `--no-input` never prompts, even in a terminal: what needs an answer waits (`run`, `resume`, `review`) or fails with guidance (legacy `tailor`, `up`, `install`, `sync`).
 
@@ -125,7 +125,9 @@ Re-fetches the recorded source and delta-reviews: unchanged silent, drift shown 
 ## Per-session
 
 ### `suit run <suit> [harness] [-- <harness args>]`
-The optional `harness` names the agent to launch on; with none it is `claude`. An unknown name, or one without an adapter yet, exits 2 and names the harnesses that work (today: `claude`). `suit resume` and `--continue` take the harness from the session's own record, so a conversation always comes back on the harness it started on; `suit run <suit> <harness> --continue` exits 2 when that differs.
+The optional `harness` names the agent to launch on; with none it is `claude`. An unknown name, or one without an adapter yet, exits 2 and names the harnesses that work (today: `claude` and `codex`). `suit resume` and `--continue` take the harness from the session's own record, so a conversation always comes back on the harness it started on; `suit run <suit> <harness> --continue` exits 2 when that differs.
+
+On `codex`, the build, the refused arguments and the limits differ: see [Suits on Codex](/guide/codex). The rest of this section is about `claude`.
 
 Launches one `claude` session wearing the suit, from a cached compiled build: the suit's skills, commands and agents as a plugin, its rules through `--append-system-prompt-file`, exactly its MCP servers, its hooks and permissions in session settings. Your own skills, plugins and MCP servers are hidden (a same-named skill too) unless the suit says `inherit: ambient`; what stays active from your Claude config is listed at launch. Records the session → suit binding. An unreviewed suit asks in a terminal and exits 3 without one. With no suit named it exits 2; a `.suitrc` is only suggested. `--continue` resumes the directory's latest suit-launched session.
 

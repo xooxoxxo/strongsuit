@@ -69,7 +69,10 @@ You approve each component individually. Approvals pin content by hash in `suit.
 suit run writing                                 # one session wears 'writing'
 suit run writing -- -p "draft the launch post"   # claude args go after --
 suit resume                                      # resume, re-dressed in the suit it was born with
+suit run writing codex                           # the same suit on Codex
 ```
+
+**Codex** works too, with limits: MCP servers with secrets or over sse/ws, hooks, commands and agents don't carry over, and resume brings back the session's first thread. See [Suits on Codex](https://xooxoxxo.github.io/strongsuit/guide/codex.html). The rest of this section is about Claude Code.
 
 `suit run` compiles the suit into a cached build and launches `claude` with it: skills, commands and agents as a plugin, rules as an appended system prompt, **exactly** the suit's MCP servers, and its hooks and permissions in session settings. Nothing in `~/.claude` is written.
 
@@ -108,7 +111,7 @@ suit show <suit> [--json]              # Components, review state, pins, what wa
 suit list [--json]                     # Every suit with its origin and review state
 suit status [--json]                   # The sessions `suit run` started in this directory (latest 5)
 suit review <suit>                     # Review a suit's changes and approve or refuse them
-suit run [suit] [harness] [-- <args>]  # Launch ONE session wearing the suit (harness: claude)
+suit run [suit] [harness] [-- <args>]  # Launch ONE session wearing the suit (harness: claude or codex)
 suit resume [session-id]               # Resume a conversation in the suit it was born with
 suit prune [--dry-run]                 # Remove cached builds and package copies nothing needs any more
 suit migrate [--dry-run]               # Copy legacy suits and library here; ~/.claude is untouched
@@ -156,7 +159,7 @@ Every command is scriptable without a terminal:
 | `1` | error (a validation failure, an unreadable lock, claude didn't start) |
 | `2` | usage: an unknown command, no suit named, an unknown suit or session, a missing argument |
 | `3` | the suit needs review: run `suit review <suit>` |
-| `4` | blocked: a refused `claude` argument, a missing `claude`, or a security loss not consented to |
+| `4` | blocked: a refused harness argument, a missing harness, a login or project config the suit can't run with, or a security loss not consented to |
 | `5` | refused: you said no to a restriction in the review |
 
 `suit run` and `suit resume` otherwise exit with the `claude` session's own exit code (so 3–5 can also be claude's: check stderr); a session killed by a signal maps to `128+signal`.
