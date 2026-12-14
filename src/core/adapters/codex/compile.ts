@@ -90,19 +90,25 @@ function ruleTexts(input: CompileInput, writeDir: string, off: Set<string>): str
   });
 }
 
-/** `mcp__<server>__<tool>` names one server's tool; any other name is denied on every suit server. */
+/** `mcp__<server>__<tool>`: the server and tool it names. */
+export function mcpToolName(name: string): { server: string; tool: string } | undefined {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m === null ? undefined : { server: m[1], tool: m[2] };
+}
+
+/**
+ * The tools Codex can deny, per server: only `mcp__<server>__<tool>` names, on
+ * a server the profile defines (a suit server, or an owner server that stays
+ * under `inherit: ambient`). Every other name has no Codex setting (H1).
+ */
 function deniedTools(names: readonly string[], servers: string[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const add = (server: string, tool: string): void => {
-    const list = out.get(server) ?? [];
-    if (!list.includes(tool)) list.push(tool);
-    out.set(server, list);
-  };
   for (const n of names) {
-    const m = /^mcp__(.+?)__(.+)$/.exec(n);
-    if (m !== null) {
-      if (servers.includes(m[1])) add(m[1], m[2]);
-    } else for (const s of servers) add(s, n);
+    const m = mcpToolName(n);
+    if (m === undefined || !servers.includes(m.server)) continue;
+    const list = out.get(m.server) ?? [];
+    if (!list.includes(m.tool)) list.push(m.tool);
+    out.set(m.server, list);
   }
   return out;
 }
@@ -197,14 +203,17 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   if (p.filesystem !== undefined) args.push("-s", SANDBOX[p.filesystem]);
   if (p.network !== undefined) {
     doc.sandbox_workspace_write = { network_access: p.network === "allow" };
-    if (p.network === "deny" && p.filesystem === "full") {
-      notes.push({ level: "warn", code: "permission", message: "network=deny doesn't apply with filesystem=full: Codex has no sandbox then" });
-    }
+    // Codex searches the web by default (`cached`): that is network access too.
+    if (p.network === "deny") doc.web_search = "disabled";
   }
   if (p.shell === "deny") doc.features = { shell_tool: false };
   else if (p.shell !== undefined && input.entryPoint !== "headless") doc.approval_policy = p.shell === "prompt" ? "on-request" : "never";
   const suitServers = Object.keys(servers).filter((s) => servers[s].enabled !== false);
-  for (const [server, tools] of deniedTools(p.tool_deny ?? [], suitServers)) servers[server].disabled_tools = tools;
+  // Under `inherit: ambient` the owner's servers are in the base config: the profile layers `disabled_tools` over them.
+  const ownerServers = inherit ? input.ambient.items.flatMap((it) => (it.surface === "mcp" && it.hideBy?.startsWith("mcpEnabled:") ? [it.hideBy.slice("mcpEnabled:".length)] : [])) : [];
+  for (const [server, tools] of deniedTools(p.tool_deny ?? [], [...suitServers, ...ownerServers])) {
+    (servers[server] ??= {}).disabled_tools = tools;
+  }
   if (Object.keys(servers).length > 0) doc.mcp_servers = servers;
 
   // Rules: developer_instructions and AGENTS.md; the notice always goes in AGENTS.md.

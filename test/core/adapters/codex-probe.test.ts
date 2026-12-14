@@ -111,7 +111,8 @@ describe("probeCodex", () => {
       const perm = {
         filesystem: ["read-only", "workspace-write", "full"],
         network: ["deny", "allow"],
-        tool_deny: ["*"],
+        // Codex has no suit-wide tool deny: assessment decides per entry.
+        tool_deny: [],
       };
       expect(p.capabilities.interactive.permissions).toEqual({ ...perm, shell: ["deny", "prompt", "allow"] });
       expect(p.capabilities.resume.permissions).toEqual({ ...perm, shell: ["deny", "prompt", "allow"] });

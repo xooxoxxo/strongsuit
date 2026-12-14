@@ -132,7 +132,7 @@ async function wear(o: { permissions?: string; userConfig?: string; project?: st
       "mcp:",
       `  incl: {command: ${sq(process.execPath)}, args: [${sq(FIXTURE_SERVER_MJS)}, incl]}`,
       "  docs: {type: http, url: 'https://docs.example.test/mcp', headers: {X-Team: red}}",
-      `permissions: ${o.permissions ?? "{filesystem: read-only, network: deny, shell: prompt, tool_deny: [WebFetch]}"}`,
+      `permissions: ${o.permissions ?? "{filesystem: read-only, network: deny, shell: prompt, tool_deny: [mcp__docs__fetch]}"}`,
       "",
     ].join("\n"),
     { inclskill: skillMd("inclskill", INCL_DESC) },

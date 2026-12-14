@@ -109,8 +109,9 @@ describe("codex compile", () => {
     expect(doc.sandbox_workspace_write).toEqual({ network_access: false });
     expect(doc.developer_instructions).toBe("Use short sentences.\n\nNo emojis.\n");
     const servers = doc.mcp_servers as Record<string, Record<string, unknown>>;
-    expect(servers.files).toMatchObject({ command: "/usr/bin/node", args: ["--stdio"], disabled_tools: ["WebFetch", "rm"] });
-    expect(servers.docs).toMatchObject({ url: "https://docs.example.test/mcp", http_headers: { "X-Team": "red" }, disabled_tools: ["WebFetch"] });
+    expect(servers.files).toMatchObject({ command: "/usr/bin/node", args: ["--stdio"], disabled_tools: ["rm"] });
+    expect(servers.docs).toMatchObject({ url: "https://docs.example.test/mcp", http_headers: { "X-Team": "red" } });
+    expect(servers.docs.disabled_tools).toBeUndefined();
     // A hidden server keeps a valid transport and is disabled.
     expect(servers.gh).toMatchObject({ enabled: false });
     expect(typeof servers.gh.command).toBe("string");
@@ -133,6 +134,12 @@ describe("codex compile", () => {
     expect(ws.args).toEqual(["-s", "workspace-write"]);
     expect(ws.doc.features).toEqual({ shell_tool: false });
     expect(ws.doc.approval_policy).toBeUndefined();
+    // Web search is network access: a denied network turns it off (H2). No warn note stands in for the loss.
+    expect(ws.doc.web_search).toBeUndefined();
+    const denied = await one("{filesystem: workspace-write, network: deny}");
+    expect(denied.doc.web_search).toBe("disabled");
+    const allowed = await one("{network: allow}");
+    expect(allowed.doc.web_search).toBeUndefined();
     const none = await one("{}");
     expect(none.args).toEqual([]);
     expect(none.doc.sandbox_workspace_write).toBeUndefined();
@@ -340,5 +347,52 @@ describe("codex validate", () => {
     expect(e).toBeInstanceOf(CodexConfigError);
     expect(e).toMatchObject({ file: "/x/y/p.config.toml", line: 12, column: 5, reason: "unknown configuration field `a`" });
     expect(codexConfigError("Error: stdin is not a terminal")).toBeUndefined();
+  });
+});
+
+describe("H1: tool_deny is enforced per entry or reported", () => {
+  let n = 0;
+  async function suitWith(permissions: string, extra = ""): Promise<CompileInput> {
+    const id = `td${n++}`;
+    return input({ [id]: { yaml: `${extra}mcp:\n  files: {command: node}\npermissions: ${permissions}\n`, skills: {} } }, id, {
+      ambient: inventory([ambientItem({ surface: "mcp", name: "node_repl", hideBy: "mcpEnabled:node_repl", executable: true })]),
+    });
+  }
+  const assess = (i: CompileInput) => codexAdapter().assess({ suit: i.suit, caps: CAPS, ambient: i.ambient, args: [], cwd: "." });
+
+  it("a tool no Codex setting can deny is a loss that can be waived, one per entry", async () => {
+    const l = (await assess(await suitWith("{tool_deny: [WebFetch, apply_patch]}"))).losses;
+    expect(l.map((x) => [x.code, x.waivable])).toEqual([
+      ["permission-unenforced", true],
+      ["permission-unenforced", true],
+    ]);
+    expect(l[0].message).toContain("WebFetch");
+    expect(l[1].message).toContain("apply_patch");
+  });
+
+  it("a tool of the suit's own server is enforced: no loss", async () => {
+    expect((await assess(await suitWith("{tool_deny: [mcp__files__rm]}"))).losses).toEqual([]);
+  });
+
+  it("a tool of a server that isn't in the profile is a loss", async () => {
+    const l = (await assess(await suitWith("{tool_deny: [mcp__ghost__x]}"))).losses;
+    expect(l).toHaveLength(1);
+    expect(l[0].message).toContain("mcp__ghost__x");
+  });
+
+  it("the owner's server: hidden when the suit is exclusive (nothing to deny), denied in the profile under inherit: ambient", async () => {
+    const hidden = await suitWith("{tool_deny: [mcp__node_repl__js]}");
+    expect((await assess(hidden)).losses).toEqual([]);
+    const kept = await suitWith("{tool_deny: [mcp__node_repl__js]}", "inherit: ambient\n");
+    expect((await assess(kept)).losses).toEqual([]);
+    const doc = profileDoc(compiled(kept).artifactDir, kept);
+    expect((doc.mcp_servers as Record<string, unknown>).node_repl).toEqual({ disabled_tools: ["js"] });
+  });
+
+  it("an owner server that stays visible and can't be denied is a loss", async () => {
+    const i = await suitWith("{tool_deny: [mcp__node_repl__js]}");
+    const unhideable = inventory([ambientItem({ surface: "mcp", name: "node_repl", executable: true, hideable: false })]);
+    const l = codexAdapter().assess({ suit: i.suit, caps: CAPS, ambient: unhideable, args: [], cwd: "." }).losses;
+    expect(l).toHaveLength(1);
   });
 });

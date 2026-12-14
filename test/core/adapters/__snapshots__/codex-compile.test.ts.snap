@@ -3,9 +3,9 @@
 exports[`codex compile > golden: profile, skills, AGENTS.md and args; byte-stable across builds 1`] = `
 "approval_policy = "on-request"
 developer_instructions = "Use short sentences.\\n\\nNo emojis.\\n"
+web_search = "disabled"
 
 [mcp_servers.docs]
-disabled_tools = [ "WebFetch" ]
 url = "https://docs.example.test/mcp"
 
 [mcp_servers.docs.http_headers]
@@ -14,7 +14,7 @@ X-Team = "red"
 [mcp_servers.files]
 args = [ "--stdio" ]
 command = "/usr/bin/node"
-disabled_tools = [ "WebFetch", "rm" ]
+disabled_tools = [ "rm" ]
 
 [mcp_servers.gh]
 command = "strongsuit-hidden-mcp-server"

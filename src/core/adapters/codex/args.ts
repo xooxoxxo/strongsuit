@@ -154,6 +154,14 @@ export function parseCodexArgs(args: string[]): ParsedArgs {
   return { refused, kept, headless: false };
 }
 
+/** Web search is network access: `-c web_search=…`, `-c tools…`, `-c features.web_search…` and `--enable web_search…` all turn it on, as `--search` does. */
+function turnsOnWebSearch(t: CodexToken): boolean {
+  if (t.flag === "--enable") return t.value?.startsWith("web_search") ?? false;
+  if (t.flag !== "--config" || t.value === undefined) return false;
+  const key = t.value.split("=")[0].trim();
+  return key.startsWith("web_search") || key === "tools" || key.startsWith("tools.") || key.startsWith("features.web_search");
+}
+
 /** The kept arguments that would widen a suit with these permissions, each as a message. */
 export function wideningArgs(p: Permissions, args: string[]): string[] {
   const out: string[] = [];
@@ -167,6 +175,7 @@ export function wideningArgs(p: Permissions, args: string[]): string[] {
     else if (t.flag === "--sandbox" && p.filesystem !== undefined) widens("--sandbox", "filesystem");
     else if (t.flag === "--add-dir" && p.filesystem !== undefined && p.filesystem !== "full") widens("--add-dir", "filesystem");
     else if (t.flag === "--search" && p.network === "deny") widens("--search", "network");
+    else if (p.network === "deny" && turnsOnWebSearch(t)) widens(t.flag === "--config" ? "-c web search" : `${t.flag} web search`, "network");
   }
   return out;
 }

@@ -86,8 +86,8 @@ describe("parseCodexArgs", () => {
     expect(r.refused[0].message).toContain("mcp_servers");
   });
 
-  it("keeps --enable of another feature", () => {
-    expect(parseCodexArgs(["--enable", "web_search_request"]).refused).toEqual([]);
+  it("keeps --enable of another feature, and of web search (a suit that denies the network refuses it at assessment)", () => {
+    expect(parseCodexArgs(["--enable", "web_search_request", "--enable", "other"]).refused).toEqual([]);
   });
 });
 
@@ -105,6 +105,14 @@ describe("codex assess: caller arguments that widen the suit", () => {
     [{ filesystem: "read-only" }, ["--full-auto"]],
     [{ filesystem: "workspace-write" }, ["--add-dir", "/x"]],
     [{ network: "deny" }, ["--search"]],
+    // Web search is network access (H2): every way to turn it on is refused with --search.
+    [{ network: "deny" }, ["-c", 'web_search="live"']],
+    [{ network: "deny" }, ["-c", "web_search=cached"]],
+    [{ network: "deny" }, ["--config=tools.web_search=true"]],
+    [{ network: "deny" }, ["-c", "tools={web_search=true}"]],
+    [{ network: "deny" }, ["-c", "features.web_search_request=true"]],
+    [{ network: "deny" }, ["--enable", "web_search_request"]],
+    [{ network: "deny" }, ["--enable=web_search"]],
   ])("suit %j refuses %j with a loss that can't be waived", async (permissions, args) => {
     const l = await losses(permissions, args);
     expect(l).toHaveLength(1);
@@ -115,7 +123,23 @@ describe("codex assess: caller arguments that widen the suit", () => {
     [{ shell: "allow" }, ["-a", "never"]],
     [{ shell: "prompt" }, ["-a", "on-request"]],
     [{}, ["-s", "workspace-write", "--full-auto", "--search", "--add-dir", "/x"]],
+    [{ network: "allow" }, ["--search", "-c", 'web_search="live"', "--enable", "web_search_request"]],
+    [{ network: "deny" }, ["--enable", "other_feature", "-c", "model_reasoning_effort=high"]],
   ])("suit %j allows %j", async (permissions, args) => {
     expect(await losses(permissions, args)).toEqual([]);
+  });
+});
+
+describe("H2: filesystem full next to network deny", () => {
+  const AMBIENT: AmbientInventory = { items: [], hash: digestOf([]) };
+  it("is a loss that can be waived, not a note: Codex has no sandbox then", async () => {
+    const a = codexAdapter().assess({ suit: await builtWithPermissions({ filesystem: "full", network: "deny" }), caps: codexCaps("interactive"), ambient: AMBIENT, args: [], cwd: "." });
+    expect(a.losses).toHaveLength(1);
+    expect(a.losses[0]).toMatchObject({ code: "permission-unenforced", waivable: true });
+    expect(a.losses[0].message).toContain("network=deny");
+  });
+  it.each([[{ filesystem: "full", network: "allow" }], [{ filesystem: "workspace-write", network: "deny" }]])("%j is fine", async (p) => {
+    const a = codexAdapter().assess({ suit: await builtWithPermissions(p), caps: codexCaps("interactive"), ambient: AMBIENT, args: [], cwd: "." });
+    expect(a.losses).toEqual([]);
   });
 });
