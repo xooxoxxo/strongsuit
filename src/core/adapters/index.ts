@@ -1,15 +1,16 @@
 /**
  * The adapter registry: which harnesses strongsuit can launch, and how to
- * get the adapter for one. Claude is the only one for now; Codex joins in
- * M3 chunk C3.
+ * get the adapter for one. Claude is complete; Codex has its probe and
+ * capability tables (M3 chunk C3) and gains the rest in C4 to C6.
  */
 
 import type { Adapter } from "../adapter.js";
 import { HARNESSES, type Harness } from "../manifest/types.js";
 import { claudeAdapter } from "./claude/index.js";
+import { codexAdapter } from "./codex/index.js";
 
 /** The harnesses that have an adapter, in the order the CLI names them. */
-export const ADAPTED_HARNESSES: readonly Harness[] = ["claude"];
+export const ADAPTED_HARNESSES: readonly Harness[] = ["claude", "codex"];
 
 /** The harness `suit run` uses when none is named. */
 export const DEFAULT_HARNESS: Harness = "claude";
@@ -23,6 +24,8 @@ export function adapterFor(harness: Harness): Adapter {
   switch (harness) {
     case "claude":
       return claudeAdapter();
+    case "codex":
+      return codexAdapter();
     default:
       throw new Error(`no adapter for harness '${harness}' (adapters: ${ADAPTED_HARNESSES.join(", ")})`);
   }

@@ -146,7 +146,15 @@ describe("probeClaude", () => {
         expect(c.rulesMode).toBe("append");
         expect(c.nativeHooks).toBe(true);
         expect(c.hookEvents).toEqual(["session_start", "prompt_submit", "pre_tool_use", "post_tool_use", "stop", "session_end"]);
-        expect(c.hide).toEqual({ skillOverrides: true, enabledPlugins: true, strictMcp: true });
+        expect(c.hide).toEqual({
+          skillOverrides: true,
+          enabledPlugins: true,
+          strictMcp: true,
+          skillsConfig: false,
+          mcpEnabled: false,
+          pluginEnabled: false,
+          bundledSkills: false,
+        });
         expect(c.permissions).toEqual({
           filesystem: ["read-only", "full"],
           network: ["allow"],

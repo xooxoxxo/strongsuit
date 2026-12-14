@@ -49,7 +49,7 @@ function fullSupport(): CapabilityTable {
       tool_deny: ["*"],
     },
     hookEvents: [...PORTABLE_HOOK_EVENTS],
-    hide: { skillOverrides: true, enabledPlugins: true, strictMcp: true },
+    hide: { skillOverrides: true, enabledPlugins: true, strictMcp: true, skillsConfig: false, mcpEnabled: false, pluginEnabled: false, bundledSkills: false },
     nativeHooks: false,
     flags: [],
   };

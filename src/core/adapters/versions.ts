@@ -16,6 +16,7 @@ export interface VersionRow {
 
 export const VERSIONS: readonly VersionRow[] = [
   { harness: "claude", version: "2.1.336", checked: "2026-12-04", probes: ["help-flags", "plugin-validate", "recorder-check", "skill-overrides-same-name"] },
+  { harness: "codex", version: "0.173.0", checked: "2026-12-03", probes: ["version", "strict-config-profile", "skills-config", "mcp-enabled"] },
 ];
 
 /** The row for `h`; throws when the harness has none. */

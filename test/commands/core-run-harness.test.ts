@@ -20,18 +20,18 @@ function inDir(dir = outsideDir()): string {
 describe("adapter registry", () => {
   it("adapterFor(claude) gives the claude adapter", () => {
     expect(adapterFor("claude").harness).toBe("claude");
-    expect(ADAPTED_HARNESSES).toEqual(["claude"]);
+    expect(ADAPTED_HARNESSES).toEqual(["claude", "codex"]);
   });
 
   it("adapterFor throws for a harness with no adapter", () => {
-    expect(() => adapterFor("codex")).toThrow(/no adapter for harness 'codex' \(adapters: claude\)/);
+    expect(() => adapterFor("agy")).toThrow(/no adapter for harness 'agy' \(adapters: claude, codex\)/);
   });
 
   it("resolveHarness: none gives claude; unknown and unadapted name the ones that work", () => {
     expect(resolveHarness(undefined)).toEqual({ ok: true, harness: "claude" });
     expect(resolveHarness("claude")).toEqual({ ok: true, harness: "claude" });
-    expect(resolveHarness("nosuch")).toEqual({ ok: false, message: "unknown harness 'nosuch' (harnesses that work: claude)" });
-    expect(resolveHarness("codex")).toEqual({ ok: false, message: "harness 'codex' can't be launched yet (harnesses that work: claude)" });
+    expect(resolveHarness("nosuch")).toEqual({ ok: false, message: "unknown harness 'nosuch' (harnesses that work: claude, codex)" });
+    expect(resolveHarness("agy")).toEqual({ ok: false, message: "harness 'agy' can't be launched yet (harnesses that work: claude, codex)" });
   });
 
   it("HarnessUnavailableError is one class, re-exported from the claude probe", () => {
@@ -45,15 +45,15 @@ describe.skipIf(process.platform === "win32")("suit run harness argument", () =>
     await reviewedLocal("s", "", {});
     const r = await runCli(["run", "s", "nosuch"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("unknown harness 'nosuch' (harnesses that work: claude)");
+    expect(r.stderr).toContain("unknown harness 'nosuch' (harnesses that work: claude, codex)");
   });
 
   it("a known harness with no adapter exits 2", async () => {
     inDir();
     await reviewedLocal("s", "", {});
-    const r = await runCli(["run", "s", "codex"]);
+    const r = await runCli(["run", "s", "agy"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("harness 'codex' can't be launched yet (harnesses that work: claude)");
+    expect(r.stderr).toContain("harness 'agy' can't be launched yet (harnesses that work: claude, codex)");
   });
 
   it(
@@ -76,10 +76,10 @@ describe("suit resume picks the harness from the session record", () => {
     const dir = inDir();
     await reviewedLocal("s", "", {});
     sessionHome("abc-1");
-    recordSession({ id: "abc-1", suit: "s", harness: "codex", cwd: fs.realpathSync(dir), launchedAt: new Date().toISOString(), artifactKey: "k".repeat(64) });
+    recordSession({ id: "abc-1", suit: "s", harness: "agy", cwd: fs.realpathSync(dir), launchedAt: new Date().toISOString(), artifactKey: "k".repeat(64) });
     const r = await runCli(["resume", "abc-1"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("session abc-1 ran on codex: harness 'codex' can't be launched yet (harnesses that work: claude)");
+    expect(r.stderr).toContain("session abc-1 ran on agy: harness 'agy' can't be launched yet (harnesses that work: claude, codex)");
   });
 
   it("suit run --continue with a harness that differs from the session's exits 2", async () => {
@@ -105,7 +105,7 @@ describe("shell completion", () => {
       console.log = log;
     }
     const text = out.join("\n");
-    expect(text).toContain('compgen -W "claude"');
-    expect(text).toContain("_values 'harnesses' claude");
+    expect(text).toContain('compgen -W "claude codex"');
+    expect(text).toContain("_values 'harnesses' claude codex");
   });
 });
