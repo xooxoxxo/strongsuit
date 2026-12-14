@@ -396,3 +396,41 @@ describe("H1: tool_deny is enforced per entry or reported", () => {
     expect(l).toHaveLength(1);
   });
 });
+
+describe("H3: an untrusted directory is trusted nowhere in the generated home", () => {
+  let k = 0;
+  async function home(config: string, cwd: string): Promise<Record<string, unknown>> {
+    writeRules();
+    const id = `tr${k++}`;
+    const i = await input(golden(ALPHA, id), id);
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    fs.writeFileSync(path.join(user, "config.toml"), config);
+    const h = materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome: path.join(outsideDir(), "s"), cwd, userCodexHome: user });
+    return readToml(path.join(h, "config.toml")) as Record<string, unknown>;
+  }
+
+  it("writes trust_level = untrusted for the launch directory when the owner hasn't trusted it, so Codex never offers to trust it", async () => {
+    const cwd = fs.realpathSync(outsideDir());
+    const doc = await home('model = "x"\n', cwd);
+    expect(doc.projects).toEqual({ [cwd]: { trust_level: "untrusted" } });
+  });
+
+  it("an ancestor the owner trusts is left alone", async () => {
+    const root = fs.realpathSync(outsideDir());
+    fs.mkdirSync(path.join(root, ".git"));
+    const cwd = path.join(root, "pkg");
+    fs.mkdirSync(cwd);
+    const doc = await home(`[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`, cwd);
+    expect(doc.projects).toEqual({ [root]: { trust_level: "trusted" } });
+  });
+
+  it("an untrusted repo marks the repo root and the launch directory", async () => {
+    const root = fs.realpathSync(outsideDir());
+    fs.mkdirSync(path.join(root, ".git"));
+    const cwd = path.join(root, "pkg");
+    fs.mkdirSync(cwd);
+    const doc = await home("", cwd);
+    expect(doc.projects).toEqual({ [root]: { trust_level: "untrusted" }, [cwd]: { trust_level: "untrusted" } });
+  });
+});

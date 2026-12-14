@@ -31,7 +31,7 @@ import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
 import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
-import { chain, codexHomeDir, repoRoot } from "./inventory.js";
+import { chain, codexHomeDir, repoRoot, trusted } from "./inventory.js";
 
 const HOME_DIR = "home";
 const HOME_JSON = "home.json";
@@ -295,7 +295,18 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
     for (const dir of chain(repoRoot(cwd), cwd)) {
       for (const key of [dir, realpathOr(dir)]) if (isTable(user.projects[key])) trust[key] = user.projects[key];
     }
+    // A directory the owner hasn't trusted gets Codex's trust prompt in every new conversation, and accepting it loads a project
+    // config above the suit's profile (H3). `untrusted` keeps that layer out and the prompt away.
+    if (!trusted(user.projects, chain(repoRoot(cwd), cwd))) {
+      for (const dir of chain(repoRoot(cwd), cwd)) {
+        for (const key of [dir, realpathOr(dir)]) if (trust[key] === undefined) trust[key] = { trust_level: "untrusted" };
+      }
+    }
     if (Object.keys(trust).length > 0) base.projects = trust;
+  } else {
+    const trust: TomlTable = {};
+    for (const dir of chain(repoRoot(cwd), cwd)) for (const key of [dir, realpathOr(dir)]) trust[key] = { trust_level: "untrusted" };
+    base.projects = trust;
   }
   if (info.hideBundled) base.skills = { bundled: { enabled: false } };
   return base;
