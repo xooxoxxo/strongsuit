@@ -301,6 +301,29 @@ describe.skipIf(process.platform === "win32")("suit resume on codex", () => {
     },
     T,
   );
+
+  it(
+    "a bare resume never moves to another harness's session, or another suit's (L2)",
+    async () => {
+      const first = await start();
+      process.env.FAKE_CODEX_NO_ROLLOUT = "1";
+      await run();
+      const empty = sessionsFor(process.cwd()).find((s) => s.id !== first.id)!;
+      recordSession({ ...empty, launchedAt: "2099-01-01T00:00:00.000Z" });
+      // The older codex session is now another harness's and another suit's, as far as the newest one is concerned.
+      recordSession({ ...first, harness: "claude" });
+      const crossed = await resume();
+      expect(crossed.code).not.toBe(0);
+      expect(crossed.stderr).not.toContain(`resuming ${first.id}`);
+      expect(crossed.stderr).toContain("no Codex thread");
+      recordSession({ ...first, harness: "codex", suit: "other" });
+      const otherSuit = await resume();
+      expect(otherSuit.code).not.toBe(0);
+      expect(otherSuit.stderr).not.toContain(`resuming ${first.id}`);
+      expect(calls()).toHaveLength(2);
+    },
+    T,
+  );
 });
 
 describe.skipIf(process.platform === "win32")("a trusted project's config, which Codex puts above the suit's profile", () => {
