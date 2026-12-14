@@ -117,6 +117,34 @@ function suitKey(override: string): string | undefined {
   return undefined;
 }
 
+/**
+ * The flags of the tested Codex (0.173.0) that a suit session may pass on. Any
+ * other flag is refused (M2): a newer Codex may add one that undoes the suit,
+ * and a list of known-bad flags can't see it. The refused ones above and the
+ * `-c`/`--enable`/`-s` checks still apply to the flags listed here.
+ */
+const ALLOWED = new Set([
+  "--config",
+  "--enable",
+  "--disable",
+  "--image",
+  "--model",
+  "--oss",
+  "--local-provider",
+  "--sandbox",
+  "--add-dir",
+  "--ask-for-approval",
+  "--full-auto",
+  "--search",
+  "--no-alt-screen",
+  "--no-daemon",
+  "--strict-config",
+  "--help",
+  "-h",
+  "--version",
+  "-V",
+]);
+
 function refusal(t: CodexToken): ParsedArgs["refused"][number] | undefined {
   const shown = t.raw[0].startsWith("--") ? t.raw[0].split("=")[0] : t.raw[0].slice(0, 2);
   const flag = t.flag!;
@@ -127,6 +155,7 @@ function refusal(t: CodexToken): ParsedArgs["refused"][number] | undefined {
   }
   const key = flag === "--config" && t.value !== undefined ? suitKey(t.value) : undefined;
   if (key !== undefined) return { arg: shown, message: `${shown} ${key} ${PROFILE}` };
+  if (!ALLOWED.has(flag)) return { arg: shown, message: `${shown} isn't a flag a suit session is known to keep safe on codex 0.173.0; run codex without a suit to use it` };
   return undefined;
 }
 

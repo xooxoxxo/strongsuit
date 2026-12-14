@@ -86,6 +86,27 @@ describe("parseCodexArgs", () => {
     expect(r.refused[0].message).toContain("mcp_servers");
   });
 
+  it.each([
+    [["--future-bypass"]],
+    [["--future-bypass=1"]],
+    [["-Z"]],
+    [["-m", "gpt-5", "--no-sandbox", "go"]],
+    [["--", "--future-bypass"]],
+    [["--include-non-interactive"]],
+  ])("refuses a flag it doesn't know (M2): %j", (args) => {
+    const r = parseCodexArgs(args);
+    expect(r.refused).toHaveLength(1);
+    expect(r.refused[0].message).toContain("isn't a flag");
+    expect(r.kept).not.toContain(args.find((a) => a.includes("future") || a === "-Z" || a === "--no-sandbox"));
+  });
+
+  it("keeps every flag of the tested set", () => {
+    const flags = ["--no-alt-screen", "--no-daemon", "--oss", "--search", "--full-auto", "--strict-config", "-h", "--help", "-V", "--version"];
+    expect(parseCodexArgs(flags)).toEqual({ refused: [], kept: flags, headless: false });
+    const valued = ["--local-provider", "ollama", "--add-dir", "/x", "--model=gpt-5", "--image", "a.png", "b.png", "--disable", "x", "-a", "never"];
+    expect(parseCodexArgs(valued).refused).toEqual([]);
+  });
+
   it("keeps --enable of another feature, and of web search (a suit that denies the network refuses it at assessment)", () => {
     expect(parseCodexArgs(["--enable", "web_search_request", "--enable", "other"]).refused).toEqual([]);
   });
