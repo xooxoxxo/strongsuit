@@ -197,12 +197,32 @@ function checkSameProvider(sessionHome: string, now: Binding, suit: string): voi
 const table = (v: unknown): TomlTable => (isTable(v) ? v : {});
 
 /**
+ * Keys a project's config may not set at all (H3): each one either undoes the
+ * suit whatever the suit says (sandbox, permission profiles, web search,
+ * the bundled skills, features, trust) or is a key a caller's `-c` is refused
+ * too (`args.ts`). Refusing is the default; what the suit's own checks below
+ * can compare (approval policy, MCP servers, plugins, skill config) stays out.
+ */
+function neverInProject(project: TomlTable): string | undefined {
+  for (const k of ["sandbox_mode", "default_permissions", "permissions", "web_search", "profile", "profiles", "developer_instructions", "projects"]) {
+    if (project[k] !== undefined) return k;
+  }
+  const tools = table(project.tools);
+  if (project.tools !== undefined) return tools.web_search !== undefined ? "tools.web_search" : "tools";
+  if (table(project.skills).bundled !== undefined) return "skills.bundled";
+  for (const k of Object.keys(table(project.features))) if (k !== "shell_tool") return `features.${k}`;
+  return undefined;
+}
+
+/**
  * The first key of a project's config that would undo something the suit's
  * profile restricts or provides. Codex puts a trusted project's config above
  * the profile (measured on 0.173.0); only `-s` on the command line stays on
  * top. Rules aren't here: `AGENTS.md` carries them too.
  */
 function overridden(profile: TomlTable, sandboxed: boolean, project: TomlTable): string | undefined {
+  const never = neverInProject(project);
+  if (never !== undefined) return never;
   const differs = (a: unknown, b: unknown): boolean => a !== undefined && b !== undefined && a !== b;
   if (differs(profile.approval_policy, project.approval_policy)) return "approval_policy";
   const reviewer = project.approvals_reviewer;

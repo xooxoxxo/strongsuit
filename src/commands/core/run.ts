@@ -102,12 +102,14 @@ export async function cmdResume(id: string | undefined, args: string[], o: Resum
   let harness: Harness;
   if (id === undefined) {
     const here = sessionsFor(process.cwd());
-    const latest = here.find(resumable) ?? here[0];
+    // Only a session of the same harness and suit stands in for the newest one: a bare resume never lands in another conversation (L2).
+    const newest = here[0];
+    const latest = newest === undefined ? undefined : (here.find((r) => r.harness === newest.harness && r.suit === newest.suit && resumable(r)) ?? newest);
     if (latest === undefined) {
       err("no session started by 'suit run' in this directory: name one with 'suit resume <id>'");
       return EXIT.usage;
     }
-    if (latest !== here[0]) err(`the latest session here has no ${here[0].harness} thread to resume; resuming ${escapeText(latest.id)}`);
+    if (latest !== newest) err(`the latest session here has no ${newest.harness} thread to resume; resuming ${escapeText(latest.id)}`);
     ({ id: resumeId, suit, harness } = latest);
   } else {
     const rec = sessionById(id);

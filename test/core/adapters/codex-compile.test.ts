@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AmbientInventory, AmbientItem } from "../../../src/core/adapter.js";
 import { CodexConfigError, codexConfigError, codexProfileName, materializeCodexHome } from "../../../src/core/adapters/codex/compile.js";
 import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
 import { codexCaps } from "../../../src/core/adapters/codex/probe.js";
+import { LaunchRefusedError } from "../../../src/core/adapters/errors.js";
 import { setBinaryResolver, setToolRunner, type ToolResult } from "../../../src/core/adapters/run-tool.js";
 import type { CompileInput } from "../../../src/core/build.js";
 import { digestOf } from "../../../src/core/hash.js";
@@ -109,8 +110,9 @@ describe("codex compile", () => {
     expect(doc.sandbox_workspace_write).toEqual({ network_access: false });
     expect(doc.developer_instructions).toBe("Use short sentences.\n\nNo emojis.\n");
     const servers = doc.mcp_servers as Record<string, Record<string, unknown>>;
-    expect(servers.files).toMatchObject({ command: "/usr/bin/node", args: ["--stdio"], disabled_tools: ["WebFetch", "rm"] });
-    expect(servers.docs).toMatchObject({ url: "https://docs.example.test/mcp", http_headers: { "X-Team": "red" }, disabled_tools: ["WebFetch"] });
+    expect(servers.files).toMatchObject({ command: "/usr/bin/node", args: ["--stdio"], disabled_tools: ["rm"] });
+    expect(servers.docs).toMatchObject({ url: "https://docs.example.test/mcp", http_headers: { "X-Team": "red" } });
+    expect(servers.docs.disabled_tools).toBeUndefined();
     // A hidden server keeps a valid transport and is disabled.
     expect(servers.gh).toMatchObject({ enabled: false });
     expect(typeof servers.gh.command).toBe("string");
@@ -133,6 +135,12 @@ describe("codex compile", () => {
     expect(ws.args).toEqual(["-s", "workspace-write"]);
     expect(ws.doc.features).toEqual({ shell_tool: false });
     expect(ws.doc.approval_policy).toBeUndefined();
+    // Web search is network access: a denied network turns it off (H2). No warn note stands in for the loss.
+    expect(ws.doc.web_search).toBeUndefined();
+    const denied = await one("{filesystem: workspace-write, network: deny}");
+    expect(denied.doc.web_search).toBe("disabled");
+    const allowed = await one("{network: allow}");
+    expect(allowed.doc.web_search).toBeUndefined();
     const none = await one("{}");
     expect(none.args).toEqual([]);
     expect(none.doc.sandbox_workspace_write).toBeUndefined();
@@ -264,6 +272,22 @@ describe("materializeCodexHome", () => {
     expect(fs.lstatSync(path.join(home, "auth.json")).isSymbolicLink()).toBe(true);
   });
 
+  it("an auth.json link the system refuses (no Developer Mode) is a refused launch that names the way out, and nothing is copied (L4)", async () => {
+    const { dir } = await artifact();
+    const user = userHome({ "auth.json": '{"tokens":"secret"}' });
+    const spy = vi.spyOn(fs, "symlinkSync").mockImplementation(() => {
+      throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
+    });
+    try {
+      const sessionHome = path.join(outsideDir(), "s");
+      expect(() => materializeCodexHome({ artifactDir: dir, sessionHome, cwd: outsideDir(), userCodexHome: user })).toThrow(/Developer Mode.*OPENAI_API_KEY/s);
+      expect(() => materializeCodexHome({ artifactDir: dir, sessionHome, cwd: outsideDir(), userCodexHome: user })).toThrow(LaunchRefusedError);
+      expect(fs.existsSync(path.join(sessionHome, "codex-home", "auth.json"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("refuses a keyring login with a clear message", async () => {
     const { dir } = await artifact();
     const user = userHome({ "config.toml": 'cli_auth_credentials_store = "keyring"\n', "auth.json": "{}" });
@@ -340,5 +364,178 @@ describe("codex validate", () => {
     expect(e).toBeInstanceOf(CodexConfigError);
     expect(e).toMatchObject({ file: "/x/y/p.config.toml", line: 12, column: 5, reason: "unknown configuration field `a`" });
     expect(codexConfigError("Error: stdin is not a terminal")).toBeUndefined();
+  });
+});
+
+describe("H1: tool_deny is enforced per entry or reported", () => {
+  let n = 0;
+  async function suitWith(permissions: string, extra = ""): Promise<CompileInput> {
+    const id = `td${n++}`;
+    return input({ [id]: { yaml: `${extra}mcp:\n  files: {command: node}\npermissions: ${permissions}\n`, skills: {} } }, id, {
+      ambient: inventory([ambientItem({ surface: "mcp", name: "node_repl", hideBy: "mcpEnabled:node_repl", executable: true })]),
+    });
+  }
+  const assess = (i: CompileInput) => codexAdapter().assess({ suit: i.suit, caps: CAPS, ambient: i.ambient, args: [], cwd: "." });
+
+  it("a tool no Codex setting can deny is a loss that can be waived, one per entry", async () => {
+    const l = (await assess(await suitWith("{tool_deny: [WebFetch, apply_patch]}"))).losses;
+    expect(l.map((x) => [x.code, x.waivable])).toEqual([
+      ["permission-unenforced", true],
+      ["permission-unenforced", true],
+    ]);
+    expect(l[0].message).toContain("WebFetch");
+    expect(l[1].message).toContain("apply_patch");
+  });
+
+  it("a tool of the suit's own server is enforced: no loss", async () => {
+    expect((await assess(await suitWith("{tool_deny: [mcp__files__rm]}"))).losses).toEqual([]);
+  });
+
+  it("a tool of a server that isn't in the profile is a loss", async () => {
+    const l = (await assess(await suitWith("{tool_deny: [mcp__ghost__x]}"))).losses;
+    expect(l).toHaveLength(1);
+    expect(l[0].message).toContain("mcp__ghost__x");
+  });
+
+  it("the owner's server: hidden when the suit is exclusive (nothing to deny), denied next to the owner's server under inherit: ambient", async () => {
+    const hidden = await suitWith("{tool_deny: [mcp__node_repl__js]}");
+    expect((await assess(hidden)).losses).toEqual([]);
+    const kept = await suitWith("{tool_deny: [mcp__node_repl__js]}", "inherit: ambient\n");
+    expect((await assess(kept)).losses).toEqual([]);
+    // The profile is validated on its own and needs a transport, so the denial goes in the base next to the owner's server (see materialize).
+    const r = compiled(kept);
+    expect((profileDoc(r.artifactDir, kept).mcp_servers as Record<string, unknown> | undefined)?.node_repl).toBeUndefined();
+    expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json"))).toMatchObject({ ownerDenied: { node_repl: ["js"] } });
+  });
+
+  it("an owner server that stays visible and can't be denied is a loss", async () => {
+    const i = await suitWith("{tool_deny: [mcp__node_repl__js]}");
+    const unhideable = inventory([ambientItem({ surface: "mcp", name: "node_repl", executable: true, hideable: false })]);
+    const l = codexAdapter().assess({ suit: i.suit, caps: CAPS, ambient: unhideable, args: [], cwd: "." }).losses;
+    expect(l).toHaveLength(1);
+  });
+});
+
+describe("H3: an untrusted directory is trusted nowhere in the generated home", () => {
+  let k = 0;
+  async function home(config: string, cwd: string): Promise<Record<string, unknown>> {
+    writeRules();
+    const id = `tr${k++}`;
+    const i = await input(golden(ALPHA, id), id);
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    fs.writeFileSync(path.join(user, "config.toml"), config);
+    const h = materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome: path.join(outsideDir(), "s"), cwd, userCodexHome: user });
+    return readToml(path.join(h, "config.toml")) as Record<string, unknown>;
+  }
+
+  it("writes trust_level = untrusted for the launch directory when the owner hasn't trusted it, so Codex never offers to trust it", async () => {
+    const cwd = fs.realpathSync(outsideDir());
+    const doc = await home('model = "x"\n', cwd);
+    expect(doc.projects).toEqual({ [cwd]: { trust_level: "untrusted" } });
+  });
+
+  it("an ancestor the owner trusts is left alone", async () => {
+    const root = fs.realpathSync(outsideDir());
+    fs.mkdirSync(path.join(root, ".git"));
+    const cwd = path.join(root, "pkg");
+    fs.mkdirSync(cwd);
+    const doc = await home(`[projects.${JSON.stringify(root)}]\ntrust_level = "trusted"\n`, cwd);
+    expect(doc.projects).toEqual({ [root]: { trust_level: "trusted" } });
+  });
+
+  it("an untrusted repo marks the repo root and the launch directory", async () => {
+    const root = fs.realpathSync(outsideDir());
+    fs.mkdirSync(path.join(root, ".git"));
+    const cwd = path.join(root, "pkg");
+    fs.mkdirSync(cwd);
+    const doc = await home("", cwd);
+    expect(doc.projects).toEqual({ [root]: { trust_level: "untrusted" }, [cwd]: { trust_level: "untrusted" } });
+  });
+});
+
+describe("H4: the owner's exec-policy rules and safety settings reach the generated home", () => {
+  let k = 0;
+  async function generated(files: Record<string, string>, sessionHome = path.join(outsideDir(), "s")): Promise<string> {
+    writeRules();
+    const id = `h4${k++}`;
+    const i = await input(golden(ALPHA, id), id);
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(user, rel)), { recursive: true });
+      fs.writeFileSync(path.join(user, rel), text);
+    }
+    return materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome, cwd: outsideDir(), userCodexHome: user });
+  }
+  const base = (home: string) => readToml(path.join(home, "config.toml")) as Record<string, unknown>;
+
+  it("copies the .rules files: forbidden and prompt decisions still hold in a suit session", async () => {
+    const rule = 'prefix_rule(pattern=["rm", "-rf"], decision="forbidden")\n';
+    const home = await generated({ "rules/default.rules": rule, "rules/team.rules": "# team\n", "rules/readme.txt": "no" });
+    expect(fs.readFileSync(path.join(home, "rules", "default.rules"), "utf8")).toBe(rule);
+    expect(fs.readdirSync(path.join(home, "rules")).sort()).toEqual(["default.rules", "team.rules"]);
+    // Copied, never linked.
+    expect(fs.lstatSync(path.join(home, "rules", "default.rules")).isSymbolicLink()).toBe(false);
+  });
+
+  it("a rule the owner removed is gone on the next resume", async () => {
+    const session = path.join(outsideDir(), "s");
+    const first = await generated({ "rules/old.rules": "x\n" }, session);
+    expect(fs.existsSync(path.join(first, "rules", "old.rules"))).toBe(true);
+    const second = await generated({}, session);
+    expect(fs.existsSync(path.join(second, "rules"))).toBe(false);
+  });
+
+  it("under inherit: ambient the base denies the tool on the owner's own server (H1)", async () => {
+    writeRules();
+    const i = await input({ ia: { yaml: "inherit: ambient\npermissions: {tool_deny: [mcp__node_repl__js, mcp__node_repl__eval]}\n", skills: {} } }, "ia", {
+      ambient: inventory([ambientItem({ surface: "mcp", name: "node_repl", hideBy: "mcpEnabled:node_repl", executable: true })]),
+    });
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    fs.writeFileSync(path.join(user, "config.toml"), '[mcp_servers.node_repl]\ncommand = "repl"\n');
+    const h = materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome: path.join(outsideDir(), "s"), cwd: outsideDir(), userCodexHome: user });
+    expect((base(h).mcp_servers as Record<string, unknown>).node_repl).toEqual({ command: "repl", disabled_tools: ["eval", "js"] });
+  });
+
+  it("carries the owner's approval policy, sandbox mode and shell environment policy", async () => {
+    const home = await generated({
+      "config.toml": 'approval_policy = "untrusted"\nsandbox_mode = "workspace-write"\napprovals_reviewer = "user"\n[shell_environment_policy]\ninherit = "core"\n',
+    });
+    expect(base(home)).toMatchObject({
+      approval_policy: "untrusted",
+      sandbox_mode: "workspace-write",
+      approvals_reviewer: "user",
+      shell_environment_policy: { inherit: "core" },
+    });
+  });
+
+  it("carries nothing that widens: approval never, a full-access sandbox, another reviewer", async () => {
+    const home = await generated({ "config.toml": 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\napprovals_reviewer = "auto_review"\n' });
+    const doc = base(home);
+    for (const key of ["approval_policy", "sandbox_mode", "approvals_reviewer"]) expect(doc[key]).toBeUndefined();
+  });
+
+  it("still leaves out the owner's notify, features and hooks", async () => {
+    const home = await generated({ "config.toml": 'notify = ["x"]\n[features]\nhooks = true\n' });
+    const doc = base(home);
+    expect(doc.notify).toBeUndefined();
+    expect(doc.features).toBeUndefined();
+  });
+});
+
+describe("M1: a skill hidden by both its written and its real path", () => {
+  it("writes one skills.config entry for each", async () => {
+    const i = await input({ s: { yaml: "skills: []\n", skills: {} } }, "s", {
+      ambient: inventory([ambientItem({ surface: "skills", name: "linked", hideBy: "skillsConfig:/h/.agents/skills/linked/SKILL.md\0/real/linked/SKILL.md" })]),
+    });
+    const doc = profileDoc(compiled(i).artifactDir, i);
+    expect(doc.skills).toEqual({
+      config: [
+        { path: "/h/.agents/skills/linked/SKILL.md", enabled: false },
+        { path: "/real/linked/SKILL.md", enabled: false },
+      ],
+    });
   });
 });

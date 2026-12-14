@@ -31,7 +31,7 @@ import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
 import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
-import { chain, codexHomeDir, repoRoot } from "./inventory.js";
+import { carriedSafety, chain, codexHomeDir, ownerRuleFiles, repoRoot, trusted } from "./inventory.js";
 
 const HOME_DIR = "home";
 const HOME_JSON = "home.json";
@@ -58,6 +58,8 @@ interface HomeInfo {
   hideBundled: boolean;
   /** `inherit: ambient`: the owner's own MCP servers stay in the base config. */
   inheritAmbient: boolean;
+  /** Tools denied on the owner's own servers (`inherit: ambient`), per server: set in the base config. */
+  ownerDenied?: Record<string, string[]>;
 }
 
 function hasReference(v: unknown): boolean {
@@ -90,19 +92,25 @@ function ruleTexts(input: CompileInput, writeDir: string, off: Set<string>): str
   });
 }
 
-/** `mcp__<server>__<tool>` names one server's tool; any other name is denied on every suit server. */
+/** `mcp__<server>__<tool>`: the server and tool it names. */
+export function mcpToolName(name: string): { server: string; tool: string } | undefined {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m === null ? undefined : { server: m[1], tool: m[2] };
+}
+
+/**
+ * The tools Codex can deny, per server: only `mcp__<server>__<tool>` names, on
+ * a server the profile defines (a suit server, or an owner server that stays
+ * under `inherit: ambient`). Every other name has no Codex setting (H1).
+ */
 function deniedTools(names: readonly string[], servers: string[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
-  const add = (server: string, tool: string): void => {
-    const list = out.get(server) ?? [];
-    if (!list.includes(tool)) list.push(tool);
-    out.set(server, list);
-  };
   for (const n of names) {
-    const m = /^mcp__(.+?)__(.+)$/.exec(n);
-    if (m !== null) {
-      if (servers.includes(m[1])) add(m[1], m[2]);
-    } else for (const s of servers) add(s, n);
+    const m = mcpToolName(n);
+    if (m === undefined || !servers.includes(m.server)) continue;
+    const list = out.get(m.server) ?? [];
+    if (!list.includes(m.tool)) list.push(m.tool);
+    out.set(m.server, list);
   }
   return out;
 }
@@ -172,7 +180,7 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
       const [mechanism, ...rest] = it.hideBy.split(":");
       const what = rest.join(":");
       if (mechanism === "bundledSkills") hideBundled = true;
-      else if (mechanism === "skillsConfig") skillPaths.push(what);
+      else if (mechanism === "skillsConfig") skillPaths.push(...what.split("\0"));
       else if (mechanism === "mcpEnabled") {
         // A suit server of the same name wins.
         if (!Object.hasOwn(servers, what)) servers[what] = { command: HIDDEN_COMMAND, enabled: false };
@@ -197,14 +205,22 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   if (p.filesystem !== undefined) args.push("-s", SANDBOX[p.filesystem]);
   if (p.network !== undefined) {
     doc.sandbox_workspace_write = { network_access: p.network === "allow" };
-    if (p.network === "deny" && p.filesystem === "full") {
-      notes.push({ level: "warn", code: "permission", message: "network=deny doesn't apply with filesystem=full: Codex has no sandbox then" });
-    }
+    // Codex searches the web by default (`cached`): that is network access too.
+    if (p.network === "deny") doc.web_search = "disabled";
   }
   if (p.shell === "deny") doc.features = { shell_tool: false };
   else if (p.shell !== undefined && input.entryPoint !== "headless") doc.approval_policy = p.shell === "prompt" ? "on-request" : "never";
   const suitServers = Object.keys(servers).filter((s) => servers[s].enabled !== false);
-  for (const [server, tools] of deniedTools(p.tool_deny ?? [], suitServers)) servers[server].disabled_tools = tools;
+  // Under `inherit: ambient` the owner's servers are in the base config: the profile layers `disabled_tools` over them.
+  const ownerServers = inherit ? input.ambient.items.flatMap((it) => (it.surface === "mcp" && it.hideBy?.startsWith("mcpEnabled:") ? [it.hideBy.slice("mcpEnabled:".length)] : [])) : [];
+  const denied = deniedTools(p.tool_deny ?? [], [...suitServers, ...ownerServers]);
+  const ownerDenied: Record<string, string[]> = {};
+  for (const [server, tools] of denied) {
+    // The profile is validated on its own, so an entry for the owner's server would need a transport of its own (measured on 0.173.0:
+    // "invalid transport"). The owner's server is in the base config: materialize adds the denial there.
+    if (suitServers.includes(server)) servers[server].disabled_tools = tools;
+    else ownerDenied[server] = tools;
+  }
   if (Object.keys(servers).length > 0) doc.mcp_servers = servers;
 
   // Rules: developer_instructions and AGENTS.md; the notice always goes in AGENTS.md.
@@ -213,7 +229,7 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   fs.writeFileSync(path.join(home, "AGENTS.md"), [...rules, noticeText(input)].join("\n"));
 
   fs.writeFileSync(path.join(home, `${profile}.config.toml`), writeToml(doc));
-  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit };
+  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit, ownerDenied };
   fs.writeFileSync(path.join(home, HOME_JSON), JSON.stringify(info, null, 2) + "\n");
   return { args, env: {}, notes };
 }
@@ -280,16 +296,51 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   for (const k of ["model", "model_provider", "model_providers", "openai_base_url", "oss_provider", "model_reasoning_effort", "marketplaces", "plugins"]) {
     if (user[k] !== undefined) base[k] = user[k];
   }
-  if (info.inheritAmbient && user.mcp_servers !== undefined) base.mcp_servers = user.mcp_servers;
+  Object.assign(base, carriedSafety(user));
+  if (info.inheritAmbient && user.mcp_servers !== undefined) {
+    base.mcp_servers = user.mcp_servers;
+    for (const [server, tools] of Object.entries(info.ownerDenied ?? {})) {
+      const entry = isTable(user.mcp_servers) ? user.mcp_servers[server] : undefined;
+      if (isTable(entry) && isTable(base.mcp_servers)) base.mcp_servers = { ...base.mcp_servers, [server]: { ...entry, disabled_tools: [...new Set([...(Array.isArray(entry.disabled_tools) ? (entry.disabled_tools as string[]) : []), ...tools])] } };
+    }
+  }
   if (isTable(user.projects)) {
     const trust: TomlTable = {};
     for (const dir of chain(repoRoot(cwd), cwd)) {
       for (const key of [dir, realpathOr(dir)]) if (isTable(user.projects[key])) trust[key] = user.projects[key];
     }
+    // A directory the owner hasn't trusted gets Codex's trust prompt in every new conversation, and accepting it loads a project
+    // config above the suit's profile (H3). `untrusted` keeps that layer out and the prompt away.
+    if (!trusted(user.projects, chain(repoRoot(cwd), cwd))) {
+      for (const dir of chain(repoRoot(cwd), cwd)) {
+        for (const key of [dir, realpathOr(dir)]) if (trust[key] === undefined) trust[key] = { trust_level: "untrusted" };
+      }
+    }
     if (Object.keys(trust).length > 0) base.projects = trust;
+  } else {
+    const trust: TomlTable = {};
+    for (const dir of chain(repoRoot(cwd), cwd)) for (const key of [dir, realpathOr(dir)]) trust[key] = { trust_level: "untrusted" };
+    base.projects = trust;
   }
   if (info.hideBundled) base.skills = { bundled: { enabled: false } };
   return base;
+}
+
+/**
+ * The owner's exec-policy rules (`rules/*.rules`: forbidden, prompt and allow
+ * decisions) go into the generated home as copies. They hold no credentials.
+ * The previous copy goes first, so a rule the owner removed is gone on resume.
+ */
+function installRules(userHome: string, home: string): void {
+  const dest = path.join(home, "rules");
+  fs.rmSync(dest, { recursive: true, force: true });
+  const files = ownerRuleFiles(userHome);
+  if (files.length === 0) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of files) {
+    fs.copyFileSync(path.join(userHome, "rules", f), path.join(dest, f));
+    fs.chmodSync(path.join(dest, f), 0o644);
+  }
 }
 
 /** Where a conversation's generated `CODEX_HOME` is. */
@@ -317,10 +368,24 @@ export function materializeCodexHome(o: { artifactDir: string; sessionHome: stri
   const home = generatedHome(o.sessionHome);
   installHome(o.artifactDir, home);
   fs.writeFileSync(path.join(home, "config.toml"), writeToml(baseConfig(user, info, o.cwd)));
+  installRules(userHome, home);
 
   const link = path.join(home, "auth.json");
   fs.rmSync(link, { force: true });
-  if (hasAuth) fs.symlinkSync(path.resolve(authFile), link);
+  if (hasAuth) {
+    try {
+      fs.symlinkSync(path.resolve(authFile), link);
+    } catch (e) {
+      // Never fall back to copying the login: the owner's file stays the only copy.
+      if ((e as NodeJS.ErrnoException).code === "EPERM") {
+        throw new LaunchRefusedError(
+          "your system doesn't let strongsuit link your Codex login file into the suit's home, and it never copies a login: " +
+            "on Windows turn on Developer Mode or run as administrator, or sign in with OPENAI_API_KEY and no auth.json",
+        );
+      }
+      throw e;
+    }
+  }
   return home;
 }
 

@@ -159,17 +159,84 @@ describe("codexInventory", () => {
     expect(inv.items.some((i) => i.name.includes("gone@market") || i.name.endsWith("/off"))).toBe(false);
   });
 
-  it("lists the repo's AGENTS.md, and none of the Codex home's AGENTS.md, rules or hooks: a generated home loads none", async () => {
+  it("lists the repo's AGENTS.md and the owner's exec-policy rules, and not the Codex home's AGENTS.md or hooks (R37, H4)", async () => {
     codexHomeEnv(undefined);
     syntheticClaudeHome({
       ".codex/AGENTS.md": "mine",
       ".codex/rules/default.rules": "prefix_rule()",
+      ".codex/rules/team.rules": "prefix_rule()",
+      ".codex/rules/notes.txt": "not a rule file",
       ".codex/config.toml": "[features]\nhooks = true\n[[hooks.Stop]]\ntype = \"command\"\n",
       ".codex/hooks.json": JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "x" }] }] } }),
     });
     const inv = await codexInventory("interactive", repo({ "AGENTS.md": "repo" }), []);
-    expect(on(inv.items, "rules").map((i) => [i.name, i.source, i.hideable])).toEqual([["AGENTS.md", ".", false]]);
+    expect(on(inv.items, "rules").map((i) => [i.name, i.hideable])).toEqual([
+      ["rules/default.rules", false],
+      ["rules/team.rules", false],
+      ["AGENTS.md", false],
+    ]);
     expect(on(inv.items, "hooks")).toEqual([]);
+  });
+
+  it("lists each safety setting of the owner's config the generated home carries (H4)", async () => {
+    codexHomeEnv(undefined);
+    syntheticClaudeHome({
+      ".codex/config.toml": 'approval_policy = "untrusted"\nsandbox_mode = "read-only"\n[shell_environment_policy]\ninherit = "core"\n',
+    });
+    const inv = await codexInventory("interactive", repo(), []);
+    expect(names(inv.items, "rules")).toEqual(["config.toml: approval_policy", "config.toml: sandbox_mode", "config.toml: shell_environment_policy"]);
+  });
+
+  it("doesn't list a setting that would widen the suit: it isn't carried", async () => {
+    codexHomeEnv(undefined);
+    syntheticClaudeHome({ ".codex/config.toml": 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n' });
+    expect(names((await codexInventory("interactive", repo(), [])).items, "rules")).toEqual([]);
+  });
+
+  describe("skill sources Codex also reads (M1)", () => {
+    it("lists a trusted project's .codex/skills, and not an untrusted one's", async () => {
+      codexHomeEnv(undefined);
+      const r = repo({ ".codex/skills/proj/SKILL.md": SKILL });
+      syntheticClaudeHome({ ".codex/config.toml": trust(r, "trusted") });
+      const inv = await codexInventory("interactive", r, []);
+      const proj = inv.items.find((i) => i.name === "proj")!;
+      expect(proj).toMatchObject({ surface: "skills", source: ".codex/skills", hideable: true });
+      expect(proj.hideBy).toBe(`skillsConfig:${path.join(r, ".codex", "skills", "proj", "SKILL.md")}`);
+
+      const u = repo({ ".codex/skills/proj/SKILL.md": SKILL });
+      syntheticClaudeHome({ ".codex/config.toml": trust(u, "untrusted") });
+      expect(names((await codexInventory("interactive", u, [])).items, "skills")).toEqual([]);
+    });
+
+    it("lists the admin skills folder", async () => {
+      codexHomeEnv(undefined);
+      const admin = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-codex-admin-")));
+      onTestFinished(() => fs.rmSync(admin, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(admin, "corp"));
+      fs.writeFileSync(path.join(admin, "corp", "SKILL.md"), SKILL);
+      const prev = process.env.STRONGSUIT_CODEX_ADMIN_SKILLS;
+      process.env.STRONGSUIT_CODEX_ADMIN_SKILLS = admin;
+      onTestFinished(() => {
+        if (prev === undefined) delete process.env.STRONGSUIT_CODEX_ADMIN_SKILLS;
+        else process.env.STRONGSUIT_CODEX_ADMIN_SKILLS = prev;
+      });
+      syntheticClaudeHome({});
+      const corp = (await codexInventory("interactive", repo(), [])).items.find((i) => i.name === "corp")!;
+      expect(corp).toMatchObject({ surface: "skills", hideable: true });
+      expect(corp.hideBy).toBe(`skillsConfig:${path.join(admin, "corp", "SKILL.md")}`);
+    });
+
+    it("a symlinked skill is hidden by its written path and by its real one", async () => {
+      codexHomeEnv(undefined);
+      const target = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-codex-target-")));
+      onTestFinished(() => fs.rmSync(target, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(target, "SKILL.md"), SKILL);
+      const home = syntheticClaudeHome({});
+      fs.mkdirSync(path.join(home, ".agents", "skills"), { recursive: true });
+      fs.symlinkSync(target, path.join(home, ".agents", "skills", "linked"), "dir");
+      const it = (await codexInventory("interactive", repo(), [])).items.find((i) => i.name === "linked")!;
+      expect(it.hideBy).toBe(`skillsConfig:${path.join(home, ".agents", "skills", "linked", "SKILL.md")}\0${path.join(target, "SKILL.md")}`);
+    });
   });
 
   it("gives a clear typed error for a malformed config.toml", async () => {
