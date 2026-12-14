@@ -1,0 +1,344 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AmbientInventory, AmbientItem } from "../../../src/core/adapter.js";
+import { CodexConfigError, codexConfigError, codexProfileName, materializeCodexHome } from "../../../src/core/adapters/codex/compile.js";
+import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
+import { codexCaps } from "../../../src/core/adapters/codex/probe.js";
+import { setBinaryResolver, setToolRunner, type ToolResult } from "../../../src/core/adapters/run-tool.js";
+import type { CompileInput } from "../../../src/core/build.js";
+import { digestOf } from "../../../src/core/hash.js";
+import { readToml } from "../../../src/core/toml.js";
+import { builtFrom, compiledFor, inputOf, outsideDir, treeOf, useTempHome, writeLibraryFile, type LayerFixture } from "../helpers.js";
+
+useTempHome();
+
+afterEach(() => {
+  setToolRunner(null);
+  setBinaryResolver(null);
+  delete process.env.OPENAI_API_KEY;
+});
+
+const AV = codexAdapter().adapterVersion;
+const CAPS = codexCaps("interactive");
+const ALPHA = "---\nname: alpha\ndescription: Alpha skill\n---\nDo alpha.\n";
+
+function inventory(items: AmbientItem[]): AmbientInventory {
+  return { items, hash: digestOf(items) };
+}
+
+const ambientItem = (o: Partial<AmbientItem> & Pick<AmbientItem, "surface" | "name">): AmbientItem => ({
+  source: "~/.codex",
+  executable: false,
+  hideable: true,
+  builtin: false,
+  ...o,
+});
+
+async function input(layers: Record<string, LayerFixture>, spec: string, over: Partial<Omit<CompileInput, "hash" | "launch">> = {}): Promise<CompileInput> {
+  return inputOf(await builtFrom(layers, spec), { harness: "codex", harnessBinary: "codex", adapterVersion: AV, caps: CAPS, ...over });
+}
+
+const GOLDEN_YAML = [
+  "skills: [alpha]",
+  "rules: [style]",
+  "mcp:",
+  "  files: {command: node, args: [--stdio]}",
+  "  docs: {type: http, url: 'https://docs.example.test/mcp', headers: {X-Team: red}}",
+  "permissions: {filesystem: read-only, network: deny, shell: prompt, tool_deny: [WebFetch, mcp__files__rm]}",
+].join("\n");
+
+function golden(skill = ALPHA, id = "g"): Record<string, LayerFixture> {
+  return { [id]: { yaml: `${GOLDEN_YAML}\n`, skills: { alpha: skill } } };
+}
+
+const AMBIENT = inventory([
+  ambientItem({ surface: "skills", name: "theirs", hideBy: "skillsConfig:/home/u/.agents/skills/theirs/SKILL.md" }),
+  ambientItem({ surface: "skills", name: "openai-docs", hideBy: "bundledSkills", builtin: true }),
+  ambientItem({ surface: "mcp", name: "gh", hideBy: "mcpEnabled:gh", executable: true }),
+  ambientItem({ surface: "skills", name: "plugin:p@m", hideBy: "pluginEnabled:p@m", executable: true }),
+  ambientItem({ surface: "mcp", name: "p@m/srv", hideBy: "pluginEnabled:p@m:srv", executable: true }),
+  ambientItem({ surface: "rules", name: "AGENTS.md", hideable: false }),
+]);
+
+function compiled(i: CompileInput) {
+  return compiledFor(codexAdapter(), i);
+}
+
+function readFile(dir: string, rel: string): string {
+  return fs.readFileSync(path.join(dir, ...rel.split("/")), "utf8");
+}
+
+function profileDoc(dir: string, i: CompileInput): Record<string, unknown> {
+  return readToml(path.join(dir, "home", `${codexProfileName(i)}.config.toml`));
+}
+
+/** Writes the rules library the golden suit uses. */
+function writeRules(): void {
+  writeLibraryFile("rules", "style", { "a.md": "Use short sentences.\n", "b.md": "No emojis." });
+}
+
+describe("codex compile", () => {
+  it("golden: profile, skills, AGENTS.md and args; byte-stable across builds", async () => {
+    writeRules();
+    const i = await input(golden(), "g", { ambient: AMBIENT });
+    const r = compiled(i);
+    const profile = codexProfileName(i);
+    expect(profile).toBe(i.hash.slice(0, 12));
+    expect(r.args).toEqual(["-p", profile, "-s", "read-only"]);
+    expect(r.env).toEqual({});
+
+    const home = path.join(r.artifactDir, "home");
+    expect(readFile(home, `${profile}.config.toml`).replaceAll(r.artifactDir, "<A>")).toMatchSnapshot();
+    const agents = readFile(home, "AGENTS.md");
+    expect(agents.startsWith("Use short sentences.\n\nNo emojis.\n\n<!-- strongsuit notice -->\n")).toBe(true);
+    expect(readFile(home, "skills/alpha/SKILL.md")).toBe(ALPHA);
+    // Copied, never linked.
+    expect(fs.lstatSync(path.join(home, "skills", "alpha", "SKILL.md")).isSymbolicLink()).toBe(false);
+
+    expect(treeOf(compiled(i).artifactDir)).toEqual(treeOf(r.artifactDir));
+  });
+
+  it("profile content: hides ambient items, keeps the suit's MCP servers, maps permissions", async () => {
+    writeRules();
+    const i = await input(golden(), "g", { ambient: AMBIENT, model: "gpt-5.4" });
+    const doc = profileDoc(compiled(i).artifactDir, i);
+    expect(doc.model).toBe("gpt-5.4");
+    expect(doc.skills).toEqual({ config: [{ path: "/home/u/.agents/skills/theirs/SKILL.md", enabled: false }] });
+    expect(doc.approval_policy).toBe("on-request");
+    expect(doc.sandbox_workspace_write).toEqual({ network_access: false });
+    expect(doc.developer_instructions).toBe("Use short sentences.\n\nNo emojis.\n");
+    const servers = doc.mcp_servers as Record<string, Record<string, unknown>>;
+    expect(servers.files).toMatchObject({ command: "/usr/bin/node", args: ["--stdio"], disabled_tools: ["WebFetch", "rm"] });
+    expect(servers.docs).toMatchObject({ url: "https://docs.example.test/mcp", http_headers: { "X-Team": "red" }, disabled_tools: ["WebFetch"] });
+    // A hidden server keeps a valid transport and is disabled.
+    expect(servers.gh).toMatchObject({ enabled: false });
+    expect(typeof servers.gh.command).toBe("string");
+    expect(doc.plugins).toEqual({ "p@m": { enabled: false, mcp_servers: { srv: { enabled: false } } } });
+  });
+
+  it("permission mapping per axis", async () => {
+    let n = 0;
+    const one = async (permissions: string) => {
+      const name = `p${n++}`;
+      const i = await input({ [name]: { yaml: `permissions: ${permissions}\n`, skills: {} } }, name);
+      const r = compiled(i);
+      return { args: r.args.slice(2), doc: profileDoc(r.artifactDir, i) };
+    };
+    const full = await one("{filesystem: full, network: allow, shell: allow}");
+    expect(full.args).toEqual(["-s", "danger-full-access"]);
+    expect(full.doc.approval_policy).toBe("never");
+    expect(full.doc.sandbox_workspace_write).toEqual({ network_access: true });
+    const ws = await one("{filesystem: workspace-write, shell: deny}");
+    expect(ws.args).toEqual(["-s", "workspace-write"]);
+    expect(ws.doc.features).toEqual({ shell_tool: false });
+    expect(ws.doc.approval_policy).toBeUndefined();
+    const none = await one("{}");
+    expect(none.args).toEqual([]);
+    expect(none.doc.sandbox_workspace_write).toBeUndefined();
+  });
+
+  it("headless never records an approval policy", async () => {
+    const i = await input({ p: { yaml: "permissions: {shell: allow}\n", skills: {} } }, "p", { entryPoint: "headless", caps: codexCaps("headless") });
+    expect(profileDoc(compiled(i).artifactDir, i).approval_policy).toBeUndefined();
+  });
+
+  it("no rules: AGENTS.md holds the notice only, and developer_instructions is absent", async () => {
+    const i = await input({ s: { yaml: "skills: []\n", skills: {} } }, "s");
+    const r = compiled(i);
+    expect(readFile(path.join(r.artifactDir, "home"), "AGENTS.md").startsWith("<!-- strongsuit notice -->")).toBe(true);
+    expect(profileDoc(r.artifactDir, i).developer_instructions).toBeUndefined();
+  });
+
+  it("inherit: ambient hides nothing", async () => {
+    const i = await input({ s: { yaml: "inherit: ambient\nskills: []\n", skills: {} } }, "s", { ambient: AMBIENT });
+    const r = compiled(i);
+    const doc = profileDoc(r.artifactDir, i);
+    expect(doc.skills).toBeUndefined();
+    expect(doc.mcp_servers).toBeUndefined();
+    expect(doc.plugins).toBeUndefined();
+    expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json"))).toMatchObject({ hideBundled: false, inheritAmbient: true });
+  });
+
+  it("skips secret-bearing MCP servers with a note instead of writing them", async () => {
+    const i = await input(
+      { s: { yaml: "mcp:\n  sec: {type: http, url: 'https://x.test/mcp', headers: {Authorization: '${TOK}'}}\n  ok: {type: http, url: 'https://y.test/mcp'}\n", skills: {} } },
+      "s",
+    );
+    const r = compiled(i);
+    const servers = profileDoc(r.artifactDir, i).mcp_servers as Record<string, unknown>;
+    expect(Object.keys(servers)).toEqual(["ok"]);
+    expect(r.notes.some((n) => n.code === "skipped" && n.message.includes("mcp:sec"))).toBe(true);
+  });
+
+  it("a stdio server without a launch entry refuses to compile", async () => {
+    const i = await input({ s: { yaml: "mcp: {files: {command: node}}\n", skills: {} } }, "s");
+    const bare = { ...i, launch: {} };
+    expect(() => codexAdapter().compile(bare, { writeDir: outsideDir(), finalDir: outsideDir() })).toThrow(/mcp:files has no launch entry/);
+  });
+});
+
+describe("materializeCodexHome", () => {
+  function userHome(files: Record<string, string>): string {
+    const dir = outsideDir();
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    }
+    return dir;
+  }
+
+  let n = 0;
+  async function artifact(skill = ALPHA): Promise<{ dir: string; profile: string }> {
+    writeRules();
+    const id = `g${n++}`;
+    const i = await input(golden(skill, id), id, { ambient: AMBIENT });
+    return { dir: compiled(i).artifactDir, profile: codexProfileName(i) };
+  }
+
+  it("writes the generated home: base config, profile, skills, AGENTS.md and the auth link", async () => {
+    const { dir, profile } = await artifact();
+    const cwd = path.join(outsideDir(), "repo");
+    fs.mkdirSync(cwd, { recursive: true });
+    const user = userHome({
+      "config.toml": [
+        'model = "gpt-5.5"',
+        'model_provider = "alpha"',
+        'model_reasoning_effort = "high"',
+        'notify = ["x"]',
+        "[model_providers.alpha]",
+        'base_url = "http://127.0.0.1:1"',
+        "[mcp_servers.gh]",
+        'command = "gh-mcp"',
+        "[marketplaces.m]",
+        'source = "https://m.example.test"',
+        '[plugins."p@m"]',
+        "enabled = true",
+        `[projects.${JSON.stringify(cwd)}]`,
+        'trust_level = "trusted"',
+        '[projects."/elsewhere"]',
+        'trust_level = "trusted"',
+      ].join("\n"),
+      "auth.json": '{"tokens":"secret"}',
+    });
+    const sessionHome = path.join(outsideDir(), "session");
+    const home = materializeCodexHome({ artifactDir: dir, sessionHome, cwd, userCodexHome: user });
+    expect(home).toBe(path.join(sessionHome, "codex-home"));
+
+    expect(readToml(path.join(home, "config.toml"))).toEqual({
+      model: "gpt-5.5",
+      model_provider: "alpha",
+      model_reasoning_effort: "high",
+      model_providers: { alpha: { base_url: "http://127.0.0.1:1" } },
+      marketplaces: { m: { source: "https://m.example.test" } },
+      plugins: { "p@m": { enabled: true } },
+      projects: { [cwd]: { trust_level: "trusted" } },
+      skills: { bundled: { enabled: false } },
+    });
+    expect(fs.existsSync(path.join(home, `${profile}.config.toml`))).toBe(true);
+    expect(fs.existsSync(path.join(home, "AGENTS.md"))).toBe(true);
+    expect(fs.readFileSync(path.join(home, "skills", "alpha", "SKILL.md"), "utf8")).toBe(ALPHA);
+    expect(fs.existsSync(path.join(home, "home.json"))).toBe(false);
+    const auth = path.join(home, "auth.json");
+    expect(fs.lstatSync(auth).isSymbolicLink()).toBe(true);
+    expect(fs.realpathSync(auth)).toBe(fs.realpathSync(path.join(user, "auth.json")));
+    expect(fs.readFileSync(path.join(home, "config.toml"), "utf8")).not.toContain("secret");
+  });
+
+  it("is repeatable for resume: keeps sessions, replaces the profile and skills of an older revision", async () => {
+    const a = await artifact();
+    const user = userHome({ "auth.json": "{}" });
+    const sessionHome = path.join(outsideDir(), "s");
+    const cwd = outsideDir();
+    const home = materializeCodexHome({ artifactDir: a.dir, sessionHome, cwd, userCodexHome: user });
+    const rollout = path.join(home, "sessions", "2026", "12", "09", "rollout-x.jsonl");
+    fs.mkdirSync(path.dirname(rollout), { recursive: true });
+    fs.writeFileSync(rollout, "{}\n");
+    const b = await artifact(ALPHA.replace("Do alpha", "Do alpha again"));
+    expect(b.profile).not.toBe(a.profile);
+    materializeCodexHome({ artifactDir: b.dir, sessionHome, cwd, userCodexHome: user });
+    expect(fs.existsSync(path.join(home, `${a.profile}.config.toml`))).toBe(false);
+    expect(fs.existsSync(path.join(home, `${b.profile}.config.toml`))).toBe(true);
+    expect(fs.readFileSync(path.join(home, "skills", "alpha", "SKILL.md"), "utf8")).toContain("again");
+    expect(fs.existsSync(rollout)).toBe(true);
+    expect(fs.lstatSync(path.join(home, "auth.json")).isSymbolicLink()).toBe(true);
+  });
+
+  it("refuses a keyring login with a clear message", async () => {
+    const { dir } = await artifact();
+    const user = userHome({ "config.toml": 'cli_auth_credentials_store = "keyring"\n', "auth.json": "{}" });
+    expect(() => materializeCodexHome({ artifactDir: dir, sessionHome: outsideDir(), cwd: outsideDir(), userCodexHome: user })).toThrow(
+      /log in with file storage or set OPENAI_API_KEY/,
+    );
+  });
+
+  it("refuses with no auth.json and no OPENAI_API_KEY; an API key goes ahead without a link", async () => {
+    const { dir } = await artifact();
+    const user = userHome({ "config.toml": 'model = "x"\n' });
+    const args = { artifactDir: dir, sessionHome: path.join(outsideDir(), "s"), cwd: outsideDir(), userCodexHome: user };
+    expect(() => materializeCodexHome(args)).toThrow(/log in with file storage or set OPENAI_API_KEY/);
+    process.env.OPENAI_API_KEY = "sk-test-not-real";
+    const home = materializeCodexHome(args);
+    expect(fs.existsSync(path.join(home, "auth.json"))).toBe(false);
+  });
+
+  it("a malformed user config.toml is a typed error with file and line", async () => {
+    const { dir } = await artifact();
+    const user = userHome({ "config.toml": 'model = "x"\n[broken\n', "auth.json": "{}" });
+    expect(() => materializeCodexHome({ artifactDir: dir, sessionHome: outsideDir(), cwd: outsideDir(), userCodexHome: user })).toThrow(/config\.toml:2/);
+  });
+});
+
+describe("codex validate", () => {
+  const FAKE = "/fake/codex";
+
+  function stub(stderr: string): { calls: { args: string[]; home?: string }[] } {
+    const calls: { args: string[]; home?: string }[] = [];
+    setBinaryResolver((n) => (n === "codex" ? FAKE : undefined));
+    setToolRunner((_bin, args, opts): ToolResult => {
+      calls.push({ args, home: opts?.env?.CODEX_HOME });
+      return { status: 1, stdout: "", stderr };
+    });
+    return { calls };
+  }
+
+  async function built() {
+    writeRules();
+    const i = await input(golden(), "g", { ambient: AMBIENT, harnessBinary: FAKE });
+    return { i, r: compiled(i) };
+  }
+
+  it("runs `--strict-config -p <profile>` with CODEX_HOME at a generated home, and accepts a valid profile", async () => {
+    const { i, r } = await built();
+    const { calls } = stub("Error: stdin is not a terminal\n");
+    const v = await codexAdapter().validate(r.artifactDir, { args: r.args, env: {}, notes: [] }, i);
+    expect(v).toEqual({ kind: "native", ok: true, messages: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual(["--strict-config", "-p", codexProfileName(i)]);
+    expect(calls[0].home).toBeDefined();
+    expect(fs.existsSync(calls[0].home!)).toBe(false);
+  });
+
+  it("a rejected field is reported with file and line", async () => {
+    const { i, r } = await built();
+    stub("Error loading config.toml:\n/tmp/h/abc.config.toml:3:1: unknown configuration field `oops`\n  |\n3 | oops = 1\n");
+    const v = await codexAdapter().validate(r.artifactDir, { args: r.args, env: {}, notes: [] }, i);
+    expect(v.ok).toBe(false);
+    expect(v.messages[0]).toBe("abc.config.toml:3:1: unknown configuration field `oops`");
+  });
+
+  it("any other failure is a message, not a pass", async () => {
+    const { i, r } = await built();
+    stub("segfault\n");
+    const v = await codexAdapter().validate(r.artifactDir, { args: r.args, env: {}, notes: [] }, i);
+    expect(v.ok).toBe(false);
+    expect(v.messages.join("\n")).toContain("segfault");
+  });
+
+  it("parses Codex's config error", () => {
+    const e = codexConfigError("Error loading config.toml:\n/x/y/p.config.toml:12:5: unknown configuration field `a`\n");
+    expect(e).toBeInstanceOf(CodexConfigError);
+    expect(e).toMatchObject({ file: "/x/y/p.config.toml", line: 12, column: 5, reason: "unknown configuration field `a`" });
+    expect(codexConfigError("Error: stdin is not a terminal")).toBeUndefined();
+  });
+});

@@ -31,7 +31,7 @@ export function codexHomeDir(): string {
 }
 
 /** The nearest ancestor of `cwd` (itself included) holding `.git`, else `cwd`. */
-function repoRoot(cwd: string): string {
+export function repoRoot(cwd: string): string {
   const start = path.resolve(cwd);
   for (let dir = start; ; dir = path.dirname(dir)) {
     if (fs.existsSync(path.join(dir, ".git"))) return dir;
@@ -40,7 +40,7 @@ function repoRoot(cwd: string): string {
 }
 
 /** Directories from the repo root down to `cwd`, root first. */
-function chain(root: string, cwd: string): string[] {
+export function chain(root: string, cwd: string): string[] {
   const dirs: string[] = [];
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     dirs.unshift(dir);

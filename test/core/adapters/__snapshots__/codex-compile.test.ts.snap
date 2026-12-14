@@ -1,0 +1,36 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`codex compile > golden: profile, skills, AGENTS.md and args; byte-stable across builds 1`] = `
+"approval_policy = "on-request"
+developer_instructions = "Use short sentences.\\n\\nNo emojis.\\n"
+
+[mcp_servers.docs]
+disabled_tools = [ "WebFetch" ]
+url = "https://docs.example.test/mcp"
+
+[mcp_servers.docs.http_headers]
+X-Team = "red"
+
+[mcp_servers.files]
+args = [ "--stdio" ]
+command = "/usr/bin/node"
+disabled_tools = [ "WebFetch", "rm" ]
+
+[mcp_servers.gh]
+command = "strongsuit-hidden-mcp-server"
+enabled = false
+
+[plugins."p@m"]
+enabled = false
+
+[plugins."p@m".mcp_servers.srv]
+enabled = false
+
+[sandbox_workspace_write]
+network_access = false
+
+[[skills.config]]
+enabled = false
+path = "/home/u/.agents/skills/theirs/SKILL.md"
+"
+`;

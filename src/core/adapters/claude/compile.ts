@@ -66,7 +66,7 @@ function within(dir: string, p: string): boolean {
 }
 
 /** Copies a reviewed tree to `dest`: a directory's entries, or a single-file root as `dest/<name>.md`. */
-function copyTree(root: string, name: string, dest: string): void {
+export function copyTree(root: string, name: string, dest: string): void {
   fs.mkdirSync(dest, { recursive: true });
   const single = fs.statSync(root).isFile();
   // walkTree refuses a link that leaves the tree, so copied links stay inside it.

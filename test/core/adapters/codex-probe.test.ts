@@ -133,11 +133,8 @@ describe("codexAdapter", () => {
     expect(codexAdapter().tiers).toEqual({});
   });
 
-  it("the functions C4 to C6 own throw 'not yet'", async () => {
+  it("the launch contract C6 owns throws 'not yet'", () => {
     const a = codexAdapter();
-    await expect(a.inventory("interactive", "/x", [])).rejects.toThrow(/not yet/);
-    expect(() => a.compile({} as never, { writeDir: "", finalDir: "" })).toThrow(/not yet/);
-    await expect(a.validate("", {} as never, {} as never)).rejects.toThrow(/not yet/);
     expect(() => a.parseArgs([])).toThrow(/not yet/);
     expect(() => a.invocation({} as never, {} as never, {} as never, {} as never)).toThrow(/not yet/);
   });
