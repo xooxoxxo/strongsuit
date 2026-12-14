@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AmbientInventory, AmbientItem } from "../../../src/core/adapter.js";
 import { CodexConfigError, codexConfigError, codexProfileName, materializeCodexHome } from "../../../src/core/adapters/codex/compile.js";
 import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
 import { codexCaps } from "../../../src/core/adapters/codex/probe.js";
+import { LaunchRefusedError } from "../../../src/core/adapters/errors.js";
 import { setBinaryResolver, setToolRunner, type ToolResult } from "../../../src/core/adapters/run-tool.js";
 import type { CompileInput } from "../../../src/core/build.js";
 import { digestOf } from "../../../src/core/hash.js";
@@ -269,6 +270,22 @@ describe("materializeCodexHome", () => {
     expect(fs.readFileSync(path.join(home, "skills", "alpha", "SKILL.md"), "utf8")).toContain("again");
     expect(fs.existsSync(rollout)).toBe(true);
     expect(fs.lstatSync(path.join(home, "auth.json")).isSymbolicLink()).toBe(true);
+  });
+
+  it("an auth.json link the system refuses (no Developer Mode) is a refused launch that names the way out, and nothing is copied (L4)", async () => {
+    const { dir } = await artifact();
+    const user = userHome({ "auth.json": '{"tokens":"secret"}' });
+    const spy = vi.spyOn(fs, "symlinkSync").mockImplementation(() => {
+      throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
+    });
+    try {
+      const sessionHome = path.join(outsideDir(), "s");
+      expect(() => materializeCodexHome({ artifactDir: dir, sessionHome, cwd: outsideDir(), userCodexHome: user })).toThrow(/Developer Mode.*OPENAI_API_KEY/s);
+      expect(() => materializeCodexHome({ artifactDir: dir, sessionHome, cwd: outsideDir(), userCodexHome: user })).toThrow(LaunchRefusedError);
+      expect(fs.existsSync(path.join(sessionHome, "codex-home", "auth.json"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("refuses a keyring login with a clear message", async () => {

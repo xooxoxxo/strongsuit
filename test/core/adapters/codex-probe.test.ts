@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { adapterFor, ADAPTED_HARNESSES, resolveHarness } from "../../../src/core/adapters/index.js";
 import { HarnessUnavailableError } from "../../../src/core/adapters/errors.js";
 import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
-import { probeCodex } from "../../../src/core/adapters/codex/probe.js";
+import { probeCodex, setCodexPlatform } from "../../../src/core/adapters/codex/probe.js";
 import { setBinaryResolver, setToolRunner } from "../../../src/core/adapters/run-tool.js";
 import { testedNote } from "../../../src/core/adapters/versions.js";
 import { fakeCodex } from "../fixtures/fake-codex.js";
@@ -16,6 +16,19 @@ describe("codex versions", () => {
   it("is tested on 0.173.0 only", () => {
     expect(testedNote("codex", "0.173.0")).toBeUndefined();
     expect(testedNote("codex", "0.175.0")).toBe("checked on 0.173.0, running 0.175.0");
+  });
+});
+
+describe("probeCodex on Windows (L4)", () => {
+  afterEach(() => setCodexPlatform(null));
+
+  it("refuses with a clear message before it looks for the npm .cmd shim, which Node can't spawn", async () => {
+    setCodexPlatform("win32");
+    setBinaryResolver(() => {
+      throw new Error("must not look for codex");
+    });
+    await expect(probeCodex()).rejects.toBeInstanceOf(HarnessUnavailableError);
+    await expect(probeCodex()).rejects.toThrow(/codex isn't supported on Windows yet/);
   });
 });
 

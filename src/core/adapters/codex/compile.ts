@@ -359,7 +359,20 @@ export function materializeCodexHome(o: { artifactDir: string; sessionHome: stri
 
   const link = path.join(home, "auth.json");
   fs.rmSync(link, { force: true });
-  if (hasAuth) fs.symlinkSync(path.resolve(authFile), link);
+  if (hasAuth) {
+    try {
+      fs.symlinkSync(path.resolve(authFile), link);
+    } catch (e) {
+      // Never fall back to copying the login: the owner's file stays the only copy.
+      if ((e as NodeJS.ErrnoException).code === "EPERM") {
+        throw new LaunchRefusedError(
+          "your system doesn't let strongsuit link your Codex login file into the suit's home, and it never copies a login: " +
+            "on Windows turn on Developer Mode or run as administrator, or sign in with OPENAI_API_KEY and no auth.json",
+        );
+      }
+      throw e;
+    }
+  }
   return home;
 }
 

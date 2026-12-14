@@ -69,8 +69,19 @@ export function codexCaps(entryPoint: EntryPoint): CapabilityTable {
   };
 }
 
+let platformOverride: NodeJS.Platform | null = null;
+
+/** Test seam: the platform `probeCodex` sees (`null` restores the real one). */
+export function setCodexPlatform(p: NodeJS.Platform | null): void {
+  platformOverride = p;
+}
+
 /** Finds `codex` on `PATH` and probes it. Throws `HarnessUnavailableError` when it isn't there or doesn't run. */
 export async function probeCodex(): Promise<ProbeResult> {
+  // npm installs `codex.cmd`, which Node can't spawn without a shell, and a generated home links `auth.json`, which needs Developer Mode (L4).
+  if ((platformOverride ?? process.platform) === "win32") {
+    throw new HarnessUnavailableError("codex isn't supported on Windows yet: run it on macOS, Linux or WSL, or use the claude harness");
+  }
   const binary = resolveBinary("codex");
   if (binary === undefined) throw new HarnessUnavailableError("codex isn't runnable: no codex on PATH");
 
