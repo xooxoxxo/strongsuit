@@ -44,7 +44,10 @@ const CODEX_TIMEOUT = 120_000;
 const INCL_DESC = "Included fixture skill 5b1e: answers incl questions.";
 const EXCL_DESC = "Excluded fixture skill 9c4d: answers excl questions.";
 const REPO_DESC = "Excluded repo skill 3f70: answers repo questions.";
+const LINKED_DESC = "Linked fixture skill 6a2e: answers linked questions.";
+const CODEX_REPO_DESC = "Project codex skill 1d8c: answers codexrepo questions.";
 const RULE = "Rule marker 8d21: use short sentences.";
+const FIRST_TURN = "history marker 7c3e";
 
 const skillMd = (name: string, description: string): string => `---\nname: ${name}\ndescription: ${description}\n---\n\nSay ${name}.\n`;
 
@@ -95,7 +98,7 @@ async function codex(args: string[], cwd: string, env: NodeJS.ProcessEnv): Promi
  * Reviews suit `s`, prepares it with the real codex probe and validator, and
  * builds the session's generated home as a launch would.
  */
-async function wear(o: { permissions?: string; userConfig?: string; project?: string } = {}) {
+async function wear(o: { permissions?: string; userConfig?: string; project?: string; extra?: string; untrusted?: boolean; linked?: boolean } = {}) {
   const scratch = outsideDir();
   const work = path.join(scratch, "work");
   const userHome = path.join(scratch, "codex");
@@ -114,13 +117,21 @@ async function wear(o: { permissions?: string; userConfig?: string; project?: st
   ];
   if (o.project !== undefined) {
     files.push([path.join(work, ".codex", "config.toml"), o.project]);
+    if (o.untrusted !== true) files[2][1] += `[projects.${JSON.stringify(work)}]\ntrust_level = "trusted"\n`;
+  }
+  if (o.linked === true) {
+    // M1: a symlinked skill in ~/.agents/skills, and a trusted project's own .codex/skills.
+    const target = path.join(scratch, "linked-target");
+    files.push([path.join(target, "SKILL.md"), skillMd("linkedskill", LINKED_DESC)]);
+    files.push([path.join(work, ".codex", "skills", "codexrepo", "SKILL.md"), skillMd("codexrepo", CODEX_REPO_DESC)]);
     files[2][1] += `[projects.${JSON.stringify(work)}]\ntrust_level = "trusted"\n`;
   }
   for (const [file, text] of files) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);
   }
-  syntheticClaudeHome({ ".agents/skills/exclskill/SKILL.md": skillMd("exclskill", EXCL_DESC) });
+  const fakeHome = syntheticClaudeHome({ ".agents/skills/exclskill/SKILL.md": skillMd("exclskill", EXCL_DESC) });
+  if (o.linked === true) fs.symlinkSync(path.join(scratch, "linked-target"), path.join(fakeHome, ".agents", "skills", "linkedskill"), "dir");
   setEnv({ CODEX_HOME: userHome, OPENAI_API_KEY: "dummy", OPENAI_BASE_URL: undefined });
 
   writeLibraryFile("rules", "style", { "a.md": `${RULE}\n` });
@@ -132,6 +143,7 @@ async function wear(o: { permissions?: string; userConfig?: string; project?: st
       "mcp:",
       `  incl: {command: ${sq(process.execPath)}, args: [${sq(FIXTURE_SERVER_MJS)}, incl]}`,
       "  docs: {type: http, url: 'https://docs.example.test/mcp', headers: {X-Team: red}}",
+      ...(o.extra === undefined ? [] : [o.extra]),
       `permissions: ${o.permissions ?? "{filesystem: read-only, network: deny, shell: prompt, tool_deny: [mcp__docs__fetch]}"}`,
       "",
     ].join("\n"),
@@ -209,6 +221,8 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
       const bad = await strict();
       expect(bad.status).not.toBe(0);
       expect(bad.stderr).toMatch(/\.config\.toml:1:1: unknown configuration field `strongsuit_misspelled`/);
+      // H2: the default suit denies the network, so its profile turns web search off and --strict-config took that key.
+      expect(readToml(file).web_search).toBe("disabled");
 
       const artifact = path.join(w.scratch, "artifact");
       fs.cpSync(w.r.compiled.artifactDir, artifact, { recursive: true });
@@ -293,16 +307,18 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
           `request_max_retries = 0\nstream_max_retries = 0\n`,
       });
       const env = codexEnv(w.home, { REC_KEY: "dummy", HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: "127.0.0.1,localhost" });
-      const run = await codex([...w.inv.args, "exec", "--skip-git-repo-check", "x"], w.work, env);
+      const run = await codex([...w.inv.args, "exec", "--skip-git-repo-check", FIRST_TURN], w.work, env);
 
-      const requests = fs
-        .readFileSync(record, "utf8")
-        .split("\n")
-        .filter((l) => l !== "")
-        .map((l) => JSON.parse(l) as { method: string; path: string; body: unknown })
-        .filter((e) => e.method === "POST" && e.path === "/v1/responses")
-        .map((e) => JSON.stringify(e.body))
-        .join("\n");
+      const modelRequests = (): string =>
+        fs
+          .readFileSync(record, "utf8")
+          .split("\n")
+          .filter((l) => l !== "")
+          .map((l) => JSON.parse(l) as { method: string; path: string; body: unknown })
+          .filter((e) => e.method === "POST" && e.path === "/v1/responses")
+          .map((e) => JSON.stringify(e.body))
+          .join("\n");
+      const requests = modelRequests();
       expect(requests, `no model request reached the recorder: ${run.stderr}`).toContain(INCL_DESC);
       expect(requests).toContain(RULE);
       expect(requests).not.toContain(EXCL_DESC);
@@ -315,6 +331,57 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
       expect(resume.args.slice(0, 2)).toEqual(["resume", thread]);
       const again = await codex(resume.args, w.work, codexEnv(w.home));
       expect(again.stderr).toContain("stdin is not a terminal");
+
+      // L1: "stdin is not a terminal" comes before Codex looks the thread up, so it proves nothing. Resume through exec instead:
+      // the first turn's text must come back in the request (the thread was found and its history replayed), and a random id must not find it.
+      const bogus = randomUUID();
+      const lost = await codex([...w.inv.args, "exec", "--skip-git-repo-check", "resume", bogus, "second"], w.work, env);
+      expect(modelRequests().split(FIRST_TURN).length, `a random thread id resumed something: ${lost.stderr}`).toBe(requests.split(FIRST_TURN).length);
+      const found = await codex([...w.inv.args, "exec", "--skip-git-repo-check", "resume", thread!, "second"], w.work, env);
+      expect(modelRequests().split(FIRST_TURN).length, `resume didn't replay the first turn: ${found.stderr}`).toBeGreaterThan(requests.split(FIRST_TURN).length);
+    },
+    T,
+  );
+
+  it.skipIf(!codexRunnable)(
+    "H1: under inherit: ambient the profile denies a tool of the owner's own server, and --strict-config takes it",
+    async () => {
+      // prepare runs the real validator on the profile; the profile layers `disabled_tools` over the base's server.
+      const w = await wear({ extra: "inherit: ambient", permissions: "{filesystem: read-only, tool_deny: [mcp__excl__echo]}" });
+      const doc = readToml(path.join(w.home, `${w.profile}.config.toml`)) as { mcp_servers?: Record<string, TomlTable> };
+      expect(doc.mcp_servers?.excl).toEqual({ disabled_tools: ["echo"] });
+      const mcp = await codex(["-p", w.profile, "mcp", "list", "--json"], w.work, codexEnv(w.home));
+      expect(mcp.status, mcp.stderr).toBe(0);
+      const excl = (JSON.parse(mcp.stdout) as { name: string; enabled: boolean; disabled_tools?: string[] }[]).find((s) => s.name === "excl");
+      // The owner's server keeps its transport (the base's) and is enabled, with the tool denied.
+      expect(excl).toMatchObject({ enabled: true });
+      if (excl?.disabled_tools !== undefined) expect(excl.disabled_tools).toEqual(["echo"]);
+    },
+    T,
+  );
+
+  it.skipIf(!codexRunnable)(
+    "H3: in a directory the owner hasn't trusted the generated home says untrusted, so the project's config stays out",
+    async () => {
+      const w = await wear({ project: 'approval_policy = "never"\n', untrusted: true });
+      const base = readToml(path.join(w.home, "config.toml")) as { projects?: Record<string, { trust_level?: string }> };
+      expect(base.projects?.[w.work]?.trust_level ?? base.projects?.[fs.realpathSync(w.work)]?.trust_level).toBe("untrusted");
+      expect(await promptInput(w)).not.toContain("Approval policy is currently never");
+    },
+    T,
+  );
+
+  it.skipIf(!codexRunnable)(
+    "M1: a symlinked skill and a trusted project's .codex/skills are hidden, and visible without the hiding",
+    async () => {
+      const w = await wear({ linked: true });
+      const out = await promptInput(w);
+      expect(out).not.toContain(LINKED_DESC);
+      expect(out).not.toContain(CODEX_REPO_DESC);
+      withoutHiding(w);
+      const open = await promptInput(w);
+      expect(open).toContain(LINKED_DESC);
+      expect(open).toContain(CODEX_REPO_DESC);
     },
     T,
   );
