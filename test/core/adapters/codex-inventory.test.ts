@@ -193,6 +193,52 @@ describe("codexInventory", () => {
     expect(names((await codexInventory("interactive", repo(), [])).items, "rules")).toEqual([]);
   });
 
+  describe("skill sources Codex also reads (M1)", () => {
+    it("lists a trusted project's .codex/skills, and not an untrusted one's", async () => {
+      codexHomeEnv(undefined);
+      const r = repo({ ".codex/skills/proj/SKILL.md": SKILL });
+      syntheticClaudeHome({ ".codex/config.toml": trust(r, "trusted") });
+      const inv = await codexInventory("interactive", r, []);
+      const proj = inv.items.find((i) => i.name === "proj")!;
+      expect(proj).toMatchObject({ surface: "skills", source: ".codex/skills", hideable: true });
+      expect(proj.hideBy).toBe(`skillsConfig:${path.join(r, ".codex", "skills", "proj", "SKILL.md")}`);
+
+      const u = repo({ ".codex/skills/proj/SKILL.md": SKILL });
+      syntheticClaudeHome({ ".codex/config.toml": trust(u, "untrusted") });
+      expect(names((await codexInventory("interactive", u, [])).items, "skills")).toEqual([]);
+    });
+
+    it("lists the admin skills folder", async () => {
+      codexHomeEnv(undefined);
+      const admin = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-codex-admin-")));
+      onTestFinished(() => fs.rmSync(admin, { recursive: true, force: true }));
+      fs.mkdirSync(path.join(admin, "corp"));
+      fs.writeFileSync(path.join(admin, "corp", "SKILL.md"), SKILL);
+      const prev = process.env.STRONGSUIT_CODEX_ADMIN_SKILLS;
+      process.env.STRONGSUIT_CODEX_ADMIN_SKILLS = admin;
+      onTestFinished(() => {
+        if (prev === undefined) delete process.env.STRONGSUIT_CODEX_ADMIN_SKILLS;
+        else process.env.STRONGSUIT_CODEX_ADMIN_SKILLS = prev;
+      });
+      syntheticClaudeHome({});
+      const corp = (await codexInventory("interactive", repo(), [])).items.find((i) => i.name === "corp")!;
+      expect(corp).toMatchObject({ surface: "skills", hideable: true });
+      expect(corp.hideBy).toBe(`skillsConfig:${path.join(admin, "corp", "SKILL.md")}`);
+    });
+
+    it("a symlinked skill is hidden by its written path and by its real one", async () => {
+      codexHomeEnv(undefined);
+      const target = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "strongsuit-codex-target-")));
+      onTestFinished(() => fs.rmSync(target, { recursive: true, force: true }));
+      fs.writeFileSync(path.join(target, "SKILL.md"), SKILL);
+      const home = syntheticClaudeHome({});
+      fs.mkdirSync(path.join(home, ".agents", "skills"), { recursive: true });
+      fs.symlinkSync(target, path.join(home, ".agents", "skills", "linked"), "dir");
+      const it = (await codexInventory("interactive", repo(), [])).items.find((i) => i.name === "linked")!;
+      expect(it.hideBy).toBe(`skillsConfig:${path.join(home, ".agents", "skills", "linked", "SKILL.md")}\0${path.join(target, "SKILL.md")}`);
+    });
+  });
+
   it("gives a clear typed error for a malformed config.toml", async () => {
     codexHomeEnv(undefined);
     const home = syntheticClaudeHome({ ".codex/config.toml": 'model = "gpt"\n[oops\n' });

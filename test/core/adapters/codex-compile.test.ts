@@ -493,3 +493,18 @@ describe("H4: the owner's exec-policy rules and safety settings reach the genera
     expect(doc.features).toBeUndefined();
   });
 });
+
+describe("M1: a skill hidden by both its written and its real path", () => {
+  it("writes one skills.config entry for each", async () => {
+    const i = await input({ s: { yaml: "skills: []\n", skills: {} } }, "s", {
+      ambient: inventory([ambientItem({ surface: "skills", name: "linked", hideBy: "skillsConfig:/h/.agents/skills/linked/SKILL.md\0/real/linked/SKILL.md" })]),
+    });
+    const doc = profileDoc(compiled(i).artifactDir, i);
+    expect(doc.skills).toEqual({
+      config: [
+        { path: "/h/.agents/skills/linked/SKILL.md", enabled: false },
+        { path: "/real/linked/SKILL.md", enabled: false },
+      ],
+    });
+  });
+});

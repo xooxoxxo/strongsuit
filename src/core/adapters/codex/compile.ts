@@ -178,7 +178,7 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
       const [mechanism, ...rest] = it.hideBy.split(":");
       const what = rest.join(":");
       if (mechanism === "bundledSkills") hideBundled = true;
-      else if (mechanism === "skillsConfig") skillPaths.push(what);
+      else if (mechanism === "skillsConfig") skillPaths.push(...what.split("\0"));
       else if (mechanism === "mcpEnabled") {
         // A suit server of the same name wins.
         if (!Object.hasOwn(servers, what)) servers[what] = { command: HIDDEN_COMMAND, enabled: false };

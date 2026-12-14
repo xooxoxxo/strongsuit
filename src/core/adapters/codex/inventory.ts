@@ -110,7 +110,9 @@ function skillsIn(dir: string, source: string, out: AmbientItem[]): void {
   for (const name of subdirs(dir)) {
     const skillMd = path.join(dir, name, "SKILL.md");
     if (!fs.existsSync(skillMd)) continue;
-    out.push(item("skills", name, source, { executable: false, hideBy: `skillsConfig:${skillMd}` }));
+    // Codex follows a skill's symlinks and may match `skills.config` on the real path: hide both (an extra entry is a no-op).
+    const real = realpathOr(skillMd);
+    out.push(item("skills", name, source, { executable: false, hideBy: `skillsConfig:${skillMd}${real === skillMd ? "" : `\0${real}`}` }));
   }
 }
 
@@ -143,6 +145,11 @@ export function ownerRuleFiles(codexHome: string): string[] {
   }
 }
 
+/** Codex's admin skills folder. `STRONGSUIT_CODEX_ADMIN_SKILLS` moves it, for tests. */
+function adminSkillsDir(): string {
+  return process.env.STRONGSUIT_CODEX_ADMIN_SKILLS ?? "/etc/codex/skills";
+}
+
 /** Whether `dir` (as written or by realpath) has `trust_level = "trusted"` in the user's `[projects]` table. */
 export function trusted(projects: unknown, dirs: string[]): boolean {
   if (!isTable(projects)) return false;
@@ -167,7 +174,7 @@ export async function codexInventory(_entry: EntryPoint, cwd: string, _suitSkill
   const user = readConfig(configFile) ?? {};
   const items: AmbientItem[] = [];
 
-  // Skills: bundled (.system), the Codex home, ~/.agents, and each repo dir's .agents.
+  // Skills: bundled (.system), the Codex home, ~/.agents, the admin folder, a trusted project's .codex/skills and each repo dir's .agents.
   const bundled = path.join(codexHome, "skills", ".system");
   for (const name of subdirs(bundled)) {
     if (fs.existsSync(path.join(bundled, name, "SKILL.md"))) {
@@ -176,6 +183,11 @@ export async function codexInventory(_entry: EntryPoint, cwd: string, _suitSkill
   }
   skillsIn(path.join(codexHome, "skills"), `${homeSource}/skills`, items);
   skillsIn(path.join(userHome(), ".agents", "skills"), "~/.agents/skills", items);
+  skillsIn(adminSkillsDir(), "/etc/codex/skills", items);
+  // A trusted project's own `.codex/skills` (Repo scope): only its config layer is gated by trust, as for MCP servers.
+  if (trusted(user.projects, [...dirs].reverse())) {
+    for (const dir of dirs) skillsIn(path.join(dir, ".codex", "skills"), `${inRepo(root, dir) === "." ? "" : inRepo(root, dir) + "/"}.codex/skills`, items);
+  }
   for (const dir of dirs) skillsIn(path.join(dir, ".agents", "skills"), `${inRepo(root, dir) === "." ? "" : inRepo(root, dir) + "/"}.agents/skills`, items);
 
   // MCP servers: the user's config, then trusted project configs root to cwd (a later one wins by name).
