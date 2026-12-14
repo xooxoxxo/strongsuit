@@ -434,3 +434,62 @@ describe("H3: an untrusted directory is trusted nowhere in the generated home", 
     expect(doc.projects).toEqual({ [root]: { trust_level: "untrusted" }, [cwd]: { trust_level: "untrusted" } });
   });
 });
+
+describe("H4: the owner's exec-policy rules and safety settings reach the generated home", () => {
+  let k = 0;
+  async function generated(files: Record<string, string>, sessionHome = path.join(outsideDir(), "s")): Promise<string> {
+    writeRules();
+    const id = `h4${k++}`;
+    const i = await input(golden(ALPHA, id), id);
+    const user = outsideDir();
+    fs.writeFileSync(path.join(user, "auth.json"), "{}");
+    for (const [rel, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(user, rel)), { recursive: true });
+      fs.writeFileSync(path.join(user, rel), text);
+    }
+    return materializeCodexHome({ artifactDir: compiled(i).artifactDir, sessionHome, cwd: outsideDir(), userCodexHome: user });
+  }
+  const base = (home: string) => readToml(path.join(home, "config.toml")) as Record<string, unknown>;
+
+  it("copies the .rules files: forbidden and prompt decisions still hold in a suit session", async () => {
+    const rule = 'prefix_rule(pattern=["rm", "-rf"], decision="forbidden")\n';
+    const home = await generated({ "rules/default.rules": rule, "rules/team.rules": "# team\n", "rules/readme.txt": "no" });
+    expect(fs.readFileSync(path.join(home, "rules", "default.rules"), "utf8")).toBe(rule);
+    expect(fs.readdirSync(path.join(home, "rules")).sort()).toEqual(["default.rules", "team.rules"]);
+    // Copied, never linked.
+    expect(fs.lstatSync(path.join(home, "rules", "default.rules")).isSymbolicLink()).toBe(false);
+  });
+
+  it("a rule the owner removed is gone on the next resume", async () => {
+    const session = path.join(outsideDir(), "s");
+    const first = await generated({ "rules/old.rules": "x\n" }, session);
+    expect(fs.existsSync(path.join(first, "rules", "old.rules"))).toBe(true);
+    const second = await generated({}, session);
+    expect(fs.existsSync(path.join(second, "rules"))).toBe(false);
+  });
+
+  it("carries the owner's approval policy, sandbox mode and shell environment policy", async () => {
+    const home = await generated({
+      "config.toml": 'approval_policy = "untrusted"\nsandbox_mode = "workspace-write"\napprovals_reviewer = "user"\n[shell_environment_policy]\ninherit = "core"\n',
+    });
+    expect(base(home)).toMatchObject({
+      approval_policy: "untrusted",
+      sandbox_mode: "workspace-write",
+      approvals_reviewer: "user",
+      shell_environment_policy: { inherit: "core" },
+    });
+  });
+
+  it("carries nothing that widens: approval never, a full-access sandbox, another reviewer", async () => {
+    const home = await generated({ "config.toml": 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\napprovals_reviewer = "auto_review"\n' });
+    const doc = base(home);
+    for (const key of ["approval_policy", "sandbox_mode", "approvals_reviewer"]) expect(doc[key]).toBeUndefined();
+  });
+
+  it("still leaves out the owner's notify, features and hooks", async () => {
+    const home = await generated({ "config.toml": 'notify = ["x"]\n[features]\nhooks = true\n' });
+    const doc = base(home);
+    expect(doc.notify).toBeUndefined();
+    expect(doc.features).toBeUndefined();
+  });
+});

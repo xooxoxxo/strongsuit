@@ -31,7 +31,7 @@ import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
 import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
-import { chain, codexHomeDir, repoRoot, trusted } from "./inventory.js";
+import { carriedSafety, chain, codexHomeDir, ownerRuleFiles, repoRoot, trusted } from "./inventory.js";
 
 const HOME_DIR = "home";
 const HOME_JSON = "home.json";
@@ -289,6 +289,7 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   for (const k of ["model", "model_provider", "model_providers", "openai_base_url", "oss_provider", "model_reasoning_effort", "marketplaces", "plugins"]) {
     if (user[k] !== undefined) base[k] = user[k];
   }
+  Object.assign(base, carriedSafety(user));
   if (info.inheritAmbient && user.mcp_servers !== undefined) base.mcp_servers = user.mcp_servers;
   if (isTable(user.projects)) {
     const trust: TomlTable = {};
@@ -310,6 +311,23 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   }
   if (info.hideBundled) base.skills = { bundled: { enabled: false } };
   return base;
+}
+
+/**
+ * The owner's exec-policy rules (`rules/*.rules`: forbidden, prompt and allow
+ * decisions) go into the generated home as copies. They hold no credentials.
+ * The previous copy goes first, so a rule the owner removed is gone on resume.
+ */
+function installRules(userHome: string, home: string): void {
+  const dest = path.join(home, "rules");
+  fs.rmSync(dest, { recursive: true, force: true });
+  const files = ownerRuleFiles(userHome);
+  if (files.length === 0) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const f of files) {
+    fs.copyFileSync(path.join(userHome, "rules", f), path.join(dest, f));
+    fs.chmodSync(path.join(dest, f), 0o644);
+  }
 }
 
 /** Where a conversation's generated `CODEX_HOME` is. */
@@ -337,6 +355,7 @@ export function materializeCodexHome(o: { artifactDir: string; sessionHome: stri
   const home = generatedHome(o.sessionHome);
   installHome(o.artifactDir, home);
   fs.writeFileSync(path.join(home, "config.toml"), writeToml(baseConfig(user, info, o.cwd)));
+  installRules(userHome, home);
 
   const link = path.join(home, "auth.json");
   fs.rmSync(link, { force: true });

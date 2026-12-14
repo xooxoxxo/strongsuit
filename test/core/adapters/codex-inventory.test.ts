@@ -159,17 +159,38 @@ describe("codexInventory", () => {
     expect(inv.items.some((i) => i.name.includes("gone@market") || i.name.endsWith("/off"))).toBe(false);
   });
 
-  it("lists the repo's AGENTS.md, and none of the Codex home's AGENTS.md, rules or hooks: a generated home loads none", async () => {
+  it("lists the repo's AGENTS.md and the owner's exec-policy rules, and not the Codex home's AGENTS.md or hooks (R37, H4)", async () => {
     codexHomeEnv(undefined);
     syntheticClaudeHome({
       ".codex/AGENTS.md": "mine",
       ".codex/rules/default.rules": "prefix_rule()",
+      ".codex/rules/team.rules": "prefix_rule()",
+      ".codex/rules/notes.txt": "not a rule file",
       ".codex/config.toml": "[features]\nhooks = true\n[[hooks.Stop]]\ntype = \"command\"\n",
       ".codex/hooks.json": JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "x" }] }] } }),
     });
     const inv = await codexInventory("interactive", repo({ "AGENTS.md": "repo" }), []);
-    expect(on(inv.items, "rules").map((i) => [i.name, i.source, i.hideable])).toEqual([["AGENTS.md", ".", false]]);
+    expect(on(inv.items, "rules").map((i) => [i.name, i.hideable])).toEqual([
+      ["rules/default.rules", false],
+      ["rules/team.rules", false],
+      ["AGENTS.md", false],
+    ]);
     expect(on(inv.items, "hooks")).toEqual([]);
+  });
+
+  it("lists each safety setting of the owner's config the generated home carries (H4)", async () => {
+    codexHomeEnv(undefined);
+    syntheticClaudeHome({
+      ".codex/config.toml": 'approval_policy = "untrusted"\nsandbox_mode = "read-only"\n[shell_environment_policy]\ninherit = "core"\n',
+    });
+    const inv = await codexInventory("interactive", repo(), []);
+    expect(names(inv.items, "rules")).toEqual(["config.toml: approval_policy", "config.toml: sandbox_mode", "config.toml: shell_environment_policy"]);
+  });
+
+  it("doesn't list a setting that would widen the suit: it isn't carried", async () => {
+    codexHomeEnv(undefined);
+    syntheticClaudeHome({ ".codex/config.toml": 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n' });
+    expect(names((await codexInventory("interactive", repo(), [])).items, "rules")).toEqual([]);
   });
 
   it("gives a clear typed error for a malformed config.toml", async () => {

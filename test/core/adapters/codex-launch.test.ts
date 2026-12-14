@@ -144,6 +144,27 @@ describe.skipIf(process.platform === "win32")("suit run <suit> codex", () => {
   );
 });
 
+describe.skipIf(process.platform === "win32")("the owner's own exec-policy rules in a suit session (H4)", () => {
+  it(
+    "reach the generated home, and the launch banner lists them as active",
+    async () => {
+      process.env.FAKE_CODEX_THREAD = "thread-1";
+      fs.mkdirSync(path.join(userHome, "rules"));
+      fs.writeFileSync(path.join(userHome, "rules", "default.rules"), 'prefix_rule(pattern=["rm"], decision="forbidden")\n');
+      userConfig('approval_policy = "untrusted"\n');
+      await reviewedLocal("s", "permissions: {filesystem: read-only}\n", {});
+      const r = await run();
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stderr).toContain("rules/default.rules");
+      expect(r.stderr).toContain("config.toml: approval_policy");
+      const home = path.join(sessionHome(only().id), "codex-home");
+      expect(fs.readFileSync(path.join(home, "rules", "default.rules"), "utf8")).toContain("forbidden");
+      expect(fs.readFileSync(path.join(home, "config.toml"), "utf8")).toContain('approval_policy = "untrusted"');
+    },
+    T,
+  );
+});
+
 describe.skipIf(process.platform === "win32")("suit resume on codex", () => {
   const start = async () => {
     process.env.FAKE_CODEX_THREAD = "thread-1";

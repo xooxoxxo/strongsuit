@@ -114,6 +114,35 @@ function skillsIn(dir: string, source: string, out: AmbientItem[]): void {
   }
 }
 
+/**
+ * The owner's safety settings a generated home carries (H4): they only
+ * restrict, so a suit session is never looser than plain `codex`. A value that
+ * would widen the suit (`approval_policy = "never"`, a full-access sandbox,
+ * another approvals reviewer) is left out. The suit's profile sits above the
+ * base layer, so it still wins on every axis the suit sets.
+ */
+export function carriedSafety(user: TomlTable): TomlTable {
+  const out: TomlTable = {};
+  if (typeof user.approval_policy === "string" && user.approval_policy !== "never") out.approval_policy = user.approval_policy;
+  if (user.sandbox_mode === "read-only" || user.sandbox_mode === "workspace-write") out.sandbox_mode = user.sandbox_mode;
+  if (user.approvals_reviewer === "user") out.approvals_reviewer = "user";
+  if (isTable(user.shell_environment_policy)) out.shell_environment_policy = user.shell_environment_policy;
+  return out;
+}
+
+/** The owner's exec-policy files: `<codex home>/rules/*.rules`, by name. */
+export function ownerRuleFiles(codexHome: string): string[] {
+  try {
+    return fs
+      .readdirSync(path.join(codexHome, "rules"), { withFileTypes: true })
+      .filter((e) => e.name.endsWith(".rules") && (e.isFile() || e.isSymbolicLink()))
+      .map((e) => e.name)
+      .sort(byName);
+  } catch {
+    return [];
+  }
+}
+
 /** Whether `dir` (as written or by realpath) has `trust_level = "trusted"` in the user's `[projects]` table. */
 export function trusted(projects: unknown, dirs: string[]): boolean {
   if (!isTable(projects)) return false;
@@ -185,8 +214,13 @@ export async function codexInventory(_entry: EntryPoint, cwd: string, _suitSkill
     }
   }
 
+  // What the generated home carries of the owner's own (H4): exec-policy rules
+  // and safety settings. Never hideable: they only restrict.
+  for (const f of ownerRuleFiles(codexHome)) items.push(item("rules", `rules/${f}`, `${homeSource}/rules`, { executable: false }));
+  for (const k of Object.keys(carriedSafety(user))) items.push(item("rules", `config.toml: ${k}`, `${homeSource}/config.toml`, { executable: false }));
+
   // Instructions: each repo dir's AGENTS.md. Never hideable. The Codex home's
-  // AGENTS.md, rules/ and hooks aren't listed: a generated home loads none.
+  // AGENTS.md and hooks aren't listed: a generated home loads neither.
   for (const dir of dirs) {
     if (fs.existsSync(path.join(dir, "AGENTS.md"))) items.push(item("rules", "AGENTS.md", inRepo(root, dir), { executable: false }));
   }
