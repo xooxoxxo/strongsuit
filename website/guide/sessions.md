@@ -10,6 +10,7 @@ strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://
 suit review writing                       # once: approve what the suit loads and runs
 suit run writing                          # this session wears 'writing'
 suit run writing -- -p "draft the post"   # claude args go after --
+suit run writing claude                    # name the harness (claude is the default)
 ```
 
 Nothing under `~/.claude` is written or linked. The suit is compiled once into a cached build (`suit prune` clears old ones) and handed to `claude` with flags.

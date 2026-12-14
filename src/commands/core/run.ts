@@ -1,5 +1,5 @@
 /**
- * `suit run [suit] [-- args]` and `suit resume [id]` on the core (plan
+ * `suit run [suit] [harness] [-- args]` and `suit resume [id]` on the core (plan
  * Task 14), with one review path before every launch.
  *
  * For each layer of the spec (and each layer it extends):
@@ -18,7 +18,8 @@
 
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { claudeAdapter } from "../../core/adapters/claude/index.js";
+import { adapterFor, resolveHarness } from "../../core/adapters/index.js";
+import type { Harness } from "../../core/manifest/types.js";
 import { homeShown } from "../../core/home.js";
 import { verifyDepArtifact } from "../../core/deps/resolve.js";
 import { parseLayerSpec } from "../../core/layers.js";
@@ -51,10 +52,16 @@ export function setLaunchSpawn(s: typeof spawn | null): void {
 
 const needsReview = (s: string): string => `suit '${escapeText(s)}' needs review: run 'suit review ${escapeText(s)}'`;
 
-export async function cmdRun(spec: string | undefined, args: string[], o: RunFlags): Promise<number> {
+export async function cmdRun(spec: string | undefined, harnessName: string | undefined, args: string[], o: RunFlags): Promise<number> {
+  const picked = resolveHarness(harnessName);
+  if (!picked.ok) {
+    err(escapeText(picked.message));
+    return EXIT.usage;
+  }
   if (o.continue === true) {
+    // The session's own harness decides; a different one named here is a mistake.
     const { continue: _, ...flags } = o;
-    return cmdResume(undefined, args, flags);
+    return cmdResume(undefined, args, flags, harnessName === undefined ? undefined : picked.harness);
   }
   if (spec === undefined) {
     // A .suitrc only suggests until trusted repo selection lands (M6, design §4).
@@ -74,22 +81,23 @@ export async function cmdRun(spec: string | undefined, args: string[], o: RunFla
     err(`name a suit: suit run <suit> (suits: ${names.length === 0 ? "none" : names.join(", ")})`);
     return EXIT.usage;
   }
-  return runPath(spec, args, o, undefined);
+  return runPath(spec, picked.harness, args, o, undefined);
 }
 
 /** The launch flags `suit resume` takes (ruling R42): the blocked hint names them, so a resume must accept them. */
 export type ResumeFlags = Omit<RunFlags, "continue">;
 
-export async function cmdResume(id: string | undefined, args: string[], o: ResumeFlags): Promise<number> {
+export async function cmdResume(id: string | undefined, args: string[], o: ResumeFlags, expectHarness?: Harness): Promise<number> {
   let resumeId: string;
   let suit: string;
+  let harness: Harness;
   if (id === undefined) {
     const latest = latestSessionFor(process.cwd());
     if (latest === undefined) {
       err("no session started by 'suit run' in this directory: name one with 'suit resume <id>'");
       return EXIT.usage;
     }
-    ({ id: resumeId, suit } = latest);
+    ({ id: resumeId, suit, harness } = latest);
   } else {
     const rec = sessionById(id);
     if (rec === undefined) {
@@ -101,10 +109,20 @@ export async function cmdResume(id: string | undefined, args: string[], o: Resum
       err(`session ${escapeText(id)} started in ${escapePath(homeShown(rec.cwd))}; cd there and resume`);
       return EXIT.usage;
     }
-    ({ id: resumeId, suit } = rec);
+    ({ id: resumeId, suit, harness } = rec);
+  }
+  if (expectHarness !== undefined && expectHarness !== harness) {
+    err(`the latest session here ran on ${harness}, not ${expectHarness}: run 'suit resume' to continue it`);
+    return EXIT.usage;
+  }
+  // The session's own harness: its record decides, so a resume can't land in another harness's home.
+  const picked = resolveHarness(harness);
+  if (!picked.ok) {
+    err(escapeText(`session ${resumeId} ran on ${harness}: ${picked.message}`));
+    return EXIT.usage;
   }
   // The session's own suit, whatever this directory suggests now.
-  return runPath(suit, args, o, resumeId);
+  return runPath(suit, harness, args, o, resumeId);
 }
 
 /** The spec's layers and every layer they extend (from the live suit files), each once. */
@@ -171,7 +189,7 @@ async function reviewLayer(layer: string, tty: boolean): Promise<number | undefi
   return undefined;
 }
 
-async function runPath(spec: string, args: string[], o: RunFlags, resumeId: string | undefined): Promise<number> {
+async function runPath(spec: string, harness: Harness, args: string[], o: RunFlags, resumeId: string | undefined): Promise<number> {
   let names: string[];
   try {
     names = parseLayerSpec(spec);
@@ -188,7 +206,7 @@ async function runPath(spec: string, args: string[], o: RunFlags, resumeId: stri
   }
 
   // A refused argument blocks before any review is asked for or written (P28).
-  const refused = claudeAdapter().parseArgs(args).refused;
+  const refused = adapterFor(harness).parseArgs(args).refused;
   if (refused.length > 0) {
     for (const r of refused) err(escapeText(r.message));
     return EXIT.blocked;
@@ -202,7 +220,7 @@ async function runPath(spec: string, args: string[], o: RunFlags, resumeId: stri
 
   let outcome: Awaited<ReturnType<typeof launchSuit>>;
   try {
-    const launch: Parameters<typeof launchSuit>[0] = { spec, cwd: process.cwd(), args, print: err };
+    const launch: Parameters<typeof launchSuit>[0] = { spec, harness, cwd: process.cwd(), args, print: err };
     if (resumeId !== undefined) launch.resumeId = resumeId;
     if (o.strict !== undefined) launch.strict = o.strict;
     if (o.allowDegradedSecurity !== undefined) launch.degradedConsent = o.allowDegradedSecurity;
@@ -210,7 +228,7 @@ async function runPath(spec: string, args: string[], o: RunFlags, resumeId: stri
     outcome = await launchSuit(launch, spawnOverride ?? spawn);
   } catch (e) {
     // A failed spawn (R41): the launcher already removed the secret file.
-    err(`claude didn't start: ${escapeText(message(e))}`);
+    err(`${harness} didn't start: ${escapeText(message(e))}`);
     return EXIT.error;
   }
 

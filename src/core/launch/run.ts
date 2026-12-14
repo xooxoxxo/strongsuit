@@ -15,10 +15,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hideableNow, type Invocation } from "../adapter.js";
-import { claudeAdapter } from "../adapters/claude/index.js";
-import { HarnessUnavailableError } from "../adapters/claude/probe.js";
+import { adapterFor, DEFAULT_HARNESS } from "../adapters/index.js";
+import { HarnessUnavailableError } from "../adapters/errors.js";
 import { testedNote } from "../adapters/versions.js";
 import { formatTokens } from "../cost.js";
+import type { Harness } from "../manifest/types.js";
 import { MissingSecretError } from "../manifest/secrets.js";
 import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
@@ -28,7 +29,9 @@ import { recordSession, removeSessionRecord, sessionById, sessionHome, type Sess
 export interface LaunchOptions {
   spec: string;
   cwd: string;
-  /** The caller's arguments for claude. */
+  /** The harness to launch on (default `claude`). A resume passes the session record's. */
+  harness?: Harness;
+  /** The caller's arguments for the harness. */
   args: string[];
   /** Resume this session (its strongsuit id, which is also claude's). */
   resumeId?: string;
@@ -181,7 +184,7 @@ function runChild(inv: Invocation, spawnImpl: typeof spawn, guard: SignalGuard, 
 export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spawn): Promise<LaunchOutcome> {
   const resume = o.resumeId !== undefined;
   const id = o.resumeId ?? randomUUID();
-  const adapter = claudeAdapter();
+  const adapter = adapterFor(o.harness ?? DEFAULT_HARNESS);
   try {
     // Secret files an earlier launcher was killed before removing (R53 m2).
     sweepStaleSecretFiles();

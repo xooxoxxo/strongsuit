@@ -9,6 +9,7 @@
 
 import type { CapabilityTable, EntryPoint, ProbeResult } from "../../adapter.js";
 import { PORTABLE_HOOK_EVENTS } from "../../manifest/hooks.js";
+import { HarnessUnavailableError } from "../errors.js";
 import { resolveBinary, runTool } from "../run-tool.js";
 import { testedNote } from "../versions.js";
 
@@ -19,12 +20,8 @@ export const CLAUDE_OPTIONAL_FLAGS: readonly string[] = ["--plugin-dir", "--stri
 
 const ENTRY_POINTS: readonly EntryPoint[] = ["interactive", "resume", "headless"];
 
-export class HarnessUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "HarnessUnavailableError";
-  }
-}
+// Moved to `../errors.ts`; re-exported so existing imports keep working.
+export { HarnessUnavailableError };
 
 const FLAG = /(?<![\w-])(--[a-z0-9][a-z0-9-]*)(?:\[(-[a-z0-9-]+)\])?/gi;
 const BRACKETED = /(?<![\w-])(--[a-z0-9][a-z0-9-]*)\[(-[a-z0-9-]+)\]/gi;

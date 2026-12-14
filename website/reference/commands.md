@@ -124,10 +124,12 @@ Re-fetches the recorded source and delta-reviews: unchanged silent, drift shown 
 
 ## Per-session
 
-### `suit run <suit> [-- <claude args>]`
+### `suit run <suit> [harness] [-- <harness args>]`
+The optional `harness` names the agent to launch on; with none it is `claude`. An unknown name, or one without an adapter yet, exits 2 and names the harnesses that work (today: `claude`). `suit resume` and `--continue` take the harness from the session's own record, so a conversation always comes back on the harness it started on; `suit run <suit> <harness> --continue` exits 2 when that differs.
+
 Launches one `claude` session wearing the suit, from a cached compiled build: the suit's skills, commands and agents as a plugin, its rules through `--append-system-prompt-file`, exactly its MCP servers, its hooks and permissions in session settings. Your own skills, plugins and MCP servers are hidden (a same-named skill too) unless the suit says `inherit: ambient`; what stays active from your Claude config is listed at launch. Records the session → suit binding. An unreviewed suit asks in a terminal and exits 3 without one. With no suit named it exits 2; a `.suitrc` is only suggested. `--continue` resumes the directory's latest suit-launched session.
 
-Arguments after `--` go to `claude`, except these, which exit 4 before anything runs: `--mcp-config`, `--strict-mcp-config`, `--settings`, `--setting-sources`, `--plugin-dir`, `--plugin-url`, `--agents`, `--append-system-prompt(-file)`, `--system-prompt(-file)`, `--bare`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions`, `--resume`/`-r`, `--continue`/`-c`, `--session-id`, `--fork-session`, `--no-session-persistence`.
+Arguments after `--` go to the harness (here `claude`), except these, which exit 4 before anything runs: `--mcp-config`, `--strict-mcp-config`, `--settings`, `--setting-sources`, `--plugin-dir`, `--plugin-url`, `--agents`, `--append-system-prompt(-file)`, `--system-prompt(-file)`, `--bare`, `--dangerously-skip-permissions`, `--allow-dangerously-skip-permissions`, `--permission-mode bypassPermissions`, `--resume`/`-r`, `--continue`/`-c`, `--session-id`, `--fork-session`, `--no-session-persistence`.
 
 MCP servers with secret references get them through a per-invocation `0600` file in the session's folder, removed on exit. It keeps secrets out of argv, the build, the banner and logs, and the session's file tools are denied it. Secrets from the environment are in claude's own environment, so the agent's shell can read them, until `--clear-env` (planned).
 
