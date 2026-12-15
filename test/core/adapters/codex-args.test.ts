@@ -56,6 +56,18 @@ describe("parseCodexArgs", () => {
     [["-c", "projects./x.trust_level=trusted"]],
     [["--enable", "shell_tool"]],
     [["--disable=shell_tool"]],
+    // Connectors, tool suggestions and skill-driven MCP installs are off in every suit (XO-521): the caller can't turn them on.
+    [["--enable", "apps"]],
+    [["--enable=apps"]],
+    [["--enable", "tool_suggest"]],
+    [["--enable=skill_mcp_dependency_install"]],
+    [["-c", "features.apps=true"]],
+    [["-c", "features.apps.enabled=true"]],
+    [["--config=features.tool_suggest=true"]],
+    [["-c", "features.skill_mcp_dependency_install=true"]],
+    [["-c", 'features."apps"=true']],
+    [["-c", " features . apps = true"]],
+    [["-c", "features={apps=true}"]],
     [["-C", "/elsewhere"]],
     [["--cd=/elsewhere"]],
     [["--worktree"]],
@@ -101,10 +113,24 @@ describe("parseCodexArgs", () => {
   });
 
   it("keeps every flag of the tested set", () => {
-    const flags = ["--no-alt-screen", "--no-daemon", "--oss", "--search", "--full-auto", "--strict-config", "-h", "--help", "-V", "--version"];
+    const flags = ["--no-alt-screen", "--no-daemon", "--oss", "--search", "--strict-config", "-h", "--help", "-V", "--version"];
     expect(parseCodexArgs(flags)).toEqual({ refused: [], kept: flags, headless: false });
     const valued = ["--local-provider", "ollama", "--add-dir", "/x", "--model=gpt-5", "--image", "a.png", "b.png", "--disable", "x", "-a", "never"];
     expect(parseCodexArgs(valued).refused).toEqual([]);
+  });
+
+  it("refuses --full-auto like any flag it doesn't know: 0.173.0 rejects it (XO-521)", () => {
+    for (const args of [["--full-auto"], ["--full-auto", "hello"]]) {
+      const r = parseCodexArgs(args);
+      expect(r.refused).toHaveLength(1);
+      expect(r.refused[0].message).toContain("isn't a flag");
+      expect(r.kept).not.toContain("--full-auto");
+    }
+  });
+
+  it("keeps --enable and -c of other features, and of apps-like names", () => {
+    const args = ["--enable", "apps_early_resource_discovery", "-c", "features.web_search_request=false", "--disable", "apps", "-c", "applications=1"];
+    expect(parseCodexArgs(args).refused.map((r) => r.arg)).toEqual([]);
   });
 
   it("keeps --enable of another feature, and of web search (a suit that denies the network refuses it at assessment)", () => {
@@ -121,9 +147,7 @@ describe("codex assess: caller arguments that widen the suit", () => {
     [{ shell: "prompt" }, ["-a", "never"]],
     [{ shell: "prompt" }, ["--ask-for-approval=never"]],
     [{ shell: "prompt" }, ["-anever"]],
-    [{ shell: "prompt" }, ["--full-auto"]],
     [{ filesystem: "read-only" }, ["-s", "workspace-write"]],
-    [{ filesystem: "read-only" }, ["--full-auto"]],
     [{ filesystem: "workspace-write" }, ["--add-dir", "/x"]],
     [{ network: "deny" }, ["--search"]],
     // Web search is network access (H2): every way to turn it on is refused with --search.
@@ -143,7 +167,7 @@ describe("codex assess: caller arguments that widen the suit", () => {
   it.each([
     [{ shell: "allow" }, ["-a", "never"]],
     [{ shell: "prompt" }, ["-a", "on-request"]],
-    [{}, ["-s", "workspace-write", "--full-auto", "--search", "--add-dir", "/x"]],
+    [{}, ["-s", "workspace-write", "--search", "--add-dir", "/x"]],
     [{ network: "allow" }, ["--search", "-c", 'web_search="live"', "--enable", "web_search_request"]],
     [{ network: "deny" }, ["--enable", "other_feature", "-c", "model_reasoning_effort=high"]],
   ])("suit %j allows %j", async (permissions, args) => {

@@ -69,6 +69,18 @@ The refused keys also include `sandbox_mode`, `default_permissions`, `permission
 
 A directory you haven't trusted is written into the generated home as `untrusted`, so Codex doesn't offer to trust it and doesn't load its project config. Trust it in your own `~/.codex/config.toml` first if you want the project's config to apply; the check above then covers it.
 
+In a folder Codex doesn't trust, Codex shows a **Folder access** screen. Press Enter (*Open restricted*). Esc opens Codex's Agent Command Center; Ctrl-C quits. Opening restricted doesn't change your saved trust.
+
+## Turned off in every suit
+
+A suit turns off three Codex features, and `--enable` or `-c features.<name>` can't turn them back on:
+
+- `apps`: your ChatGPT connectors (Gmail, Drive, GitHub…) as tools. The launch banner lists them as hidden.
+- `tool_suggest`: offers to install apps and plugins mid-session.
+- `skill_mcp_dependency_install`: adds an MCP server a skill asks for into the session's home.
+
+Codex's update prompt is off too, so a suit launch never offers `npm install -g`.
+
 ## Login
 
 Codex must be logged in with **file storage**, or `OPENAI_API_KEY` must be set. The generated home holds a link to your `auth.json`; strongsuit never reads or copies it.
@@ -90,8 +102,8 @@ Limits:
 
 ## Arguments
 
-Arguments after `--` go to Codex. Only the flags of the checked version are passed on (`-c`, `--enable`, `--disable`, `-i`, `-m`, `--oss`, `--local-provider`, `-s`, `-a`, `--add-dir`, `--full-auto`, `--search`, `--no-alt-screen`, `--no-daemon`, `--strict-config`, `-h`, `-V`); any other flag is refused, because a newer Codex may add one that undoes the suit. These are refused with exit 4: `-p`/`--profile`, `--ignore-user-config`, `--yolo` and the other bypass flags, `--approve-for-me`, `-s danger-full-access`, `--enable`/`--disable shell_tool`, `-C`/`--cd`, `--worktree`, `--remote`, `--cloud`, `--env`, `--last`, `--all`, any `codex` subcommand, and `-c` on anything the suit owns (`mcp_servers`, `skills`, `plugins`, `projects`, `profile`, `developer_instructions`, `sandbox…`, `approval_policy`, `approvals_reviewer`, `permissions`, `features`).
+Arguments after `--` go to Codex. Only the flags of the checked version are passed on (`-c`, `--enable`, `--disable`, `-i`, `-m`, `--oss`, `--local-provider`, `-s`, `-a`, `--add-dir`, `--search`, `--no-alt-screen`, `--no-daemon`, `--strict-config`, `-h`, `-V`); any other flag is refused, because a newer Codex may add one that undoes the suit. These are refused with exit 4: `-p`/`--profile`, `--ignore-user-config`, `--yolo` and the other bypass flags, `--approve-for-me`, `-s danger-full-access`, `--enable`/`--disable shell_tool`, `--enable apps`, `--enable tool_suggest`, `--enable skill_mcp_dependency_install`, `-C`/`--cd`, `--worktree`, `--remote`, `--cloud`, `--env`, `--last`, `--all`, any `codex` subcommand, and `-c` on anything the suit owns (`mcp_servers`, `skills`, `plugins`, `projects`, `profile`, `developer_instructions`, `sandbox…`, `approval_policy`, `approvals_reviewer`, `permissions`, `features.shell_tool`, `features.apps`, `features.tool_suggest`, `features.skill_mcp_dependency_install`). `--full-auto` is refused like any other flag Codex 0.173.0 doesn't have.
 
-Some are refused only when the suit sets the matching permission: `-a never` and `--full-auto` (shell), `-s` and `--add-dir` (filesystem), `--search`, `-c web_search…`, `-c tools…` and `--enable web_search…` (network).
+Some are refused only when the suit sets the matching permission: `-a never` (shell), `-s` and `--add-dir` (filesystem), `--search`, `-c web_search…`, `-c tools…` and `--enable web_search…` (network).
 
 `codex exec` is not available through `suit run`.
