@@ -2,8 +2,14 @@
 
 exports[`codex compile > golden: profile, skills, AGENTS.md and args; byte-stable across builds 1`] = `
 "approval_policy = "on-request"
+check_for_update_on_startup = false
 developer_instructions = "Use short sentences.\\n\\nNo emojis.\\n"
 web_search = "disabled"
+
+[features]
+apps = false
+skill_mcp_dependency_install = false
+tool_suggest = false
 
 [mcp_servers.docs]
 url = "https://docs.example.test/mcp"

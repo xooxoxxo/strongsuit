@@ -86,6 +86,9 @@ describe.skipIf(process.platform === "win32")("suit run <suit> codex", () => {
       await reviewedLocal("s", "skills: [a]\npermissions: {filesystem: read-only}\n", { a: "A skill" });
       const r = await run("--", "-c", "model_reasoning_effort=high", "hello");
       expect(r.stderr).toContain("wearing s@");
+      // XO-521: connectors are hidden (one line), and the Folder access screen is explained.
+      expect(r.stderr.split("\n").filter((l) => l.includes("ChatGPT connectors"))).toEqual(["hidden from your Codex config: ChatGPT connectors"]);
+      expect(r.stderr).toContain("Codex may show Folder access: press Enter (Open restricted); Esc opens Codex's Agent Command Center, Ctrl-C quits");
       expect(r.code).toBe(0);
       const rec = only();
       expect(rec.harness).toBe("codex");
