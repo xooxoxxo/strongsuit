@@ -23,7 +23,6 @@ import os from "node:os";
 import path from "node:path";
 import { hideableNow, type AdapterOutput, type Note, type ValidationResult } from "../../adapter.js";
 import type { CompileInput } from "../../build.js";
-import type { McpServerV2 } from "../../manifest/types.js";
 import { noticeText } from "../../notice.js";
 import { readToml, TomlSyntaxError, writeToml, type TomlTable } from "../../toml.js";
 import { walkTree } from "../../tree.js";
@@ -31,7 +30,10 @@ import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
 import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
+import { DELIVERY_FILE, planDelivery, type DeliveryFile } from "./delivery.js";
 import { carriedSafety, chain, codexHomeDir, ownerRuleFiles, repoRoot, trusted } from "./inventory.js";
+
+export { codexServerSkip } from "./delivery.js";
 
 const HOME_DIR = "home";
 const HOME_JSON = "home.json";
@@ -60,20 +62,8 @@ interface HomeInfo {
   inheritAmbient: boolean;
   /** Tools denied on the owner's own servers (`inherit: ambient`), per server: set in the base config. */
   ownerDenied?: Record<string, string[]>;
-}
-
-function hasReference(v: unknown): boolean {
-  if (typeof v === "string") return v.includes("${");
-  if (Array.isArray(v)) return v.some(hasReference);
-  if (isTable(v)) return Object.values(v).some(hasReference);
-  return false;
-}
-
-/** Why Codex can't be given the suit's server `s`; undefined when it can. */
-export function codexServerSkip(s: McpServerV2): string | undefined {
-  if (s.transport !== "stdio" && s.transport !== "http") return `${s.transport} transport isn't supported on codex`;
-  // Secrets are delivered by the launcher (Task 12), which has no Codex path yet.
-  return hasReference(s) ? "secret references can't be delivered on codex yet" : undefined;
+  /** Names of the variables the launcher puts in Codex's environment: kept out of the shell tool (XO-522). */
+  delivered?: string[];
 }
 
 /** The suit's rule files in path order, as text ending in a newline. */
@@ -115,6 +105,11 @@ function deniedTools(names: readonly string[], servers: string[]): Map<string, s
   return out;
 }
 
+function sortedDelivery(d: DeliveryFile): DeliveryFile {
+  const sort = (o: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return { env: sort(d.env), urls: sort(d.urls) };
+}
+
 const SANDBOX: Record<string, string> = { "read-only": "read-only", "workspace-write": "workspace-write", full: "danger-full-access" };
 
 /** Compiles `input` into `io.writeDir`; args name no path (the home is the session's). */
@@ -143,16 +138,18 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   const doc: TomlTable = {};
   if (input.model !== undefined) doc.model = input.model;
 
-  // The suit's MCP servers.
+  // The suit's MCP servers. A `${…}` value never goes in the profile: the launcher delivers it through Codex's environment (delivery.ts).
   const servers: Record<string, TomlTable> = {};
+  const plans = planDelivery(m.mcp);
+  const delivery: DeliveryFile = { env: {}, urls: {} };
   for (const name of Object.keys(m.mcp)) {
     const key = `mcp:${name}`;
     if (off.has(key)) continue;
     const s = m.mcp[name];
+    const plan = plans.get(name)!;
     // The assessment skips these; this holds for a caller that didn't assess.
-    const skip = codexServerSkip(s);
-    if (skip !== undefined) {
-      notes.push({ level: "warn", code: "skipped", message: `${key}: ${skip}` });
+    if (plan.skip !== undefined) {
+      notes.push({ level: "warn", code: "skipped", message: `${key}: ${plan.skip}` });
       continue;
     }
     let entry: TomlTable;
@@ -161,11 +158,22 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
       if (!Object.hasOwn(input.launch, key)) throw new Error(`codex compile: ${key} has no launch entry`);
       const e = input.launch[key];
       entry = { command: e.command, args: [...e.args] };
-      if (e.env !== undefined && Object.keys(e.env).length > 0) entry.env = { ...e.env };
+      const env = Object.fromEntries(Object.entries(e.env ?? {}).filter(([k]) => !plan.envKeys.includes(k)));
+      if (Object.keys(env).length > 0) entry.env = env;
+      if (plan.envKeys.length > 0) {
+        entry.env_vars = [...plan.envKeys];
+        // The launch entry's value is the one that runs (it may name the artifact); it still holds only the template.
+        for (const k of plan.envKeys) delivery.env[k] = e.env?.[k] ?? plan.vars[k];
+      }
       if (e.cwd !== undefined) entry.cwd = e.cwd;
     } else {
       entry = { url: s.url };
-      if (Object.keys(s.headers).length > 0) entry.http_headers = { ...s.headers };
+      const literal = Object.fromEntries(Object.entries(s.headers).filter(([h]) => !plan.headers.includes(h)));
+      if (Object.keys(literal).length > 0) entry.http_headers = literal;
+      if (plan.bearer !== undefined) entry.bearer_token_env_var = plan.bearer;
+      if (Object.keys(plan.headerVars).length > 0) entry.env_http_headers = { ...plan.headerVars };
+      if (Object.keys(plan.vars).length > 0) delivery.urls[name] = s.url;
+      Object.assign(delivery.env, plan.vars);
     }
     servers[name] = entry;
   }
@@ -229,8 +237,11 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
   fs.writeFileSync(path.join(home, "AGENTS.md"), [...rules, noticeText(input)].join("\n"));
 
   fs.writeFileSync(path.join(home, `${profile}.config.toml`), writeToml(doc));
-  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit, ownerDenied };
+  const delivered = Object.keys(delivery.env).sort();
+  const info: HomeInfo = { profile, hideBundled, inheritAmbient: inherit, ownerDenied, delivered };
   fs.writeFileSync(path.join(home, HOME_JSON), JSON.stringify(info, null, 2) + "\n");
+  // Templates only (`${…}` text): the launcher resolves them at every launch and resume.
+  fs.writeFileSync(path.join(home, DELIVERY_FILE), JSON.stringify(sortedDelivery(delivery), null, 2) + "\n");
   return { args, env: {}, notes };
 }
 
@@ -242,6 +253,11 @@ export class CodexLoginError extends LaunchRefusedError {
     super(`${why}: ${LOGIN_MESSAGE}`);
     this.name = "CodexLoginError";
   }
+}
+
+/** The variables a compiled artifact has the launcher put in Codex's environment. */
+export function deliveredNames(artifactDir: string): string[] {
+  return readHomeInfo(artifactDir).delivered ?? [];
 }
 
 function readHomeInfo(artifactDir: string): HomeInfo {
@@ -262,7 +278,7 @@ function installHome(artifactDir: string, home: string): void {
   }
   for (const f of fs.readdirSync(src)) {
     const from = path.join(src, f);
-    if (f === HOME_JSON) continue;
+    if (f === HOME_JSON || f === DELIVERY_FILE) continue;
     if (f === "skills") {
       for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), name, path.join(skills, name));
     } else {
@@ -290,6 +306,26 @@ function readUserConfig(file: string): TomlTable {
   }
 }
 
+/**
+ * `policy` (the owner's `shell_environment_policy`, or an empty one) with each of `names` kept out of the shell tool's environment.
+ * It goes in the base, in the form the owner already uses: Codex 0.173.0 forbids a legacy `exclude` list next to `filters`, and a
+ * profile layered over the base replaces the base's list (or the other form) instead of adding to it, which would drop the
+ * owner's own exclusions (measured, R54). `exclude` wins over `include_only`, and matches names without regard to case.
+ */
+export function excludeFromShell(policy: TomlTable, names: string[]): TomlTable {
+  const out: TomlTable = { ...policy };
+  if (isTable(out.filters)) {
+    const filters: TomlTable = { ...out.filters };
+    for (const n of names) filters[n] = "exclude";
+    out.filters = filters;
+  } else {
+    const exclude = Array.isArray(out.exclude) ? [...(out.exclude as string[])] : [];
+    for (const n of names) if (!exclude.some((e) => e.toLowerCase() === n.toLowerCase())) exclude.push(n);
+    out.exclude = exclude;
+  }
+  return out;
+}
+
 /** The part of the owner's config a generated home carries over (D8): model and provider, plugins, marketplaces and the launch directory's trust. */
 function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
   const base: TomlTable = {};
@@ -297,6 +333,8 @@ function baseConfig(user: TomlTable, info: HomeInfo, cwd: string): TomlTable {
     if (user[k] !== undefined) base[k] = user[k];
   }
   Object.assign(base, carriedSafety(user));
+  const delivered = info.delivered ?? [];
+  if (delivered.length > 0) base.shell_environment_policy = excludeFromShell(isTable(base.shell_environment_policy) ? base.shell_environment_policy : {}, delivered);
   if (info.inheritAmbient && user.mcp_servers !== undefined) {
     base.mcp_servers = user.mcp_servers;
     for (const [server, tools] of Object.entries(info.ownerDenied ?? {})) {

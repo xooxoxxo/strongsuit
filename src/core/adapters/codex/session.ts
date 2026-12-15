@@ -19,7 +19,8 @@ import { escapePath, escapeText } from "../../review/plan.js";
 import { readToml, type TomlTable } from "../../toml.js";
 import { LaunchRefusedError } from "../errors.js";
 import { codexTokens } from "./args.js";
-import { generatedHome, materializeCodexHome } from "./compile.js";
+import { deliveredNames, generatedHome, materializeCodexHome } from "./compile.js";
+import { DELIVERY_FILE, type DeliveryFile } from "./delivery.js";
 import { chain, codexHomeDir, readConfig, repoRoot, trusted } from "./inventory.js";
 
 const BINDING_FILE = "codex-binding.json";
@@ -220,9 +221,11 @@ function neverInProject(project: TomlTable): string | undefined {
  * the profile (measured on 0.173.0); only `-s` on the command line stays on
  * top. Rules aren't here: `AGENTS.md` carries them too.
  */
-function overridden(profile: TomlTable, sandboxed: boolean, project: TomlTable): string | undefined {
+function overridden(profile: TomlTable, sandboxed: boolean, delivers: boolean, project: TomlTable): string | undefined {
   const never = neverInProject(project);
   if (never !== undefined) return never;
+  // A trusted project's config sits above the generated home's, which keeps the values the suit delivers to its servers out of the shell tool (XO-522).
+  if (delivers && project.shell_environment_policy !== undefined) return "shell_environment_policy";
   const differs = (a: unknown, b: unknown): boolean => a !== undefined && b !== undefined && a !== b;
   if (differs(profile.approval_policy, project.approval_policy)) return "approval_policy";
   const reviewer = project.approvals_reviewer;
@@ -258,8 +261,9 @@ function checkProjectConfig(compiled: CompileResult, cwd: string): void {
   if (projects.length === 0) return;
   const name = compiled.args[compiled.args.indexOf("-p") + 1];
   const profile = readToml(path.join(compiled.artifactDir, "home", `${name}.config.toml`));
+  const delivers = deliveredNames(compiled.artifactDir).length > 0;
   for (const p of projects) {
-    const key = overridden(profile, compiled.args.includes("-s"), p.config);
+    const key = overridden(profile, compiled.args.includes("-s"), delivers, p.config);
     if (key !== undefined) {
       throw new LaunchRefusedError(
         `${escapePath(p.file)} sets ${escapeText(key)}, and Codex puts a trusted project's config above the suit's: ` +
@@ -288,12 +292,16 @@ export function codexInvocation(compiled: CompileResult, input: CompileInput, ct
   checkProjectConfig(compiled, ctx.cwd);
   const home = materializeCodexHome({ artifactDir: compiled.artifactDir, sessionHome: ctx.sessionHome, cwd: ctx.cwd });
   if (!ctx.resume) fs.writeFileSync(path.join(ctx.sessionHome, BINDING_FILE), `${JSON.stringify(binding)}\n`, { mode: 0o600 });
-  return {
+  const inv: Invocation = {
     bin: input.harnessBinary,
     args: [...(ctx.resume ? ["resume", ctx.nativeId] : []), ...compiled.args, ...parsed.kept],
     env: { CODEX_HOME: home, STRONGSUIT_SESSION_ID: ctx.sessionId, STRONGSUIT_SUIT: suit },
     cwd: ctx.cwd,
   };
+  // The `${…}` templates of the suit's servers: the launcher resolves them at every launch and resume.
+  const delivery = JSON.parse(fs.readFileSync(path.join(compiled.artifactDir, "home", DELIVERY_FILE), "utf8")) as DeliveryFile;
+  if (Object.keys(delivery.env).length > 0) inv.secretEnv = delivery;
+  return inv;
 }
 
 /** What to say on a resume whose suit differs from the one the thread started with. */

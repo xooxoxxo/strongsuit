@@ -365,6 +365,36 @@ describe.skipIf(process.platform === "win32")("a trusted project's config, which
     T,
   );
 
+  it.each([
+    ["exclude", "[shell_environment_policy]\nexclude = []\n"],
+    ["filters", "[shell_environment_policy.filters]\nOTHER = \"include\"\n"],
+    ["inherit", '[shell_environment_policy]\ninherit = "all"\n'],
+  ])(
+    "XO-522: refuses when it sets shell_environment_policy (%s) and the suit delivers values to its servers: it could put them back in the shell",
+    async (_form, text) => {
+      project(text);
+      await reviewedLocal("s", `mcp:\n  files: {command: node, env: {API_KEY: '\${SRC_KEY}'}}\npermissions: {filesystem: workspace-write, shell: prompt}\n`, {});
+      process.env.SRC_KEY = "v";
+      onTestFinished(() => delete process.env.SRC_KEY);
+      const r = await run();
+      expect(r.code, r.stderr).toBe(4);
+      expect(r.stderr).toContain(".codex/config.toml sets shell_environment_policy");
+      expect(calls()).toEqual([]);
+    },
+    T,
+  );
+
+  it(
+    "XO-522: a project's own shell_environment_policy is fine when the suit delivers nothing",
+    async () => {
+      project("[shell_environment_policy]\nexclude = []\n");
+      await reviewedLocal("s", SUIT, {});
+      const r = await run();
+      expect(r.code, r.stderr).toBe(0);
+    },
+    T,
+  );
+
   it(
     "launches with a project that only adds its own server (it is hidden) or agrees with the suit",
     async () => {

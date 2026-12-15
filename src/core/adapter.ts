@@ -176,6 +176,14 @@ export interface Invocation {
   cwd: string;
   /** A per-invocation secret file; `json` holds `${…}` templates the launcher renders (Task 13). */
   secretFile?: { path: string; json: unknown };
+  /**
+   * Values for the child's environment that hold `${…}` templates: the launcher
+   * resolves them in memory at every launch and resume and adds them to `env`
+   * for the spawn only. Nothing resolved is written anywhere. `urls` names the
+   * remote servers the values go to (server → url); each must be https once
+   * resolved, as for a secret file.
+   */
+  secretEnv?: { env: Record<string, string>; urls: Record<string, string> };
 }
 
 export interface Adapter {

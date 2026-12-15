@@ -3,11 +3,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AmbientInventory, AmbientItem } from "../../../src/core/adapter.js";
 import { CodexConfigError, codexConfigError, codexProfileName, materializeCodexHome } from "../../../src/core/adapters/codex/compile.js";
+import { planDelivery } from "../../../src/core/adapters/codex/delivery.js";
 import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
 import { codexCaps } from "../../../src/core/adapters/codex/probe.js";
 import { LaunchRefusedError } from "../../../src/core/adapters/errors.js";
 import { setBinaryResolver, setToolRunner, type ToolResult } from "../../../src/core/adapters/run-tool.js";
 import type { CompileInput } from "../../../src/core/build.js";
+import type { McpServerV2 } from "../../../src/core/manifest/types.js";
 import { digestOf } from "../../../src/core/hash.js";
 import { readToml } from "../../../src/core/toml.js";
 import { builtFrom, compiledFor, inputOf, outsideDir, treeOf, useTempHome, writeLibraryFile, type LayerFixture } from "../helpers.js";
@@ -168,15 +170,116 @@ describe("codex compile", () => {
     expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json"))).toMatchObject({ hideBundled: false, inheritAmbient: true });
   });
 
-  it("skips secret-bearing MCP servers with a note instead of writing them", async () => {
-    const i = await input(
-      { s: { yaml: "mcp:\n  sec: {type: http, url: 'https://x.test/mcp', headers: {Authorization: '${TOK}'}}\n  ok: {type: http, url: 'https://y.test/mcp'}\n", skills: {} } },
-      "s",
-    );
-    const r = compiled(i);
-    const servers = profileDoc(r.artifactDir, i).mcp_servers as Record<string, unknown>;
-    expect(Object.keys(servers)).toEqual(["ok"]);
-    expect(r.notes.some((n) => n.code === "skipped" && n.message.includes("mcp:sec"))).toBe(true);
+  describe("${…} values (XO-522)", () => {
+    const yamlOf = (servers: string[]) => `mcp:\n${servers.map((x) => `  ${x}\n`).join("")}`;
+    let k = 0;
+    async function compileMcp(servers: string[]) {
+      const id = `sec${k++}`;
+      const i = await input({ [id]: { yaml: yamlOf(servers), skills: {} } }, id);
+      const r = compiled(i);
+      const doc = profileDoc(r.artifactDir, i) as { mcp_servers?: Record<string, Record<string, unknown>> };
+      const delivery = JSON.parse(readFile(path.join(r.artifactDir, "home"), "delivery.json")) as { env: Record<string, string>; urls: Record<string, string> };
+      return { r, i, servers: doc.mcp_servers ?? {}, delivery, notes: r.notes.filter((n) => n.code === "skipped").map((n) => n.message) };
+    }
+
+    it("a stdio env value holding a reference is delivered under the same name: env_vars, not env, and no value or reference in the profile", async () => {
+      const { r, i, servers, delivery } = await compileMcp(["files: {command: node, env: {API_KEY: '${KEY_SRC}', MODE: plain}}"]);
+      expect(servers.files).toMatchObject({ command: "/usr/bin/node", env: { MODE: "plain" }, env_vars: ["API_KEY"] });
+      expect(delivery).toEqual({ env: { API_KEY: "${KEY_SRC}" }, urls: {} });
+      expect(readFile(path.join(r.artifactDir, "home"), `${codexProfileName(i)}.config.toml`)).not.toContain("${");
+      expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json")).delivered).toEqual(["API_KEY"]);
+    });
+
+    it("a stdio server whose env is only references has no env table", async () => {
+      const { servers } = await compileMcp(["files: {command: node, env: {A: '${A}'}}"]);
+      expect(servers.files.env).toBeUndefined();
+      expect(servers.files.env_vars).toEqual(["A"]);
+    });
+
+    it("two servers needing the same name for the same value share it; for another value the second is skipped with the note", async () => {
+      const same = await compileMcp(["a: {command: node, env: {K: '${S}'}}", "b: {command: node, env: {K: '${S}'}}"]);
+      expect(same.servers.a.env_vars).toEqual(["K"]);
+      expect(same.servers.b.env_vars).toEqual(["K"]);
+      expect(same.delivery.env).toEqual({ K: "${S}" });
+
+      const clash = await compileMcp(["a: {command: node, env: {K: '${S}'}}", "b: {command: node, env: {K: '${T}', OTHER: '${U}'}}"]);
+      expect(Object.keys(clash.servers)).toEqual(["a"]);
+      expect(clash.delivery.env).toEqual({ K: "${S}" });
+      expect(clash.notes).toEqual([expect.stringMatching(/^mcp:b: K is already delivered to another server for a different value/)]);
+    });
+
+    it("Authorization: Bearer <ref> goes through bearer_token_env_var; the token variable holds what follows 'Bearer '", async () => {
+      const { servers, delivery } = await compileMcp(["docs: {type: http, url: 'https://x.test/mcp', headers: {authorization: 'Bearer ${TOK}', X-Team: red}}"]);
+      expect(servers.docs).toEqual({ url: "https://x.test/mcp", http_headers: { "X-Team": "red" }, bearer_token_env_var: "STRONGSUIT_MCP_DOCS_TOKEN" });
+      expect(delivery).toEqual({ env: { STRONGSUIT_MCP_DOCS_TOKEN: "${TOK}" }, urls: { docs: "https://x.test/mcp" } });
+    });
+
+    it("any other header holding a reference goes through env_http_headers under a generated name", async () => {
+      const { servers, delivery } = await compileMcp([
+        "my-docs: {type: http, url: 'https://x.test/mcp', headers: {X-Api-Key: '${K}', Authorization: 'Basic ${B}', X-Plain: yes}}",
+      ]);
+      expect(servers["my-docs"]).toEqual({
+        url: "https://x.test/mcp",
+        http_headers: { "X-Plain": "yes" },
+        env_http_headers: { "X-Api-Key": "STRONGSUIT_MCP_MY_DOCS_HEADER_X_API_KEY", Authorization: "STRONGSUIT_MCP_MY_DOCS_HEADER_AUTHORIZATION" },
+      });
+      expect(delivery.env).toEqual({ STRONGSUIT_MCP_MY_DOCS_HEADER_X_API_KEY: "${K}", STRONGSUIT_MCP_MY_DOCS_HEADER_AUTHORIZATION: "Basic ${B}" });
+    });
+
+    it("servers whose names sanitize alike get distinct variables", async () => {
+      const { servers, delivery } = await compileMcp([
+        "a-b: {type: http, url: 'https://x.test/1', headers: {Authorization: 'Bearer ${T1}'}}",
+        "a_b: {type: http, url: 'https://x.test/2', headers: {Authorization: 'Bearer ${T2}'}}",
+      ]);
+      expect(servers["a-b"].bearer_token_env_var).toBe("STRONGSUIT_MCP_A_B_TOKEN");
+      expect(servers["a_b"].bearer_token_env_var).toBe("STRONGSUIT_MCP_A_B_TOKEN_2");
+      expect(delivery.env).toEqual({ STRONGSUIT_MCP_A_B_TOKEN: "${T1}", STRONGSUIT_MCP_A_B_TOKEN_2: "${T2}" });
+    });
+
+    it("still skipped: a reference in command, args, cwd or url, and the sse and ws transports; a name codex owns", async () => {
+      const skips = (m: Record<string, McpServerV2>) => [...planDelivery(m)].map(([n, p]) => [n, p.skip === undefined ? "ok" : "skip"]);
+      const mk = (o: Partial<Extract<McpServerV2, { transport: "stdio" }>>): McpServerV2 => ({ transport: "stdio", command: "node", args: [], env: {}, ...o });
+      expect(
+        skips({
+          cmd: mk({ command: "${C}" }),
+          arg: mk({ args: ["--k=${K}"] }),
+          cwd: mk({ cwd: "/x/${D}" }),
+          url: { transport: "http", url: "https://x.test/${P}", headers: {} },
+          sse: { transport: "sse", url: "https://x.test/s", headers: {} },
+          ws: { transport: "ws", url: "wss://x.test/s", headers: {} },
+          home: mk({ env: { CODEX_HOME: "${H}" } }),
+          key: mk({ env: { OPENAI_API_KEY: "${H}" } }),
+          path: mk({ env: { PATH: "${H}" } }),
+          ours: mk({ env: { STRONGSUIT_X: "${H}" } }),
+          fine: mk({ env: { PLAIN: "x" } }),
+        }),
+      ).toEqual([["cmd", "skip"], ["arg", "skip"], ["cwd", "skip"], ["url", "skip"], ["sse", "skip"], ["ws", "skip"], ["home", "skip"], ["key", "skip"], ["path", "skip"], ["ours", "skip"], ["fine", "ok"]]);
+    });
+
+    it("nothing to deliver: an empty delivery file, no env_vars, and no shell policy in the base", async () => {
+      const { servers, delivery, r } = await compileMcp(["files: {command: node, env: {MODE: plain}}"]);
+      expect(delivery).toEqual({ env: {}, urls: {} });
+      expect(servers.files.env_vars).toBeUndefined();
+      expect(JSON.parse(readFile(path.join(r.artifactDir, "home"), "home.json")).delivered).toEqual([]);
+    });
+
+    it("assess: a server with env or header references launches; a clash is named as skipped; -c on the shell policy is refused when something is delivered", async () => {
+      const m = async (servers: string[]) => {
+        const id = `sec${k++}`;
+        return builtFrom({ [id]: { yaml: yamlOf(servers), skills: {} } }, id);
+      };
+      const assess = async (servers: string[], args: string[] = []) =>
+        codexAdapter().assess({ suit: await m(servers), caps: CAPS, ambient: inventory([]), args, cwd: outsideDir() });
+      const ok = await assess(["a: {command: node, env: {K: '${S}'}}", "b: {command: node, env: {K: '${T}'}}"]);
+      expect(ok.skipped.map((x) => x.key)).toEqual(["mcp:b"]);
+      expect(ok.skipped[0].reason).toMatch(/K is already delivered/);
+
+      const cfg = ["-c", "shell_environment_policy.exclude=[]"];
+      const refused = await assess(["a: {command: node, env: {K: '${S}'}}"], cfg);
+      expect(refused.losses).toEqual([expect.objectContaining({ code: "permission-unenforced", waivable: false, message: expect.stringContaining("shell_environment_policy") })]);
+      // With nothing delivered the caller's own shell policy is theirs to set.
+      expect((await assess(["a: {command: node}"], cfg)).losses).toEqual([]);
+    });
   });
 
   it("a stdio server without a launch entry refuses to compile", async () => {
@@ -251,6 +354,48 @@ describe("materializeCodexHome", () => {
     expect(fs.lstatSync(auth).isSymbolicLink()).toBe(true);
     expect(fs.realpathSync(auth)).toBe(fs.realpathSync(path.join(user, "auth.json")));
     expect(fs.readFileSync(path.join(home, "config.toml"), "utf8")).not.toContain("secret");
+  });
+
+  describe("keeping delivered values out of the shell tool (XO-522)", () => {
+    let k = 0;
+    async function delivering(): Promise<string> {
+      const id = `dl${k++}`;
+      const i = await input({ [id]: { yaml: "mcp:\n  files: {command: node, env: {API_KEY: '${SRC}'}}\n  docs: {type: http, url: 'https://x.test/mcp', headers: {Authorization: 'Bearer ${TOK}'}}\n", skills: {} } }, id);
+      return compiled(i).artifactDir;
+    }
+    const base = (dir: string, userConfig: string): Record<string, unknown> => {
+      const user = userHome({ "config.toml": userConfig, "auth.json": "{}" });
+      const home = materializeCodexHome({ artifactDir: dir, sessionHome: path.join(outsideDir(), "s"), cwd: outsideDir(), userCodexHome: user });
+      return readToml(path.join(home, "config.toml"));
+    };
+    const NAMES = ["API_KEY", "STRONGSUIT_MCP_DOCS_TOKEN"];
+
+    it("with no policy of the owner's, adds an exact-name exclude list", async () => {
+      expect(base(await delivering(), "").shell_environment_policy).toEqual({ exclude: NAMES });
+    });
+
+    it("with the owner's legacy exclude list, appends to it and keeps their other settings", async () => {
+      const policy = base(await delivering(), '[shell_environment_policy]\ninherit = "core"\nexclude = ["OWNER_*", "api_key"]\n').shell_environment_policy;
+      // `api_key` is already there (names match without regard to case): only the other is added.
+      expect(policy).toEqual({ inherit: "core", exclude: ["OWNER_*", "api_key", "STRONGSUIT_MCP_DOCS_TOKEN"] });
+    });
+
+    it("with the owner's filters table, adds to it and writes no exclude list (0.173.0 forbids both)", async () => {
+      const policy = base(await delivering(), '[shell_environment_policy.filters]\nOWNER_ONLY = "exclude"\nAPI_KEY = "include"\n').shell_environment_policy;
+      expect(policy).toEqual({ filters: { OWNER_ONLY: "exclude", API_KEY: "exclude", STRONGSUIT_MCP_DOCS_TOKEN: "exclude" } });
+    });
+
+    it("the suit's profile holds no shell policy: a profile over the base would replace the owner's list", async () => {
+      const dir = await delivering();
+      const profile = fs.readdirSync(path.join(dir, "home")).find((f) => f.endsWith(".config.toml"))!;
+      expect(readToml(path.join(dir, "home", profile)).shell_environment_policy).toBeUndefined();
+    });
+
+    it("with nothing delivered the owner's policy is carried as it is", async () => {
+      const { dir } = await artifact();
+      expect(base(dir, '[shell_environment_policy]\nexclude = ["X"]\n').shell_environment_policy).toEqual({ exclude: ["X"] });
+      expect(base(dir, "").shell_environment_policy).toBeUndefined();
+    });
   });
 
   it("is repeatable for resume: keeps sessions, replaces the profile and skills of an older revision", async () => {
