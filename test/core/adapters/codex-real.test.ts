@@ -18,8 +18,9 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { codexAdapter } from "../../../src/core/adapters/codex/index.js";
 import { generatedHome } from "../../../src/core/adapters/codex/compile.js";
 import { versionRow } from "../../../src/core/adapters/versions.js";
+import { resolveSecretEnv, systemSecretReader } from "../../../src/core/launch/secret-file.js";
 import { prepare } from "../../../src/core/prepare.js";
 import { readToml, writeToml, type TomlTable } from "../../../src/core/toml.js";
 import { fakeResolver, FIXTURE_SERVER_MJS, outsideDir, reviewedLocal, syntheticClaudeHome, useTempHome, writeLibraryFile } from "../helpers.js";
@@ -407,6 +409,142 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
     },
     T,
   );
+
+  describe("XO-522: ${…} values reach the servers and not the shell tool", () => {
+    const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+    const SRC = { files: "files-secret-value-91ac", token: "bearer-secret-value-5d02", team: "team-secret-value-77be" };
+
+    /** The generated home of a suit with a stdio server and an http server that both hold references; the values live only in the test's own environment. */
+    async function delivering(o: { userConfig?: string; markers: string; url: string }) {
+      setEnv({ XO_SRC_FILES: SRC.files, XO_SRC_TOKEN: SRC.token, XO_SRC_TEAM: SRC.team });
+      const w = await wear({
+        userConfig: o.userConfig,
+        extra: [
+          `  fix: {command: ${sq(process.execPath)}, args: [${sq(FIXTURE_SERVER_MJS)}, fix], env: {FIXTURE_MARKERS: ${sq(o.markers)}, FIXTURE_ENV_NAMES: 'XO_FIX_KEY', XO_FIX_KEY: '\${XO_SRC_FILES}'}}`,
+          `  hdr: {type: http, url: '${o.url}', headers: {Authorization: 'Bearer \${XO_SRC_TOKEN}', X-Team: 'team-\${XO_SRC_TEAM}'}}`,
+        ].join("\n"),
+      });
+      expect(w.inv.secretEnv).toBeDefined();
+      // What the launcher does at every launch and resume: resolve in memory, hand to the spawned process only.
+      const delivered = resolveSecretEnv(w.inv.secretEnv!, systemSecretReader());
+      return { w, delivered };
+    }
+
+    /** A loopback MCP endpoint that records what each request's `Authorization` and `X-Team` headers hash to. */
+    async function headerServer(): Promise<{ url: string; seen: { authorization?: string; team?: string }[] }> {
+      const seen: { authorization?: string; team?: string }[] = [];
+      const server = http.createServer((req, res) => {
+        const h = (n: string) => (typeof req.headers[n] === "string" ? sha(req.headers[n] as string) : undefined);
+        seen.push({ authorization: h("authorization"), team: h("x-team") });
+        req.resume();
+        res.writeHead(404, { "content-type": "text/plain", connection: "close" });
+        res.end("no");
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      onTestFinished(() => {
+        server.closeAllConnections();
+        server.close();
+      });
+      return { url: `http://127.0.0.1:${(server.address() as { port: number }).port}/mcp`, seen };
+    }
+
+    it.skipIf(!codexRunnable)(
+      "the stdio server gets its variable from env_vars, and the http server's bearer token and header arrive under the generated names",
+      async () => {
+        const markers = path.join(outsideDir(), "markers.jsonl");
+        const record = path.join(outsideDir(), "requests.jsonl");
+        const modelUrl = await startRecorder(record);
+        const headers = await headerServer();
+        const { w, delivered } = await delivering({
+          markers,
+          url: headers.url,
+          userConfig: `model_provider = "rec"\n[model_providers.rec]\nname = "rec"\nbase_url = "${modelUrl}/v1"\nenv_key = "REC_KEY"\nrequest_max_retries = 0\nstream_max_retries = 0\n`,
+        });
+        // The profile names the variables and holds no value.
+        const profileText = fs.readFileSync(path.join(w.home, `${w.profile}.config.toml`), "utf8");
+        for (const v of Object.values(SRC)) expect(profileText).not.toContain(v);
+        expect(Object.keys(delivered).sort()).toEqual(["STRONGSUIT_MCP_HDR_HEADER_X_TEAM", "STRONGSUIT_MCP_HDR_TOKEN", "XO_FIX_KEY"]);
+
+        const env = codexEnv(w.home, { REC_KEY: "dummy", HTTP_PROXY: modelUrl, HTTPS_PROXY: modelUrl, NO_PROXY: "127.0.0.1,localhost", ...delivered });
+        const run = await codex([...w.inv.args, "exec", "--skip-git-repo-check", FIRST_TURN], w.work, env);
+
+        const started = fs.existsSync(markers) ? fs.readFileSync(markers, "utf8").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { name: string; envHashes: Record<string, string> }) : [];
+        expect(started.find((m) => m.name === "fix"), `the stdio server never started: ${run.stderr}`).toBeDefined();
+        expect(started.find((m) => m.name === "fix")!.envHashes).toEqual({ XO_FIX_KEY: sha(SRC.files) });
+        // Codex adds "Bearer " to bearer_token_env_var's value; the other header is the variable's value as it is.
+        expect(headers.seen.length, `the http server was never called: ${run.stderr}`).toBeGreaterThan(0);
+        expect(headers.seen[0]).toEqual({ authorization: sha(`Bearer ${SRC.token}`), team: sha(`team-${SRC.team}`) });
+      },
+      T,
+    );
+
+    /** The shell tool's environment: `codex sandbox` runs a command with the profile's shell_environment_policy. No model runs. */
+    async function shellEnv(w: Worn, delivered: Record<string, string>): Promise<string> {
+      // The `${…}` sources are the owner's own variables, visible to anything they run; the check is on the delivered names.
+      const env = codexEnv(w.home, { XO_OWNER_ONLY: "owner-only-value", ...delivered });
+      for (const k of Object.keys(env)) if (k.startsWith("XO_SRC_")) delete env[k];
+      const run = await codex(["sandbox", "-p", w.profile, "--", "/usr/bin/env"], w.work, env);
+      expect(run.status, run.stderr).toBe(0);
+      return run.stdout;
+    }
+
+    it.skipIf(!codexRunnable)(
+      "control and check: the shell tool's environment lacks the delivered variables and the owner's own excluded one; without the exclusion it has them",
+      async () => {
+        const { w, delivered } = await delivering({ markers: path.join(outsideDir(), "m"), url: "http://127.0.0.1:9/mcp", userConfig: '[shell_environment_policy]\nexclude = ["XO_OWNER_ONLY"]\n' });
+        // --strict-config takes the generated home with the policy in its base.
+        const strict = await codex(["--strict-config", "-p", w.profile], w.work, codexEnv(w.home));
+        expect(strict.stderr).toContain("stdin is not a terminal");
+        expect(strict.stderr).not.toContain("unknown configuration field");
+
+        const out = await shellEnv(w, delivered);
+        expect(out).toContain("PATH=");
+        for (const name of Object.keys(delivered)) expect(out).not.toMatch(new RegExp(`^${name}=`, "m"));
+        for (const v of Object.values(delivered)) expect(out).not.toContain(v);
+        expect(out).not.toContain("XO_OWNER_ONLY=");
+
+        // Control: take the delivered names out of the base policy and the shell has them.
+        const base = readToml(path.join(w.home, "config.toml")) as { shell_environment_policy: { exclude: string[] } };
+        expect(base.shell_environment_policy.exclude).toEqual(["XO_OWNER_ONLY", ...Object.keys(delivered).sort()]);
+        fs.writeFileSync(path.join(w.home, "config.toml"), writeToml({ ...base, shell_environment_policy: { exclude: ["XO_OWNER_ONLY"] } } as TomlTable));
+        const open = await shellEnv(w, delivered);
+        expect(open).toContain("XO_FIX_KEY=");
+        expect(open).toContain(`STRONGSUIT_MCP_HDR_TOKEN=${SRC.token}`);
+      },
+      T,
+    );
+
+    it.skipIf(!codexRunnable)(
+      "an owner who uses the filters form keeps their own entry and gets the delivered names added in that form",
+      async () => {
+        const { w, delivered } = await delivering({ markers: path.join(outsideDir(), "m"), url: "http://127.0.0.1:9/mcp", userConfig: '[shell_environment_policy.filters]\nXO_OWNER_ONLY = "exclude"\n' });
+        const strict = await codex(["--strict-config", "-p", w.profile], w.work, codexEnv(w.home));
+        expect(strict.stderr).toContain("stdin is not a terminal");
+        expect(strict.stderr).not.toContain("unknown configuration field");
+        const out = await shellEnv(w, delivered);
+        expect(out).toContain("PATH=");
+        for (const name of Object.keys(delivered)) expect(out).not.toMatch(new RegExp(`^${name}=`, "m"));
+        expect(out).not.toContain("XO_OWNER_ONLY=");
+      },
+      T,
+    );
+
+    it.skipIf(!codexRunnable)(
+      "canary: a profile's shell policy over the base replaces the owner's exclusions instead of adding to them (why the names go in the base)",
+      async () => {
+        const { w, delivered } = await delivering({ markers: path.join(outsideDir(), "m"), url: "http://127.0.0.1:9/mcp", userConfig: '[shell_environment_policy]\nexclude = ["XO_OWNER_ONLY"]\n' });
+        const file = path.join(w.home, `${w.profile}.config.toml`);
+        fs.writeFileSync(file, `${fs.readFileSync(file, "utf8")}\n[shell_environment_policy]\nexclude = ["XO_FIX_KEY"]\n`);
+        // Keep the base without the delivered names, as a profile-only design would.
+        const base = readToml(path.join(w.home, "config.toml")) as TomlTable;
+        fs.writeFileSync(path.join(w.home, "config.toml"), writeToml({ ...base, shell_environment_policy: { exclude: ["XO_OWNER_ONLY"] } }));
+        const out = await shellEnv(w, delivered);
+        expect(out).not.toContain("XO_FIX_KEY=");
+        expect(out, "Codex now merges the lists: the base form isn't needed any more").toContain("XO_OWNER_ONLY=");
+      },
+      T,
+    );
+  });
 
   it.skipIf(!codexRunnable)(
     "XO-521: --strict-config accepts the locked features and the update switch, and the profile's features beat the base config's",

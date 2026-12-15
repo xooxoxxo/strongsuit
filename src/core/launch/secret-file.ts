@@ -96,6 +96,30 @@ export function writeSecretFile(file: string, json: unknown, reader: SecretReade
 }
 
 /**
+ * The environment a launch delivers to the harness (`Invocation.secretEnv`):
+ * each template resolved, in memory. A missing reference throws
+ * `MissingSecretError` (naming each), and a remote url that isn't https
+ * `InsecureUrlError`, as `writeSecretFile` does; nothing is written.
+ */
+export function resolveSecretEnv(secretEnv: { env: Record<string, string>; urls: Record<string, string> }, reader: SecretReader): Record<string, string> {
+  const missing: string[] = [];
+  const out: Record<string, string> = {};
+  for (const [name, template] of Object.entries(secretEnv.env)) {
+    try {
+      out[name] = resolveSecretValue(template, reader);
+    } catch (err) {
+      if (!(err instanceof MissingSecretError)) throw err;
+      missing.push(...err.refs);
+    }
+  }
+  if (missing.length > 0) throw new MissingSecretError([...new Set(missing)]);
+  for (const [server, url] of Object.entries(secretEnv.urls)) {
+    if (!allowedUrl(url)) throw new InsecureUrlError(server);
+  }
+  return out;
+}
+
+/**
  * Secrets from this machine: env from `process.env`; keychain items through
  * `security find-generic-password -w` (macOS) or `secret-tool lookup`
  * (Linux), run through `runTool`. Anything that doesn't answer is missing.

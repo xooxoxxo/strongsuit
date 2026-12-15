@@ -24,7 +24,7 @@ import { MissingSecretError } from "../manifest/secrets.js";
 import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
 import { TomlSyntaxError } from "../toml.js";
-import { InsecureUrlError, sweepStaleSecretFiles, systemSecretReader, writeSecretFile } from "./secret-file.js";
+import { InsecureUrlError, resolveSecretEnv, sweepStaleSecretFiles, systemSecretReader, writeSecretFile } from "./secret-file.js";
 import { recordSession, removeSessionRecord, sessionById, sessionHome, type SessionRecord } from "./sessions.js";
 
 export interface LaunchOptions {
@@ -254,12 +254,24 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
 
   const guard = guardSignals();
   const secretPath = inv.secretFile?.path;
+  // What is spawned: `inv`, plus the delivered values once resolved (in memory only, again at every launch and resume).
+  let spawnInv = inv;
   let record: SessionRecord | undefined;
   let spawned = false;
   try {
     if (inv.secretFile !== undefined) {
       try {
         writeSecretFile(inv.secretFile.path, inv.secretFile.json, systemSecretReader());
+      } catch (err) {
+        dropNewHome();
+        if (err instanceof MissingSecretError || err instanceof InsecureUrlError) return { kind: "not-launched", reason: "invalid", details: [err.message] };
+        throw err;
+      }
+    }
+
+    if (inv.secretEnv !== undefined) {
+      try {
+        spawnInv = { ...inv, env: { ...inv.env, ...resolveSecretEnv(inv.secretEnv, systemSecretReader()) } };
       } catch (err) {
         dropNewHome();
         if (err instanceof MissingSecretError || err instanceof InsecureUrlError) return { kind: "not-launched", reason: "invalid", details: [err.message] };
@@ -286,7 +298,7 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
       return { kind: "exited", code: signalCode(early) };
     }
     try {
-      const code = await runChild(inv, spawnImpl, guard, (pid) => {
+      const code = await runChild(spawnInv, spawnImpl, guard, (pid) => {
         spawned = true;
         recordSession({ ...record!, pid });
       });

@@ -10,10 +10,11 @@
  *   `FAKE_CODEX_THREAD` sets the id; `FAKE_CODEX_SECOND` adds a later rollout
  *   with that id. `FAKE_CODEX_REPLACE_AUTH` replaces the `auth.json` link with
  *   a plain file, as a token refresh might. One JSON line
- *   `{ argv, cwd, env }` is appended to `FAKE_CODEX_LOG`; exit
- *   `FAKE_CODEX_EXIT` (default 0).
+ *   `{ argv, cwd, env }` is appended to `FAKE_CODEX_LOG`, where `env.hashes`
+ *   holds the sha256 of each variable named in `FAKE_CODEX_ENV_NAMES` (a comma
+ *   list) that is set, never a value; exit `FAKE_CODEX_EXIT` (default 0).
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -50,6 +51,11 @@ if (env.FAKE_CODEX_REPLACE_AUTH) {
 }
 if (env.FAKE_CODEX_LOG) {
   const seen = { CODEX_HOME: home, STRONGSUIT_SESSION_ID: env.STRONGSUIT_SESSION_ID, STRONGSUIT_SUIT: env.STRONGSUIT_SUIT };
+  const hashes = {};
+  for (const n of (env.FAKE_CODEX_ENV_NAMES ?? "").split(",")) {
+    if (n !== "" && env[n] !== undefined) hashes[n] = createHash("sha256").update(env[n]).digest("hex");
+  }
+  if (Object.keys(hashes).length > 0) seen.hashes = hashes;
   fs.appendFileSync(env.FAKE_CODEX_LOG, `${JSON.stringify({ argv, cwd: process.cwd(), env: seen })}\n`);
 }
 process.exit(Number(env.FAKE_CODEX_EXIT ?? 0));

@@ -8,11 +8,12 @@
  * `suit resume` back into the same home and thread.
  */
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { suitsDir } from "../../../src/core/home.js";
+import { strongsuitHome, suitsDir } from "../../../src/core/home.js";
 import { sessionHome, sessionsFor } from "../../../src/core/launch/sessions.js";
 import { readToml, type TomlTable } from "../../../src/core/toml.js";
 import { outsideDir, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile } from "../helpers.js";
@@ -42,6 +43,15 @@ function withFakeCodex(): { logFile: string } {
   process.env.PATH = `${dir}${path.delimiter}${process.env.PATH ?? ""}`;
   process.env.FAKE_CODEX_LOG = logFile;
   return { logFile };
+}
+
+/** Every regular file under `dir`, links not followed. */
+function listFiles(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) return listFiles(p);
+    return e.isFile() ? [p] : [];
+  });
 }
 
 describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => {
@@ -87,20 +97,18 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
           "rules: [style]",
           "mcp:",
           "  files: {command: node, args: [--stdio]}",
-          "  keyed: {type: http, url: 'https://keyed.example.test/mcp', headers: {Authorization: 'Bearer ${KEYED_TOKEN}'}}",
           "  stream: {type: sse, url: 'https://stream.example.test/sse'}",
           "permissions: {filesystem: read-only, shell: prompt}",
           "",
         ].join("\n"),
       );
 
-      // First run: one prompt. The two servers Codex can't be given are named.
+      // First run: one prompt. The server Codex can't be given is named.
       const first = await runCli(["run", "coding", "codex"], { tty: true, answers: [true] });
       expect(first.code, first.stderr).toBe(0);
       expect(first.prompts).toHaveLength(1);
       // The banner counts only what launches.
       expect(first.stderr).toContain("+1 skills +1 MCP");
-      expect(first.stderr).toContain("mcp:keyed: secret references can't be delivered on codex yet");
       expect(first.stderr).toContain("mcp:stream: sse transport isn't supported on codex");
 
       // The owner's rules are carried and listed as active; their AGENTS.md and hooks are neither.
@@ -142,6 +150,101 @@ describe.skipIf(process.platform === "win32")("a codex suit, end to end", () => 
       expect(calls()[1].env.CODEX_HOME).toBe(generated);
       expect(fs.readFileSync(path.join(userCodex, "config.toml"), "utf8")).toBe(ownerConfig);
       expect(fs.readdirSync(userCodex).sort()).toEqual(["AGENTS.md", "auth.json", "config.toml", "hooks.json", "rules"]);
+    },
+    T,
+  );
+
+  it(
+    "delivers ${…} values to the servers through Codex's environment only: never on disk, resolved again on resume, a missing one blocks the launch",
+    async () => {
+      keepEnv();
+      const prevCwd = process.cwd();
+      process.chdir(outsideDir());
+      onTestFinished(() => process.chdir(prevCwd));
+      const home = syntheticClaudeHome({ ".codex/auth.json": "{}" });
+      const userCodex = path.join(home, ".codex");
+      fs.writeFileSync(path.join(userCodex, "config.toml"), '[shell_environment_policy]\nexclude = ["OWNER_ONLY"]\n');
+      process.env.CODEX_HOME = userCodex;
+      const { logFile } = withFakeCodex();
+      process.env.FAKE_CODEX_ENV_NAMES = "FILES_KEY,STRONGSUIT_MCP_KEYED_TOKEN,STRONGSUIT_MCP_KEYED_HEADER_X_TEAM";
+      onTestFinished(() => {
+        delete process.env.FAKE_CODEX_ENV_NAMES;
+        delete process.env.FILES_KEY;
+        delete process.env.KEYED_TOKEN;
+        delete process.env.TEAM;
+      });
+      const calls = () =>
+        fs
+          .readFileSync(logFile, "utf8")
+          .split("\n")
+          .filter((l) => l !== "")
+          .map((l) => JSON.parse(l) as { argv: string[]; env: { hashes?: Record<string, string> } });
+      const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+
+      await reviewedLocal(
+        "keyed",
+        [
+          "mcp:",
+          "  files: {command: node, args: [--stdio], env: {FILES_KEY: '${FILES_KEY}', MODE: plain}}",
+          "  keyed: {type: http, url: 'https://keyed.example.test/mcp', headers: {Authorization: 'Bearer ${KEYED_TOKEN}', X-Team: 'team-${TEAM}'}}",
+          "permissions: {filesystem: read-only, shell: prompt}",
+          "",
+        ].join("\n"),
+        {},
+      );
+
+      // A value that can't be read blocks the launch, as on Claude: nothing runs and no session is recorded.
+      const blocked = await runCli(["run", "keyed", "codex", "--no-input"]);
+      expect(blocked.code, blocked.stderr).not.toBe(0);
+      expect(blocked.stderr).toMatch(/missing secrets?: .*\$\{FILES_KEY\}/);
+      expect(fs.existsSync(logFile)).toBe(false);
+      expect(sessionsFor(process.cwd())).toEqual([]);
+
+      process.env.FILES_KEY = "files-key-value-1";
+      process.env.KEYED_TOKEN = "keyed-token-value-1";
+      process.env.TEAM = "red";
+      const first = await runCli(["run", "keyed", "codex", "--no-input"]);
+      expect(first.code, first.stderr).toBe(0);
+      expect(first.stderr).toContain("+0 skills +2 MCP");
+      const seen = calls()[0].env.hashes;
+      expect(seen).toEqual({
+        FILES_KEY: sha("files-key-value-1"),
+        STRONGSUIT_MCP_KEYED_TOKEN: sha("keyed-token-value-1"),
+        STRONGSUIT_MCP_KEYED_HEADER_X_TEAM: sha("team-red"),
+      });
+
+      // The profile names the variables; no value is in any file strongsuit or Codex keeps for the session, or on its output.
+      const [rec] = sessionsFor(process.cwd());
+      const generated = path.join(sessionHome(rec.id), "codex-home");
+      const doc = readToml(path.join(generated, `${rec.artifactKey.slice(0, 12)}.config.toml`)) as { mcp_servers: Record<string, TomlTable> };
+      expect(doc.mcp_servers.files).toMatchObject({ env: { MODE: "plain" }, env_vars: ["FILES_KEY"] });
+      expect(doc.mcp_servers.keyed).toMatchObject({ bearer_token_env_var: "STRONGSUIT_MCP_KEYED_TOKEN", env_http_headers: { "X-Team": "STRONGSUIT_MCP_KEYED_HEADER_X_TEAM" } });
+      expect(readToml(path.join(generated, "config.toml")).shell_environment_policy).toEqual({
+        exclude: ["OWNER_ONLY", "FILES_KEY", "STRONGSUIT_MCP_KEYED_HEADER_X_TEAM", "STRONGSUIT_MCP_KEYED_TOKEN"],
+      });
+      const values = ["files-key-value-1", "keyed-token-value-1", "team-red"];
+      for (const dir of [strongsuitHome(), userCodex]) {
+        for (const file of listFiles(dir)) {
+          const text = fs.readFileSync(file, "utf8");
+          for (const v of values) expect(text.includes(v), `${file} holds a delivered value`).toBe(false);
+        }
+      }
+      for (const v of values) expect(first.stderr + first.stdout).not.toContain(v);
+
+      // Resume resolves again: a changed value is the one Codex gets.
+      process.env.KEYED_TOKEN = "keyed-token-value-2";
+      const resumed = await runCli(["resume", "--no-input"]);
+      expect(resumed.code, resumed.stderr).toBe(0);
+      expect(calls()[1].env.hashes?.STRONGSUIT_MCP_KEYED_TOKEN).toBe(sha("keyed-token-value-2"));
+      for (const file of listFiles(strongsuitHome())) expect(fs.readFileSync(file, "utf8").includes("keyed-token-value-2"), file).toBe(false);
+
+      // Gone on a later resume: blocked again, and nothing new runs.
+      delete process.env.KEYED_TOKEN;
+      const before = calls().length;
+      const gone = await runCli(["resume", "--no-input"]);
+      expect(gone.code).not.toBe(0);
+      expect(gone.stderr).toContain("${KEYED_TOKEN}");
+      expect(calls()).toHaveLength(before);
     },
     T,
   );

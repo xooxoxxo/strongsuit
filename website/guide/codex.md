@@ -30,9 +30,18 @@ Each conversation gets its own generated `CODEX_HOME` in the strongsuit home. Yo
 
 `inherit: ambient` keeps your MCP servers, plugins and `~/.agents` skills instead of hiding them.
 
+## Secrets for MCP servers
+
+A `${…}` reference in a stdio server's `env` or an http server's `headers` is resolved at every launch and resume, on your machine, and handed to Codex through its environment. Nothing resolved is written to disk. A reference that can't be read blocks the launch, as on Claude.
+
+- A stdio `env` value reaches the server under the same name. Two servers that need the same name for different values: the second is skipped and named at launch.
+- `Authorization: Bearer ${…}` on an http server is passed as the bearer token; any other header holding a reference is passed as an environment-sourced header.
+- A name Codex or strongsuit sets itself (`CODEX_*`, `OPENAI_*`, `STRONGSUIT_*`, `PATH`, `HOME`) can't carry a secret: that server is skipped.
+- The delivered variables are kept out of the shell tool's environment, through your `shell_environment_policy` in the generated home (in the `exclude` list, or in `filters` if that is what you use). A trusted project's `.codex/config.toml` that sets `shell_environment_policy`, or `-c shell_environment_policy…`, is refused while the suit delivers a secret. The variable a reference reads from (`${MY_TOKEN}`) is your own, and stays as visible as it is without the suit.
+
 ## What a suit can't carry yet
 
-- **MCP servers with secret references** (`${…}`) are skipped. strongsuit has no way to deliver the secret to Codex yet.
+- **MCP servers with a secret reference** (`${…}`) in `command`, `args`, `cwd` or `url` are skipped. Put the reference in a stdio server's `env` or an http server's `headers` instead.
 - **`sse` and `ws` MCP servers** are skipped. Codex has stdio and streamable HTTP.
 - **Hooks.** A suit with a required hook doesn't launch without `--allow-degraded-security <digest>`. An optional hook is skipped.
 - **Commands and agents** are skipped.

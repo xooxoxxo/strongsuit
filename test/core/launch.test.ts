@@ -17,7 +17,7 @@ import { CLAUDE_OPTIONAL_FLAGS, CLAUDE_REQUIRED_FLAGS, helpFlags } from "../../s
 import { runTool } from "../../src/core/adapters/run-tool.js";
 import { strongsuitHome } from "../../src/core/home.js";
 import { launchSuit, type LaunchOptions } from "../../src/core/launch/run.js";
-import { InsecureUrlError, writeSecretFile } from "../../src/core/launch/secret-file.js";
+import { InsecureUrlError, resolveSecretEnv, writeSecretFile } from "../../src/core/launch/secret-file.js";
 import { latestSessionFor, recordSession, sessionById, sessionsFor, type SessionRecord } from "../../src/core/launch/sessions.js";
 import { MissingSecretError, type SecretReader } from "../../src/core/manifest/secrets.js";
 import { FAKE_CLAUDE_MJS, FIXTURE_SERVER_MJS, outsideDir, reviewedLocal, syntheticClaudeHome, useTempHome, withFakeClaudeOnPath } from "./helpers.js";
@@ -182,6 +182,36 @@ describe("writeSecretFile", () => {
       }
       expect(fs.existsSync(file)).toBe(false);
     }
+  });
+});
+
+describe("resolveSecretEnv", () => {
+  const reader = (env: Record<string, string>): SecretReader => ({ env: (n) => env[n], keychain: (s, a) => env[`${s}/${a ?? ""}`] });
+
+  it("resolves each template into a value, in memory", () => {
+    const out = resolveSecretEnv({ env: { A: "${K}", B: "pre-${keychain:svc/me}" }, urls: {} }, reader({ K: "v1", "svc/me": "v2" }));
+    expect(out).toEqual({ A: "v1", B: "pre-v2" });
+  });
+
+  it("a missing reference throws MissingSecretError naming each, and no value", () => {
+    let err: unknown;
+    try {
+      resolveSecretEnv({ env: { A: "${HAS}", B: "${GONE_1}", C: "${GONE_2}" }, urls: {} }, reader({ HAS: "topsecretvalue" }));
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(MissingSecretError);
+    expect((err as MissingSecretError).refs.sort()).toEqual(["${GONE_1}", "${GONE_2}"]);
+    expect((err as Error).message).not.toContain("topsecretvalue");
+  });
+
+  it("a remote url that isn't https is refused, naming the server and never the url", () => {
+    const run = (url: string) => resolveSecretEnv({ env: { T: "${K}" }, urls: { api: url } }, reader({ K: "kv" }));
+    expect(run("https://api.example.test/mcp")).toEqual({ T: "kv" });
+    expect(run("http://127.0.0.1:9/mcp")).toEqual({ T: "kv" });
+    expect(() => run("http://api.example.test/mcp")).toThrow(InsecureUrlError);
+    expect(() => run("http://api.example.test/mcp")).toThrow(/'api'/);
+    expect(() => run("http://api.example.test/mcp")).not.toThrow(/api\.example\.test/);
   });
 });
 
