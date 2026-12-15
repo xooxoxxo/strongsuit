@@ -22,6 +22,8 @@ afterEach(() => {
 
 const AV = codexAdapter().adapterVersion;
 const CAPS = codexCaps("interactive");
+/** Features every suit turns off (XO-521): ChatGPT connectors, install suggestions, MCP installs a skill asks for. */
+const LOCKED = { apps: false, tool_suggest: false, skill_mcp_dependency_install: false };
 const ALPHA = "---\nname: alpha\ndescription: Alpha skill\n---\nDo alpha.\n";
 
 function inventory(items: AmbientItem[]): AmbientInventory {
@@ -133,7 +135,7 @@ describe("codex compile", () => {
     expect(full.doc.sandbox_workspace_write).toEqual({ network_access: true });
     const ws = await one("{filesystem: workspace-write, shell: deny}");
     expect(ws.args).toEqual(["-s", "workspace-write"]);
-    expect(ws.doc.features).toEqual({ shell_tool: false });
+    expect(ws.doc.features).toEqual({ ...LOCKED, shell_tool: false });
     expect(ws.doc.approval_policy).toBeUndefined();
     // Web search is network access: a denied network turns it off (H2). No warn note stands in for the loss.
     expect(ws.doc.web_search).toBeUndefined();
@@ -144,6 +146,18 @@ describe("codex compile", () => {
     const none = await one("{}");
     expect(none.args).toEqual([]);
     expect(none.doc.sandbox_workspace_write).toBeUndefined();
+  });
+
+  it.each([
+    ["no permissions", "skills: []\n"],
+    ["permissions that allow", "permissions: {filesystem: full, network: allow, shell: allow}\n"],
+    ["inherit: ambient", "inherit: ambient\nskills: []\n"],
+  ])("locks connectors, tool suggestions and skill MCP installs in every suit: %s (XO-521)", async (_n, yaml) => {
+    const i = await input({ s: { yaml, skills: {} } }, "s", { ambient: AMBIENT });
+    const doc = profileDoc(compiled(i).artifactDir, i);
+    expect(doc.features).toEqual(LOCKED);
+    // No update prompt in a generated home: it would offer `npm install -g` over a suit.
+    expect(doc.check_for_update_on_startup).toBe(false);
   });
 
   it("headless never records an approval policy", async () => {

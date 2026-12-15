@@ -55,7 +55,8 @@ type Prepared = Extract<PrepareResult, { ok: true }>;
  * - `wearing <suit>@<hash8> · claude <version> · +<n> skills +<n> MCP · ~<cost> tok`
  *   (the skills and servers that launch; `hash8` is the artifact key's start);
  * - `hidden from your <Claude|Codex> config: <n> skills, <n> MCP servers`, when
- *   compile hides any;
+ *   compile hides any, then `ChatGPT connectors` on Codex (always off, XO-521);
+ * - on Codex, the Folder access hint (an untrusted folder);
  * - each own-config line (`support.listed`, D8);
  * - each warning, and the untested-version note as `testedNote`.
  */
@@ -70,12 +71,18 @@ export function bannerLines(r: Prepared): string[] {
     `wearing ${escapeText(input.suit.resolved.id)}@${r.compiled.key.slice(0, 8)} · ${input.harness} ${escapeText(r.probe.version)} · +${skills} skills +${mcp} MCP · ${formatTokens(r.cost.tokens)}`,
   ];
 
+  const harnessName = input.harness === "codex" ? "Codex" : "Claude";
+  const hiddenParts: string[] = [];
   if (m.inherit !== "ambient") {
     const hidden = input.ambient.items.filter((it) => !it.builtin && hideableNow(it, input.caps));
     const hiddenSkills = hidden.filter((it) => it.surface === "skills").length;
     const hiddenMcp = hidden.filter((it) => it.surface === "mcp").length;
-    if (hiddenSkills + hiddenMcp > 0) lines.push(`hidden from your ${input.harness === "codex" ? "Codex" : "Claude"} config: ${hiddenSkills} skills, ${hiddenMcp} MCP servers`);
+    if (hiddenSkills + hiddenMcp > 0) hiddenParts.push(`${hiddenSkills} skills`, `${hiddenMcp} MCP servers`);
   }
+  // Every Codex suit turns the owner's ChatGPT connectors off (XO-521), whatever `inherit` says.
+  if (input.harness === "codex") hiddenParts.push("ChatGPT connectors");
+  if (hiddenParts.length > 0) lines.push(`hidden from your ${harnessName} config: ${hiddenParts.join(", ")}`);
+  if (input.harness === "codex") lines.push("Codex may show Folder access: press Enter (Open restricted); Esc opens Codex's Agent Command Center, Ctrl-C quits");
   for (const f of r.support.listed) lines.push(escapeText(f.message));
   for (const w of r.warnings) lines.push(escapeText(w));
   if (r.notes.some((n) => n.code === "untested-version")) {

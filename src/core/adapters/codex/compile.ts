@@ -31,6 +31,7 @@ import { copyTree } from "../claude/compile.js";
 import { offKeys } from "../claude/settings.js";
 import { LaunchRefusedError } from "../errors.js";
 import { runTool } from "../run-tool.js";
+import { LOCKED_FEATURES } from "./args.js";
 import { carriedSafety, chain, codexHomeDir, ownerRuleFiles, repoRoot, trusted } from "./inventory.js";
 
 const HOME_DIR = "home";
@@ -208,8 +209,12 @@ export function compileCodex(input: CompileInput, io: { writeDir: string; finalD
     // Codex searches the web by default (`cached`): that is network access too.
     if (p.network === "deny") doc.web_search = "disabled";
   }
-  if (p.shell === "deny") doc.features = { shell_tool: false };
-  else if (p.shell !== undefined && input.entryPoint !== "headless") doc.approval_policy = p.shell === "prompt" ? "on-request" : "never";
+  // Connectors, install suggestions and MCP installs by skills are off in every suit (XO-521). The profile layer beats the owner's base
+  // config (measured on 0.173.0), and a caller's `--enable`/`-c` for these is refused in args.ts.
+  doc.features = { ...Object.fromEntries(LOCKED_FEATURES.map((f) => [f, false])), ...(p.shell === "deny" ? { shell_tool: false } : {}) };
+  // A generated home never offers Codex's update prompt, which runs `npm install -g`.
+  doc.check_for_update_on_startup = false;
+  if (p.shell !== undefined && p.shell !== "deny" && input.entryPoint !== "headless") doc.approval_policy = p.shell === "prompt" ? "on-request" : "never";
   const suitServers = Object.keys(servers).filter((s) => servers[s].enabled !== false);
   // Under `inherit: ambient` the owner's servers are in the base config: the profile layers `disabled_tools` over them.
   const ownerServers = inherit ? input.ambient.items.flatMap((it) => (it.surface === "mcp" && it.hideBy?.startsWith("mcpEnabled:") ? [it.hideBy.slice("mcpEnabled:".length)] : [])) : [];

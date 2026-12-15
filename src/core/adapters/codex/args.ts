@@ -105,10 +105,22 @@ const REFUSED: Readonly<Record<string, string>> = {
   "--all": SESSION,
 };
 
+/**
+ * Features every suit's profile turns off (XO-521): ChatGPT connectors, install
+ * suggestions, and MCP servers a skill asks to install into the home. Like
+ * `shell_tool`, a caller can't turn them back on, whatever the suit says.
+ */
+export const LOCKED_FEATURES: readonly string[] = ["apps", "tool_suggest", "skill_mcp_dependency_install"];
+
+/** The key's segments as Codex reads a dotted path: trimmed, one pair of quotes dropped. */
+const segments = (key: string): string[] => key.split(".").map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2"));
+
 /** The config key a `-c` override sets, when the suit owns it. */
 function suitKey(override: string): string | undefined {
   const key = override.split("=")[0].trim();
   const top = key.split(".")[0].trim();
+  const [first, feature] = segments(key);
+  if (first === "features" && feature !== undefined && LOCKED_FEATURES.includes(feature)) return `features.${feature}`;
   if (top.startsWith("sandbox")) return top;
   if (["mcp_servers", "skills", "plugins", "projects", "profile", "profiles", "developer_instructions"].includes(top)) return top;
   if (["approval_policy", "approvals_reviewer", "default_permissions", "permissions"].includes(top)) return top;
@@ -134,7 +146,6 @@ const ALLOWED = new Set([
   "--sandbox",
   "--add-dir",
   "--ask-for-approval",
-  "--full-auto",
   "--search",
   "--no-alt-screen",
   "--no-daemon",
@@ -152,6 +163,9 @@ function refusal(t: CodexToken): ParsedArgs["refused"][number] | undefined {
   if (flag === "--sandbox" && t.value === "danger-full-access") return { arg: shown, message: `${shown} danger-full-access ${PERMISSIONS}` };
   if ((flag === "--enable" || flag === "--disable") && t.value === "shell_tool") {
     return { arg: shown, message: `${shown} shell_tool ${PERMISSIONS}` };
+  }
+  if (flag === "--enable" && t.value !== undefined && LOCKED_FEATURES.includes(t.value.trim())) {
+    return { arg: shown, message: `${shown} ${t.value.trim()} ${PROFILE}` };
   }
   const key = flag === "--config" && t.value !== undefined ? suitKey(t.value) : undefined;
   if (key !== undefined) return { arg: shown, message: `${shown} ${key} ${PROFILE}` };
@@ -199,8 +213,6 @@ export function wideningArgs(p: Permissions, args: string[]): string[] {
   };
   for (const t of codexTokens(args)) {
     if (t.flag === "--ask-for-approval" && t.value === "never" && p.shell === "prompt") widens("--ask-for-approval never", "shell");
-    else if (t.flag === "--full-auto" && p.shell === "prompt") widens("--full-auto", "shell");
-    else if (t.flag === "--full-auto" && p.filesystem !== undefined) widens("--full-auto", "filesystem");
     else if (t.flag === "--sandbox" && p.filesystem !== undefined) widens("--sandbox", "filesystem");
     else if (t.flag === "--add-dir" && p.filesystem !== undefined && p.filesystem !== "full") widens("--add-dir", "filesystem");
     else if (t.flag === "--search" && p.network === "deny") widens("--search", "network");

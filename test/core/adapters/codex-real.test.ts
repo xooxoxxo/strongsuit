@@ -175,6 +175,27 @@ const mcpEnabled = async (w: Worn): Promise<Record<string, boolean>> => {
   return Object.fromEntries((JSON.parse(run.stdout) as { name: string; enabled: boolean }[]).map((s) => [s.name, s.enabled]));
 };
 
+/** Whether the shell tool is in the prompt: `write_stdin` is listed only with it (measured on 0.173.0). */
+const shellToolOn = async (w: Worn, extra: string[] = []): Promise<boolean> => {
+  const run = await codex(["-p", w.profile, ...extra, "debug", "prompt-input"], w.work, codexEnv(w.home));
+  expect(run.status, run.stderr).toBe(0);
+  return run.stdout.includes("write_stdin");
+};
+
+const DRIVE_TUI = fileURLToPath(new URL("../e2e/drive-tui.py", import.meta.url));
+
+/** What Codex's TUI shows in its first seconds, run in a pseudo-terminal that types nothing. */
+async function tuiScreen(w: Worn): Promise<string> {
+  const child = spawn("python3", ["-I", DRIVE_TUI, w.work, "12", "-p", w.profile], { env: codexEnv(w.home), stdio: ["ignore", "pipe", "pipe"], timeout: CODEX_TIMEOUT, killSignal: "SIGKILL" });
+  let out = "";
+  child.stdout.on("data", (d) => (out += d));
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", resolve);
+  });
+  return out;
+}
+
 /** Takes the hiding out of the generated profile: no `skills.config`, and the excluded server enabled. */
 function withoutHiding(w: Worn): void {
   const file = path.join(w.home, `${w.profile}.config.toml`);
@@ -242,7 +263,7 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
     async () => {
       // prepare fails when the real validator refuses the profile.
       const w = await wear({ permissions: "{filesystem: workspace-write, network: allow, shell: deny}" });
-      expect(readToml(path.join(w.home, `${w.profile}.config.toml`)).features).toEqual({ shell_tool: false });
+      expect(readToml(path.join(w.home, `${w.profile}.config.toml`)).features).toMatchObject({ shell_tool: false, apps: false });
     },
     T,
   );
@@ -380,6 +401,44 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
       const open = await promptInput(w);
       expect(open).toContain(LINKED_DESC);
       expect(open).toContain(CODEX_REPO_DESC);
+    },
+    T,
+  );
+
+  it.skipIf(!codexRunnable)(
+    "XO-521: --strict-config accepts the locked features and the update switch, and the profile's features beat the base config's",
+    async () => {
+      // prepare fails when the real validator refuses the profile.
+      const w = await wear({ permissions: "{filesystem: read-only}" });
+      const profile = readToml(path.join(w.home, `${w.profile}.config.toml`));
+      expect(profile.features).toEqual({ apps: false, tool_suggest: false, skill_mcp_dependency_install: false });
+      expect(profile.check_for_update_on_startup).toBe(false);
+      // `apps` and the other two leave no trace in the prompt without a login, so the layering is measured on `shell_tool`:
+      // the profile's `features` table beats the owner's base config...
+      const file = path.join(w.home, `${w.profile}.config.toml`);
+      const doc = readToml(file);
+      fs.writeFileSync(file, writeToml({ ...doc, features: { ...(doc.features as TomlTable), shell_tool: false } }));
+      fs.appendFileSync(path.join(w.home, "config.toml"), "\n[features]\nshell_tool = true\n");
+      expect(await shellToolOn(w)).toBe(false);
+      // ...and a caller's --enable or -c beats the profile: why args.ts refuses them for the locked features.
+      expect(await shellToolOn(w, ["--enable", "shell_tool"])).toBe(true);
+      expect(await shellToolOn(w, ["-c", "features.shell_tool=true"])).toBe(true);
+    },
+    T,
+  );
+
+  it.skipIf(!codexRunnable)(
+    "XO-521: the TUI shows no update notice with check_for_update_on_startup = false (control: it does without)",
+    async () => {
+      const w = await wear({ permissions: "{filesystem: read-only}" });
+      // What Codex's background check leaves behind after a first launch: a newer version, so a later launch or resume would offer it.
+      fs.writeFileSync(path.join(w.home, "version.json"), JSON.stringify({ latest_version: "99.0.0", last_checked_at: new Date().toISOString(), dismissed_version: null }));
+      expect(await tuiScreen(w)).not.toMatch(/update (avail|now)/i);
+      const file = path.join(w.home, `${w.profile}.config.toml`);
+      const doc = readToml(file);
+      delete doc.check_for_update_on_startup;
+      fs.writeFileSync(file, writeToml(doc));
+      expect(await tuiScreen(w), "the control arm must see the notice, or this test proves nothing").toMatch(/update avail/i);
     },
     T,
   );
