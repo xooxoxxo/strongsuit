@@ -184,6 +184,9 @@ const shellToolOn = async (w: Worn, extra: string[] = []): Promise<boolean> => {
 
 const DRIVE_TUI = fileURLToPath(new URL("../e2e/drive-tui.py", import.meta.url));
 
+/** The update modal: "Update available · … 1. Update now (runs `npm install -g …`)". The screen text loses letters at cursor moves, so match loosely. */
+const UPDATE_MODAL = /updat\w*\s+avail|update now|npm install -g/i;
+
 /** What Codex's TUI shows in its first seconds, run in a pseudo-terminal that types nothing. */
 async function tuiScreen(w: Worn): Promise<string> {
   const child = spawn("python3", ["-I", DRIVE_TUI, w.work, "12", "-p", w.profile], { env: codexEnv(w.home), stdio: ["ignore", "pipe", "pipe"], timeout: CODEX_TIMEOUT, killSignal: "SIGKILL" });
@@ -193,7 +196,6 @@ async function tuiScreen(w: Worn): Promise<string> {
     child.once("error", reject);
     child.once("close", resolve);
   });
-  fs.writeSync(2, `TUI-SCREEN: ${out.slice(0, 1500)}\n`);
   return out;
 }
 
@@ -434,12 +436,12 @@ describe.skipIf(process.platform === "win32")("real codex check", () => {
       const w = await wear({ permissions: "{filesystem: read-only}" });
       // What Codex's background check leaves behind after a first launch: a newer version, so a later launch or resume would offer it.
       fs.writeFileSync(path.join(w.home, "version.json"), JSON.stringify({ latest_version: "99.0.0", last_checked_at: new Date().toISOString(), dismissed_version: null }));
-      expect(await tuiScreen(w)).not.toMatch(/update (avail|now)/i);
+      expect(await tuiScreen(w)).not.toMatch(UPDATE_MODAL);
       const file = path.join(w.home, `${w.profile}.config.toml`);
       const doc = readToml(file);
       delete doc.check_for_update_on_startup;
       fs.writeFileSync(file, writeToml(doc));
-      expect(await tuiScreen(w), "the control arm must see the notice, or this test proves nothing").toMatch(/update avail/i);
+      expect(await tuiScreen(w), "the control arm must see the notice, or this test proves nothing").toMatch(UPDATE_MODAL);
     },
     T,
   );
