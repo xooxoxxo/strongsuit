@@ -193,6 +193,7 @@ async function tuiScreen(w: Worn): Promise<string> {
     child.once("error", reject);
     child.once("close", resolve);
   });
+  fs.writeSync(2, `TUI-SCREEN: ${out.slice(0, 1500)}\n`);
   return out;
 }
 
