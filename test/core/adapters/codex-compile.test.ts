@@ -251,9 +251,12 @@ describe("codex compile", () => {
           key: mk({ env: { OPENAI_API_KEY: "${H}" } }),
           path: mk({ env: { PATH: "${H}" } }),
           ours: mk({ env: { STRONGSUIT_X: "${H}" } }),
+          ld: mk({ env: { LD_PRELOAD: "${H}" } }),
+          proxy: mk({ env: { https_proxy: "${H}" } }),
+          nodeopt: mk({ env: { NODE_OPTIONS: "${H}" } }),
           fine: mk({ env: { PLAIN: "x" } }),
         }),
-      ).toEqual([["cmd", "skip"], ["arg", "skip"], ["cwd", "skip"], ["url", "skip"], ["sse", "skip"], ["ws", "skip"], ["home", "skip"], ["key", "skip"], ["path", "skip"], ["ours", "skip"], ["fine", "ok"]]);
+      ).toEqual([["cmd", "skip"], ["arg", "skip"], ["cwd", "skip"], ["url", "skip"], ["sse", "skip"], ["ws", "skip"], ["home", "skip"], ["key", "skip"], ["path", "skip"], ["ours", "skip"], ["ld", "skip"], ["proxy", "skip"], ["nodeopt", "skip"], ["fine", "ok"]]);
     });
 
     it("nothing to deliver: an empty delivery file, no env_vars, and no shell policy in the base", async () => {

@@ -52,7 +52,11 @@ const hasRef = (v: string): boolean => v.includes("${");
  * the two every process needs. A suit that sets one of these from a secret
  * would change how Codex itself runs, not only the server.
  */
-const RESERVED_RE = /^(CODEX_|OPENAI_|STRONGSUIT_)|^(PATH|HOME)$/i;
+const RESERVED_RE = new RegExp(
+  "^(CODEX_|OPENAI_|STRONGSUIT_|LD_|DYLD_|NODE_|PYTHON|PERL|RUBY|SSL_CERT_|GIT_)" +
+    "|^(PATH|HOME|USER|SHELL|TMPDIR|BASH_ENV|ENV|IFS|GCONV_PATH|SSLKEYLOGFILE|HTTPS?_PROXY|ALL_PROXY|NO_PROXY)$",
+  "i",
+);
 
 const BEARER_RE = /^Bearer\s+/i;
 
