@@ -49,8 +49,14 @@ It prints the plan, then `copied <n>, skipped <n>, unreadable <n>, unresolved <n
 
 ## Suits
 
-### `suit new <name> [--skills a,b]`
-Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as one you made here, so its review is one batch. A skill that is not in the library but is in `~/.claude/skills/<skill>` is copied into the library (a copy, never a link) and named in the output. A skill in neither place exits 1 and names it; nothing is written. An existing suit exits 1 and names its file. Review the suit before its first run: `suit review <name>`.
+### `suit new <name> [--skills a,b] [--json]`
+Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as one you made here, so its review is one batch. A skill that is not in the library but is in `~/.claude/skills/<skill>` is copied into the library (a copy, never a link) and named in the output. A skill in neither place exits 1 and names it; nothing is written. An existing suit exits 1 and names its file. Review the suit before its first run: `suit review <name>`. With `--json` it prints `{"state":"ok","suit":"<name>"}` and nothing else (no "copied skill" lines); an error prints `{"state":"error","message":"…"}` and exits 1.
+
+### `suit rename <from> <to> [--json]`
+Renames `suits/<from>/` to `suits/<to>/`, keeping every file in it, and rewrites the `name` in `suit.yaml` (saving normalizes key order and drops YAML comments, as `suit edit` does). The suit's lock entry moves too and keeps its origin (`local` or `remote`); its pins and snapshot are dropped, so the suit needs `suit review <to>` again. Exits 1, changing nothing, when `<to>` exists, when another suit's `extends` names `<from>` (the message names those suits), when the suit is a link or a version 1 manifest, or when it does not exist. `--json` prints `{"state":"ok","from":"…","to":"…"}`, or the error document.
+
+### `suit delete <suit> [--json]`
+Removes `suits/<suit>/` and the suit's lock entry, so the name can be created again. The library is not touched; cached builds, snapshots and package copies stay until `suit prune`. Exits 1, changing nothing, when another suit's `extends` names it (the message names those suits), when the suit is a link, or when it does not exist. `--json` prints `{"state":"ok","suit":"…"}`, or the error document.
 
 ### `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
 Copies a directory, or a `.md` file for kinds other than skills, into `library/<kind>/<name>`. The default kind is `skills`, and a skill needs `SKILL.md`. It never moves or links: a link is copied from its target. A name already in the library exits 1.
@@ -107,7 +113,7 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 
 `added` and `removed` list the `kind:name` refs actually applied. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
-`--json` on `show`, `list`, `library`, `edit` and `status` prints one JSON document on stdout and nothing else.
+`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

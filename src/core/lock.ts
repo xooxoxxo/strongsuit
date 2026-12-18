@@ -418,3 +418,33 @@ export function recordRemoteOrigin(suit: string, source: string, ref?: string): 
     };
   });
 }
+
+/** Drops `suit`'s entry, if it has one (`suit delete`). Nothing else in the lock changes. */
+export function removeSuitLock(suit: string): void {
+  checkName(suit, "suit name", "<suit name>");
+  updateLock((lock) => {
+    if (Object.prototype.hasOwnProperty.call(lock.suits, suit)) delete lock.suits[suit];
+  });
+}
+
+/**
+ * Moves `from`'s entry to `to` (`suit rename`), keeping its origin and nothing
+ * else: the entry becomes the pre-review entry `recordLocalOrigin` writes
+ * (revision 0, no pins, no snapshot), because the pins, the manifest hash and
+ * the snapshot belong to the old name and the manifest, now named `to`, needs
+ * a review anyway. An entry whose origin is `unknown` is only dropped (it
+ * reads as unknown without one). Refuses when `to` already has an entry.
+ */
+export function renameSuitLock(from: string, to: string): void {
+  checkName(from, "suit name", "<suit name>");
+  checkName(to, "suit name", "<suit name>");
+  updateLock((lock) => {
+    const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(lock.suits, k);
+    if (has(to)) throw new Error(`lock entry for '${to}' already exists; remove it or pick another name`);
+    if (!has(from)) return;
+    const { origin } = lock.suits[from] as SuitLock;
+    delete lock.suits[from];
+    if (origin.kind === "unknown") return;
+    lock.suits[to] = { revision: 0, origin, sourceManifestHash: "", items: {}, deps: [], inactive: [] };
+  });
+}

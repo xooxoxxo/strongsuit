@@ -23,6 +23,7 @@ import { cmdNew } from "./commands/core/new.js";
 import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
 import { cmdEdit } from "./commands/core/edit.js";
+import { cmdDelete, cmdRename } from "./commands/core/rename-delete.js";
 import { cmdLibrary } from "./commands/core/library.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
@@ -52,7 +53,9 @@ const HELP = `
     $ suit <command> [args] [flags]
 
   ${chalk.bold("Suits")}
-    new <suit> [--skills a,b]   Create a suit (a skill only in ~/.claude/skills is copied into the library)
+    new <suit> [--skills a,b] [--json]   Create a suit (a skill only in ~/.claude/skills is copied into the library)
+    rename <from> <to> [--json]   Rename a suit; refused when another suit extends it
+    delete <suit> [--json]      Remove a suit (not the library); refused when another suit extends it
     import <path> [--as name] [--kind k]   Copy a skill dir (or a commands/agents/rules .md) into the library
     show <suit> [--json]        Components, review state, pins and what was left out
     list [--json]               Every suit with its origin and review state
@@ -85,7 +88,7 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/edit/status: print one JSON document
+    --json                    review/show/list/library/edit/new/rename/delete/status: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
@@ -233,8 +236,15 @@ export async function main(argv: string[]): Promise<number> {
       case "new": {
         requireArg(args[0], "suit name");
         const skills = splitList(cli.flags.skills);
-        return await cmdNew(args[0], skills === undefined ? {} : { skills });
+        return await cmdNew(args[0], { ...(skills === undefined ? {} : { skills }), json: cli.flags.json });
       }
+      case "rename":
+        requireArg(args[0], "suit name");
+        requireArg(args[1], "new suit name");
+        return await cmdRename(args[0], args[1], { json: cli.flags.json });
+      case "delete":
+        requireArg(args[0], "suit name");
+        return await cmdDelete(args[0], { json: cli.flags.json });
       case "tailor":
         requireArg(args[0], "suit name");
         await runTailor(args[0], {
