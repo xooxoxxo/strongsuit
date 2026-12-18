@@ -74,7 +74,23 @@ Every suit, with its origin (`local`, `remote`, `unknown`) and review state. Wit
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
 
-`--json` on `show`, `list` and `status` prints one JSON document on stdout and nothing else.
+### `suit library [--json]`
+Every item in the library (skills, commands, agents, rules), every skill in `~/.claude/skills` that is not in the library yet (`available`), and every MCP server name a suit defines. Each line shows the kind, the name and the suits that name it, or `-`. Works before the strongsuit home exists. A suit that cannot be loaded is skipped.
+
+`--json` prints:
+
+```json
+{
+  "items": [
+    { "kind": "skills", "name": "alpha", "description": "…", "state": "library", "suits": ["web"] }
+  ],
+  "mcp": [{ "name": "stitch", "suits": ["a", "b"] }]
+}
+```
+
+`kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. MCP entries carry the name and suits only, never the server's settings. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+`--json` on `show`, `list`, `library` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

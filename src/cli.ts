@@ -22,6 +22,7 @@ import { cmdReview } from "./commands/core/review.js";
 import { cmdNew } from "./commands/core/new.js";
 import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
+import { cmdLibrary } from "./commands/core/library.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
 import { cmdPrune } from "./commands/core/prune.js";
@@ -54,6 +55,7 @@ const HELP = `
     import <path> [--as name] [--kind k]   Copy a skill dir (or a commands/agents/rules .md) into the library
     show <suit> [--json]        Components, review state, pins and what was left out
     list [--json]               Every suit with its origin and review state
+    library [--json]            Every library item, skills only in ~/.claude/skills, and MCP server names, with the suits naming them
     status [--json]             The sessions 'suit run' started in this directory
     review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
@@ -81,7 +83,7 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/status: print one JSON document
+    --json                    review/show/list/library/status: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
@@ -187,6 +189,8 @@ export async function main(argv: string[]): Promise<number> {
         break;
       case "list":
         return await cmdList({ json: cli.flags.json });
+      case "library":
+        return await cmdLibrary({ json: cli.flags.json });
       case "prune":
         return cmdPrune({ dryRun: cli.flags.dryRun });
       case "legacy-list":
