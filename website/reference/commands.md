@@ -77,6 +77,8 @@ Review states, also used by `suit list`:
 ### `suit list [--json]`
 Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
 
+`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly" }] }`. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
+
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
 
