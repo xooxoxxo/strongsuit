@@ -90,7 +90,24 @@ Every item in the library (skills, commands, agents, rules), every skill in `~/.
 
 `kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. MCP entries carry the name and suits only, never the server's settings. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
 
-`--json` on `show`, `list`, `library` and `status` prints one JSON document on stdout and nothing else.
+### `suit edit <suit> [--add <kind:name>]... [--remove <kind:name>]... [--from <suit>] [--json]`
+Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `agents:x`, `rules:x` or `mcp:x`; repeat `--add` and `--remove` for several. Removes run before adds. The suit is read once and written once, so a failed edit changes nothing.
+
+- A skill that is only in `~/.claude/skills` is copied into the library first (the original stays), then added. Any other item must already be in the library.
+- Adding an item the suit already names, or gets through `extends`, changes nothing and adds a note (`skills:a already in base`). Removing an item only a parent gives exits 1: `skills:a comes from base; edit base`. Removing an item the suit does not have changes nothing and adds a note.
+- `--add mcp:<name> --from <suit>` copies that server entry from the other suit; without `--from`, or when that suit lacks the server, it exits 1. `--remove mcp:<name>` deletes the server. Server settings are never printed.
+- A read-only suit (a link, or a version 1 manifest) exits 1. If the file changed after `suit edit` read it, nothing is written and it exits 1 with a message containing `changed`; run it again. If the skill was copied and the save then fails, the library keeps the copy.
+- The edit leaves the suit needing review. Saving rewrites `suit.yaml` from the parsed manifest, so key order is normalized and YAML comments in a hand-written file are not kept. A run that changes nothing leaves the file untouched.
+
+`--json` prints:
+
+```json
+{ "state": "ok", "suit": "web", "added": ["skills:b"], "removed": ["skills:a"], "notes": [] }
+```
+
+`added` and `removed` list the `kind:name` refs actually applied. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
+
+`--json` on `show`, `list`, `library`, `edit` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

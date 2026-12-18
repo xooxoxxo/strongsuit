@@ -57,7 +57,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="new import show list library status run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
+  local commands="new import show list library edit status run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -134,6 +134,7 @@ _suit_completion() {
     'show:Show a suit'"'"'s components, review state and pins'
     'list:List suits with origin and review state'
     'library:Library items, available skills and MCP servers with their suits'
+    'edit:Add or remove items of a suit'
     'status:Sessions suit run started in this directory'
     'sets:Show defined sets and which one (if any) is active'
     'tailor:Edit a legacy suit'

@@ -22,6 +22,7 @@ import { cmdReview } from "./commands/core/review.js";
 import { cmdNew } from "./commands/core/new.js";
 import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
+import { cmdEdit } from "./commands/core/edit.js";
 import { cmdLibrary } from "./commands/core/library.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
@@ -56,6 +57,7 @@ const HELP = `
     show <suit> [--json]        Components, review state, pins and what was left out
     list [--json]               Every suit with its origin and review state
     library [--json]            Every library item, skills only in ~/.claude/skills, and MCP server names, with the suits naming them
+    edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
     review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
@@ -83,7 +85,7 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/status: print one JSON document
+    --json                    review/show/list/library/edit/status: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
@@ -97,7 +99,8 @@ const HELP = `
     --allow-young-deps        review: accept packages younger than 5 days
     --yes                     Approve reviewed components except code-executing ones
     --approve-code-execution  Legacy: also approve hooks and other code-executing components
-    --add a,b / --remove c    tailor: merge changes into the skill list
+    --add a,b / --remove c    tailor: merge changes into the skill list; edit: repeat the flag, one kind:name each
+    --from <suit>             edit: the suit an --add mcp:<name> copies the server from
     --project                 Legacy: operate on ./.claude/* instead of ~/.claude/*
 
   ${chalk.bold("Examples")}
@@ -142,8 +145,9 @@ export async function main(argv: string[]): Promise<number> {
         approveCodeExecution: { type: "boolean", default: false },
         continue: { type: "boolean", default: false },
         skills: { type: "string" },
-        add: { type: "string" },
-        remove: { type: "string" },
+        add: { type: "string", isMultiple: true },
+        remove: { type: "string", isMultiple: true },
+        from: { type: "string" },
         to: { type: "string" },
         short: { type: "boolean", default: false },
         dryRun: { type: "boolean", default: false },
@@ -191,6 +195,14 @@ export async function main(argv: string[]): Promise<number> {
         return await cmdList({ json: cli.flags.json });
       case "library":
         return await cmdLibrary({ json: cli.flags.json });
+      case "edit":
+        requireArg(args[0], "suit name");
+        return await cmdEdit(args[0], {
+          add: cli.flags.add ?? [],
+          remove: cli.flags.remove ?? [],
+          ...(cli.flags.from === undefined ? {} : { from: cli.flags.from }),
+          json: cli.flags.json,
+        });
       case "prune":
         return cmdPrune({ dryRun: cli.flags.dryRun });
       case "legacy-list":
@@ -227,8 +239,8 @@ export async function main(argv: string[]): Promise<number> {
         requireArg(args[0], "suit name");
         await runTailor(args[0], {
           skills: splitList(cli.flags.skills),
-          add: splitList(cli.flags.add) ?? [],
-          remove: splitList(cli.flags.remove) ?? [],
+          add: splitList(cli.flags.add?.join(",")) ?? [],
+          remove: splitList(cli.flags.remove?.join(",")) ?? [],
           ...legacyInput,
         });
         break;
