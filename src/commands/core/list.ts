@@ -2,27 +2,39 @@
  * `suit list [--json]` (plan Task 15): every suit, with its origin
  * (`local`, `remote`, `unknown`) and review state (`reviewState`).
  *
- * With `--json`, stdout holds `{ suits: [{ name, origin, review, state }] }`
- * and nothing else.
+ * With `--json`, stdout holds
+ * `{ suits: [{ name, origin, review, state, extends, readOnly }] }` and nothing
+ * else. `extends` is the manifest's `extends` list and `readOnly` is true for a
+ * v1 manifest or a linked suit dir. A suit that fails to load gets
+ * `extends: []` and `readOnly: true`.
  */
 
 import { defaultResolver } from "../../core/deps/resolve.js";
 import { originOf, readLockV2 } from "../../core/lock.js";
 import { escapeText } from "../../core/review/plan.js";
 import { reviewState } from "../../core/review/state.js";
-import { listSuitNames } from "../../core/suits.js";
+import { listSuitNames, loadSuitDoc } from "../../core/suits.js";
 import { err, EXIT, message, out } from "./format.js";
 import { reviewLabel } from "./show.js";
 
 export async function cmdList(o: { json?: boolean }): Promise<number> {
   const names = listSuitNames();
   const read = readLockV2();
-  const rows: { name: string; origin: string; review: string; state: string }[] = [];
+  const rows: { name: string; origin: string; review: string; state: string; extends: string[]; readOnly: boolean }[] = [];
   const shown: string[] = [];
   try {
     for (const name of names) {
       const rs = await reviewState(name, read, defaultResolver());
-      rows.push({ name, origin: originOf(read, name), review: reviewLabel(rs), state: rs.state });
+      let ext: string[] = [];
+      let readOnly = true;
+      try {
+        const doc = loadSuitDoc(name);
+        ext = [...(doc.manifest.extends ?? [])];
+        readOnly = doc.readOnly;
+      } catch {
+        // unloadable: keep extends [] and readOnly true
+      }
+      rows.push({ name, origin: originOf(read, name), review: reviewLabel(rs), state: rs.state, extends: ext, readOnly });
       shown.push(reviewLabel(rs, escapeText));
     }
   } catch (e) {

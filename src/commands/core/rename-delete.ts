@@ -1,0 +1,122 @@
+/**
+ * `suit rename <from> <to> [--json]` and `suit delete <suit> [--json]`.
+ *
+ * Both refuse a suit another suit `extends` (the message names those suits;
+ * a suit that fails to load is skipped) and a linked suit dir or suit.yaml
+ * (the target is not ours to move or remove). Delete removes `suits/<name>/`
+ * and the suit's lock entry only: the library is never touched, and cached
+ * builds, snapshots and package copies are left to `suit prune`.
+ *
+ * Rename moves the dir with one `renameSync`, then rewrites the manifest's
+ * `name` (loadSuitDoc requires it to match the dir) and moves the lock entry
+ * (origin kept, pins reset: see `renameSuitLock`). A failed step rolls the
+ * earlier ones back. `--json` prints one document on stdout, errors included
+ * (`{"state":"error","message"}`, exit 1).
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { lstatOrNull } from "../../fsutil.js";
+import { lockFilePath } from "../../core/home.js";
+import { LockUnreadableError, readLockV2, removeSuitLock, renameSuitLock } from "../../core/lock.js";
+import { checkName } from "../../core/manifest/types.js";
+import { escapeText } from "../../core/review/plan.js";
+import { listSuitNames, loadSuitDoc, saveSuitV2, suitFile } from "../../core/suits.js";
+import { err, EXIT, message, out } from "./format.js";
+
+class Refused extends Error {}
+
+const quoted = (names: string[]): string => names.map((n) => `'${n}'`).join(", ");
+
+/** The suits (other than `target`) whose `extends` names it. Suits that fail to load are skipped. */
+function extendedBy(target: string): string[] {
+  const out: string[] = [];
+  for (const n of listSuitNames()) {
+    if (n === target) continue;
+    try {
+      if (loadSuitDoc(n).manifest.extends.includes(target)) out.push(n);
+    } catch {
+      // unloadable: it cannot be said to extend anything
+    }
+  }
+  return out;
+}
+
+/** Checks that `name` is a plain, existing suit dir with a suit.yaml, and that nothing extends it. */
+function checkTarget(name: string, verb: string): void {
+  const file = suitFile(name);
+  const dir = path.dirname(file);
+  const st = lstatOrNull(dir);
+  if (st === null || lstatOrNull(file) === null) throw new Refused(`suit '${name}' not found`);
+  if (st.isSymbolicLink() || lstatOrNull(file)?.isSymbolicLink() === true) {
+    throw new Refused(`suit '${name}' is a link; ${verb} its target yourself`);
+  }
+  if (!st.isDirectory()) throw new Refused(`suit '${name}' is not a directory`);
+  const kids = extendedBy(name);
+  if (kids.length > 0) throw new Refused(`suit '${name}' is extended by ${quoted(kids)}; change their 'extends' first`);
+}
+
+function requireLockReadable(): void {
+  const read = readLockV2();
+  if (read.state === "unreadable") throw new LockUnreadableError(lockFilePath(), read.error);
+}
+
+function finish(o: { json?: boolean }, doc: Record<string, string>, line: string): number {
+  if (o.json === true) out(JSON.stringify({ state: "ok", ...doc }));
+  else out(line);
+  return EXIT.ok;
+}
+
+function fail(o: { json?: boolean }, e: unknown): number {
+  const text = e instanceof Refused ? e.message : message(e);
+  if (o.json === true) out(JSON.stringify({ state: "error", message: text }));
+  else err(escapeText(text));
+  return EXIT.error;
+}
+
+export async function cmdRename(from: string, to: string, o: { json?: boolean }): Promise<number> {
+  try {
+    checkName(from, "suit name", "suit rename");
+    checkName(to, "suit name", "suit rename");
+    if (from === to) throw new Refused(`'${from}' is already named that`);
+    checkTarget(from, "rename");
+    const doc = loadSuitDoc(from);
+    if (doc.readOnly) throw new Refused(`suit '${from}' is read-only (a version 1 manifest); migrate it first`);
+    const toFile = suitFile(to);
+    if (lstatOrNull(path.dirname(toFile)) !== null) throw new Refused(`suit '${to}' exists`);
+    requireLockReadable();
+
+    const oldDir = path.dirname(doc.file);
+    const newDir = path.dirname(toFile);
+    const original = fs.readFileSync(doc.file);
+    fs.renameSync(oldDir, newDir);
+    try {
+      // saveSuitV2 loads an existing file back and needs name and dir to agree, so write fresh.
+      fs.rmSync(toFile);
+      saveSuitV2({ ...doc.manifest, name: to });
+      renameSuitLock(from, to);
+    } catch (e) {
+      fs.rmSync(toFile, { force: true });
+      fs.writeFileSync(path.join(newDir, "suit.yaml"), original);
+      fs.renameSync(newDir, oldDir);
+      throw e;
+    }
+    return finish(o, { from, to }, `renamed suit '${from}' to '${to}'`);
+  } catch (e) {
+    return fail(o, e);
+  }
+}
+
+export async function cmdDelete(name: string, o: { json?: boolean }): Promise<number> {
+  try {
+    checkName(name, "suit name", "suit delete");
+    checkTarget(name, "delete");
+    requireLockReadable();
+    // Entry first: a failure here leaves the suit whole. A stale entry would block `suit new <name>`.
+    removeSuitLock(name);
+    fs.rmSync(path.dirname(suitFile(name)), { recursive: true, force: true });
+    return finish(o, { suit: name }, `deleted suit '${name}' (the library is untouched)`);
+  } catch (e) {
+    return fail(o, e);
+  }
+}

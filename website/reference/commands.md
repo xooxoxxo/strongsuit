@@ -49,8 +49,14 @@ It prints the plan, then `copied <n>, skipped <n>, unreadable <n>, unresolved <n
 
 ## Suits
 
-### `suit new <name> [--skills a,b]`
-Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as one you made here, so its review is one batch. A skill that is not in the library but is in `~/.claude/skills/<skill>` is copied into the library (a copy, never a link) and named in the output. A skill in neither place exits 1 and names it; nothing is written. An existing suit exits 1 and names its file. Review the suit before its first run: `suit review <name>`.
+### `suit new <name> [--skills a,b] [--json]`
+Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as one you made here, so its review is one batch. A skill that is not in the library but is in `~/.claude/skills/<skill>` is copied into the library (a copy, never a link) and named in the output. A skill in neither place exits 1 and names it; nothing is written. An existing suit exits 1 and names its file. Review the suit before its first run: `suit review <name>`. With `--json` it prints `{"state":"ok","suit":"<name>"}` and nothing else (no "copied skill" lines); an error prints `{"state":"error","message":"…"}` and exits 1.
+
+### `suit rename <from> <to> [--json]`
+Renames `suits/<from>/` to `suits/<to>/`, keeping every file in it, and rewrites the `name` in `suit.yaml` (saving normalizes key order and drops YAML comments, as `suit edit` does). The suit's lock entry moves too and keeps its origin (`local` or `remote`); its pins and snapshot are dropped, so the suit needs `suit review <to>` again. Exits 1, changing nothing, when `<to>` exists, when another suit's `extends` names `<from>` (the message names those suits), when the suit is a link or a version 1 manifest, or when it does not exist. `--json` prints `{"state":"ok","from":"…","to":"…"}`, or the error document.
+
+### `suit delete <suit> [--json]`
+Removes `suits/<suit>/` and the suit's lock entry, so the name can be created again. The library is not touched; cached builds, snapshots and package copies stay until `suit prune`. Exits 1, changing nothing, when another suit's `extends` names it (the message names those suits), when the suit is a link, or when it does not exist. `--json` prints `{"state":"ok","suit":"…"}`, or the error document.
 
 ### `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
 Copies a directory, or a `.md` file for kinds other than skills, into `library/<kind>/<name>`. The default kind is `skills`, and a skill needs `SKILL.md`. It never moves or links: a link is copied from its target. A name already in the library exits 1.
@@ -71,10 +77,45 @@ Review states, also used by `suit list`:
 ### `suit list [--json]`
 Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
 
+`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly" }] }`. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
+
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
 
-`--json` on `show`, `list` and `status` prints one JSON document on stdout and nothing else.
+### `suit library [--json]`
+Every item in the library (skills, commands, agents, rules), every skill in `~/.claude/skills` that is not in the library yet (`available`), and every MCP server name a suit defines. Each line shows the kind, the name and the suits that name it, or `-`. Works before the strongsuit home exists. A suit that cannot be loaded is skipped.
+
+`--json` prints:
+
+```json
+{
+  "items": [
+    { "kind": "skills", "name": "alpha", "description": "…", "state": "library", "suits": ["web"] }
+  ],
+  "mcp": [{ "name": "stitch", "suits": ["a", "b"] }]
+}
+```
+
+`kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. MCP entries carry the name and suits only, never the server's settings. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+### `suit edit <suit> [--add <kind:name>]... [--remove <kind:name>]... [--from <suit>] [--json]`
+Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `agents:x`, `rules:x` or `mcp:x`; repeat `--add` and `--remove` for several. Removes run before adds. The suit is read once and written once, so a failed edit changes nothing.
+
+- A skill that is only in `~/.claude/skills` is copied into the library first (the original stays), then added. Any other item must already be in the library.
+- Adding an item the suit already names, or gets through `extends`, changes nothing and adds a note (`skills:a already in base`). Removing an item only a parent gives exits 1: `skills:a comes from base; edit base`. Removing an item the suit does not have changes nothing and adds a note.
+- `--add mcp:<name> --from <suit>` copies that server entry from the other suit; without `--from`, or when that suit lacks the server, it exits 1. `--remove mcp:<name>` deletes the server. Server settings are never printed.
+- A read-only suit (a link, or a version 1 manifest) exits 1. If the file changed after `suit edit` read it, nothing is written and it exits 1 with a message containing `changed`; run it again. If the skill was copied and the save then fails, the library keeps the copy.
+- The edit leaves the suit needing review. Saving rewrites `suit.yaml` from the parsed manifest, so key order is normalized and YAML comments in a hand-written file are not kept. A run that changes nothing leaves the file untouched.
+
+`--json` prints:
+
+```json
+{ "state": "ok", "suit": "web", "added": ["skills:b"], "removed": ["skills:a"], "notes": [] }
+```
+
+`added` and `removed` list the `kind:name` refs actually applied. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
+
+`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

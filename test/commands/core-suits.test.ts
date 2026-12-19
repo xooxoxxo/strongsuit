@@ -389,6 +389,29 @@ describe("suit list", () => {
       expect.objectContaining({ name: "b", origin: "unknown", review: "needs review" }),
     ]);
   });
+
+  it("list --json includes extends and readOnly", async () => {
+    writeSuit("base", "version: 2\nname: base\n");
+    writeSuit("child", "version: 2\nname: child\nextends: [base]\n");
+    const target = outsideDir();
+    fs.writeFileSync(path.join(target, "suit.yaml"), "version: 2\nname: ext\n");
+    fs.symlinkSync(target, path.join(suitsDir(), "ext"));
+    const json = JSON.parse((await runCli(["list", "--json"])).stdout);
+    expect(json.suits).toEqual([
+      expect.objectContaining({ name: "base", extends: [], readOnly: false }),
+      expect.objectContaining({ name: "child", extends: ["base"], readOnly: false }),
+      expect.objectContaining({ name: "ext", extends: [], readOnly: true }),
+    ]);
+  });
+
+  it("list --json gives an unloadable suit extends [] and readOnly true", async () => {
+    writeSuit("bad", "version: 2\nname: bad\nextends: [[\n");
+    const r = await runCli(["list", "--json"]);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout).suits).toEqual([
+      expect.objectContaining({ name: "bad", extends: [], readOnly: true }),
+    ]);
+  });
 });
 
 describe("legacy commands", () => {
