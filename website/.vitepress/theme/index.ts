@@ -3,12 +3,14 @@ import DefaultTheme from "vitepress/theme";
 import type { Theme } from "vitepress";
 import "./tokens.css";
 import "./custom.css";
+import FigFlow from "./figure/FigFlow.vue";
 
 const FALLBACK_MS = 3000;
 
 const theme: Theme = {
   extends: DefaultTheme,
-  enhanceApp({ router }) {
+  enhanceApp({ app, router }) {
+    app.component("FigFlow", FigFlow);
     if (typeof document === "undefined" || !("startViewTransition" in document)) return;
     // Every link click goes through VitePress's internal go(), which awaits
     // onBeforeRouteChange before loading and onAfterRouteChange after. Start the

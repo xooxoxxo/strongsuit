@@ -23,6 +23,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the
 finish review, the verdict, and DESIGN.md.
 -->
 
+<!-- TEMP (Task 5): replaced by Task 6 -->
+<FigFlow />
+
 <div class="lb">
 
 <header class="lb-bar">
