@@ -10,6 +10,13 @@ export function revealPlan(rectTop: number, viewportH: number, reduced: boolean)
   return rectTop < viewportH ? "show" : "animate";
 }
 
+/** Clear the JS-applied hidden state so the element shows as server-rendered. */
+export function revealFallback(el: HTMLElement, children: HTMLElement[] = []): void {
+  el.style.opacity = "";
+  el.style.transform = "";
+  children.forEach((c) => (c.style.opacity = ""));
+}
+
 type Stop = () => void;
 const stops = new WeakMap<HTMLElement, Stop>();
 
@@ -27,11 +34,21 @@ export const vReveal: Directive<HTMLElement, RevealOptions | undefined> = {
     const children = Array.from(el.querySelectorAll<HTMLElement>("[data-reveal-child]"));
     let cancelled = false;
     let stopObserving: Stop = () => {};
+    let safety: ReturnType<typeof setTimeout> | undefined;
     stops.set(el, () => {
       cancelled = true;
+      clearTimeout(safety);
       stopObserving();
     });
+    const fail = () => {
+      if (cancelled) return;
+      revealFallback(el, children);
+      onEnter?.();
+    };
+    // Motion never arriving (offline, blocked chunk) must not leave the page hidden.
+    safety = setTimeout(fail, 3000);
     void import("motion").then(({ animate, inView }) => {
+      clearTimeout(safety);
       if (cancelled) return;
       let entered = false;
       const enter = () => {
@@ -52,6 +69,9 @@ export const vReveal: Directive<HTMLElement, RevealOptions | undefined> = {
       // Scrolled past before motion finished loading: reveal now rather than never.
       if (el.getBoundingClientRect().bottom < 0) return enter();
       stopObserving = inView(el, () => enter(), { amount: 0.15 });
+    }, () => {
+      clearTimeout(safety);
+      fail();
     });
   },
   unmounted(el) {

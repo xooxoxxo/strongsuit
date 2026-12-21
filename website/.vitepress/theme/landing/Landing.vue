@@ -294,7 +294,7 @@ code {
   font: 400 0.75rem/1 var(--ss-font-mono);
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--ss-gold);
+  color: var(--ss-text-body);
 }
 h1 {
   margin: 0;
@@ -354,7 +354,7 @@ h1 {
   margin: 0 0 16px;
   font: 400 0.75rem/1 var(--ss-font-mono);
   letter-spacing: 0.14em;
-  color: var(--ss-gold);
+  color: var(--ss-text-body);
 }
 h2 {
   margin: 0;
@@ -470,7 +470,7 @@ h2 {
 }
 .steps .n {
   font: 400 0.75rem/1 var(--ss-font-mono);
-  color: var(--ss-gold);
+  color: var(--ss-text-body);
   letter-spacing: 0.1em;
 }
 .steps .name {
@@ -489,10 +489,10 @@ h2 {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 12px;
+  border-top: 1px solid var(--ss-hair);
 }
 .proof li {
-  padding: 16px 0;
+  padding: 20px 0;
   border-bottom: 1px solid var(--ss-hair);
 }
 .proof a {
@@ -535,6 +535,19 @@ h2 {
   .problems,
   .steps {
     grid-template-columns: repeat(3, 1fr);
+  }
+  .proof {
+    grid-template-columns: repeat(3, 1fr);
+    border-bottom: 1px solid var(--ss-hair);
+  }
+  .proof li {
+    padding: 24px 28px;
+    border-bottom: 0;
+    border-left: 1px solid var(--ss-hair);
+  }
+  .proof li:first-child {
+    padding-left: 0;
+    border-left: 0;
   }
   .panels {
     grid-template-columns: repeat(3, 1fr);

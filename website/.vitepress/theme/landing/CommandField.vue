@@ -67,7 +67,7 @@ onBeforeUnmount(() => timer && clearTimeout(timer));
   border-color: var(--ss-thread);
 }
 .prompt {
-  color: var(--ss-gold);
+  color: var(--ss-text-body);
 }
 .text {
   color: var(--ss-text);
@@ -81,7 +81,7 @@ onBeforeUnmount(() => timer && clearTimeout(timer));
 .status {
   min-width: 4.5em;
   font-size: 0.72rem;
-  color: var(--ss-gold);
+  color: var(--ss-text);
   text-align: right;
 }
 .copy {
