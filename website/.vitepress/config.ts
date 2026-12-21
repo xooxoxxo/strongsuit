@@ -1,8 +1,7 @@
 import { defineConfig } from "vitepress";
+import { SUPPORT_URL } from "./site-constants";
 
 const SITE = "https://xooxoxxo.github.io/strongsuit/";
-// Sponsor page (Ko-fi or GitHub Sponsors). Empty hides the footer link.
-const SUPPORT_URL = "";
 
 export default defineConfig({
   lang: "en",

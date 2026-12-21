@@ -4,6 +4,8 @@ import type { Theme } from "vitepress";
 import "./tokens.css";
 import "./custom.css";
 import FigFlow from "./figure/FigFlow.vue";
+import Landing from "./landing/Landing.vue";
+import { vReveal } from "./landing/reveal";
 
 const FALLBACK_MS = 3000;
 
@@ -11,6 +13,8 @@ const theme: Theme = {
   extends: DefaultTheme,
   enhanceApp({ app, router }) {
     app.component("FigFlow", FigFlow);
+    app.component("Landing", Landing);
+    app.directive("reveal", vReveal);
     if (typeof document === "undefined" || !("startViewTransition" in document)) return;
     // Every link click goes through VitePress's internal go(), which awaits
     // onBeforeRouteChange before loading and onAfterRouteChange after. Start the

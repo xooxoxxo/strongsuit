@@ -404,6 +404,7 @@ onBeforeUnmount(() => {
 @media (min-width: 900px) {
   .stages {
     grid-template-columns: 1.7fr 1.15fr 1.45fr 1.15fr 1fr;
+    align-items: start;
     padding-left: 0;
     gap: 16px;
   }
