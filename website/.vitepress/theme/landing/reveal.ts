@@ -33,6 +33,7 @@ export const vReveal: Directive<HTMLElement, RevealOptions | undefined> = {
     el.style.transform = "translateY(16px)";
     const children = Array.from(el.querySelectorAll<HTMLElement>("[data-reveal-child]"));
     let cancelled = false;
+    let failed = false;
     let stopObserving: Stop = () => {};
     let safety: ReturnType<typeof setTimeout> | undefined;
     stops.set(el, () => {
@@ -41,7 +42,8 @@ export const vReveal: Directive<HTMLElement, RevealOptions | undefined> = {
       stopObserving();
     });
     const fail = () => {
-      if (cancelled) return;
+      if (cancelled || failed) return;
+      failed = true;
       revealFallback(el, children);
       onEnter?.();
     };
@@ -49,7 +51,7 @@ export const vReveal: Directive<HTMLElement, RevealOptions | undefined> = {
     safety = setTimeout(fail, 3000);
     void import("motion").then(({ animate, inView }) => {
       clearTimeout(safety);
-      if (cancelled) return;
+      if (cancelled || failed) return; // the safety timer already showed it and fired onEnter
       let entered = false;
       const enter = () => {
         if (entered) return;

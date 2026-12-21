@@ -104,13 +104,13 @@ const { animated, seek } = useFigure(
               pinned sha-256 {{ drift.newDigest }}
             </div>
           </div>
-          <div v-if="at >= 3" class="approved" data-approved data-anim>approved: pins the changed copy</div>
+          <div v-if="!isAll && at >= 3" class="approved" data-approved data-anim>approved: pins the changed copy</div>
         </section>
 
         <span class="bridge" aria-hidden="true"></span>
 
         <!-- the server definition on disk: what can change -->
-        <section class="box disk" data-disk aria-label="On disk">
+        <section class="box disk" data-disk data-anim aria-label="On disk">
           <h3 class="label">
             <span>ON DISK · {{ drift.changedItem }}</span>
             <span v-if="waiting || isAll" class="tag err" data-wait data-anim>waiting for review</span>

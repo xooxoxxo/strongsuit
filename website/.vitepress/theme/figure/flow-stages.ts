@@ -1,15 +1,9 @@
 // Per-stage Motion sequences for FigFlow. The end state of every stage is declarative
 // (FigFlow derives it from the stage index); these sequences only animate INTO that state,
 // so seeking never depends on what played before.
-import type * as MotionNS from "motion";
+import type { PlayCtx } from "./useFigure";
 
-type Controls = { stop(): void };
-
-export interface StageCtx {
-  root: HTMLElement;
-  motion: typeof MotionNS;
-  track(c: Controls): void;
-  later(fn: () => void, ms: number): void;
+export interface StageCtx extends PlayCtx {
   set: {
     revealed(n: number): void;
     approved(n: number): void;

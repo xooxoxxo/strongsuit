@@ -22,9 +22,11 @@ function pinned({ root, motion, track }: DriftCtx) {
 function change({ root, motion, track, set }: DriftCtx) {
   // the definition's edited lines flicker in; the digest scrambles, then settles on the new one
   const lines = all(root, "[data-changed]");
-  lines.forEach((el, i) =>
-    track(motion.animate(el, { opacity: [0, 1, 0.2, 1, 0.5, 1] }, { duration: 1.1, ease: "linear", delay: 0.2 + i * 0.12 })),
-  );
+  lines.forEach((el, i) => {
+    // end on the line's CSS opacity (deleted lines are dimmed), so nothing snaps at the next stage
+    const rest = Number(getComputedStyle(el).opacity) || 1;
+    track(motion.animate(el, { opacity: [0, 1, 0.2, 1, 0.5, rest] }, { duration: 1.1, ease: "linear", delay: 0.2 + i * 0.12 }));
+  });
   const chip = one(root, "[data-disk] [data-chip]");
   if (chip) track(motion.animate(chip, { x: [0, -3, 3, -2, 0] }, { duration: 0.4, delay: 0.2 }));
   track(motion.animate(0, 1, { duration: 1.0, delay: 0.3, ease: "linear", onUpdate: (v: number) => set.scramble(v >= 1 ? null : v) }));
