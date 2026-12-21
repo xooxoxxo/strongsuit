@@ -1,5 +1,7 @@
 # Safety model
 
+<FigDrift />
+
 strongsuit manages files inside `~/.claude` — the config that steers your agent. The safety model is built on one idea: **strongsuit only ever touches what it owns, and can prove what it owns.**
 
 ## Two backends, one ownership rule

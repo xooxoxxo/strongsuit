@@ -4,6 +4,7 @@ import type { Theme } from "vitepress";
 import "./tokens.css";
 import "./custom.css";
 import FigFlow from "./figure/FigFlow.vue";
+import FigDrift from "./figure/FigDrift.vue";
 import Landing from "./landing/Landing.vue";
 import { vReveal } from "./landing/reveal";
 
@@ -13,6 +14,7 @@ const theme: Theme = {
   extends: DefaultTheme,
   enhanceApp({ app, router }) {
     app.component("FigFlow", FigFlow);
+    app.component("FigDrift", FigDrift);
     app.component("Landing", Landing);
     app.directive("reveal", vReveal);
     if (typeof document === "undefined" || !("startViewTransition" in document)) return;

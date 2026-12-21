@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import FigFrame from "./FigFrame.vue";
 import Chip from "./Chip.vue";
 import TagCard from "./TagCard.vue";
 import TerminalLine from "./TerminalLine.vue";
 import { flow, type TermLine } from "./transcripts";
-import { createStageController, shouldAnimate, type PauseReason, type StageController, type StageSpec } from "./timeline";
+import type { StageSpec } from "./timeline";
+import { useFigure } from "./useFigure";
 import { runStage } from "./flow-stages";
 
 const stages: StageSpec[] = [
@@ -19,7 +20,6 @@ const PANEL_IDS = ["library", "create", "review", "wear", "harness"];
 
 // Server-rendered state: every stage lit, nothing hidden, full counts, stamped.
 const stage = ref<number | "all">("all");
-const animated = ref(false);
 const rowCount = flow.reviewRows.length;
 const revealed = ref(rowCount);
 const approved = ref(rowCount);
@@ -63,91 +63,26 @@ const terminalLines = computed<TermLine[]>(() =>
 
 // ---- client animation -------------------------------------------------------
 const root = ref<HTMLElement | null>(null);
-let controller: StageController | null = null;
-let motion: typeof import("motion") | null = null;
-let token = 0;
-const running: { stop(): void }[] = [];
-const timers: ReturnType<typeof setTimeout>[] = [];
-const cleanups: (() => void)[] = [];
 
-function cancelAll() {
-  running.splice(0).forEach((a) => a.stop());
-  timers.splice(0).forEach(clearTimeout);
-  // Motion commits its last frame inline; the declarative state is the source of truth.
-  root.value?.querySelectorAll("[data-anim]").forEach((el) => el.removeAttribute("style"));
-}
-
-async function applyStage(i: number) {
-  const mine = ++token;
-  cancelAll();
+function applyState(i: number) {
   stage.value = i;
   revealed.value = approved.value = i > 2 ? rowCount : 0;
   stamped.value = i > 2;
   progress.value = i >= 4 ? 1 : 0;
-  await nextTick();
-  if (mine !== token || !motion || !root.value) return;
+}
+
+const { animated, seek } = useFigure(root, stages, applyState, (i, ctx) =>
   runStage(i, {
-    root: root.value,
-    motion,
+    ...ctx,
     rowCount,
-    track: (c) => running.push(c),
-    later: (fn, ms) => timers.push(setTimeout(fn, ms)),
     set: {
       revealed: (n) => (revealed.value = n),
       approved: (n) => (approved.value = n),
       stamped: (on) => (stamped.value = on),
       counts: (p) => (progress.value = p),
     },
-  });
-}
-
-const seek = (i: number) => controller?.seek(i);
-
-onMounted(async () => {
-  if (!shouldAnimate(window) || !root.value) return;
-  const m = await import("motion");
-  if (!root.value) return; // unmounted while loading
-  motion = m;
-  animated.value = true;
-  const el = root.value;
-  const ctrl = (controller = createStageController(stages));
-  ctrl.onStage((i) => void applyStage(i));
-
-  const on = <T extends EventTarget>(t: T, ev: string, fn: EventListener) => {
-    t.addEventListener(ev, fn);
-    cleanups.push(() => t.removeEventListener(ev, fn));
-  };
-  const pair = (r: PauseReason, start: string, end: string, target: EventTarget = el) => {
-    on(target, start, () => ctrl.pause(r));
-    on(target, end, () => ctrl.resume(r));
-  };
-  pair("hover", "mouseenter", "mouseleave");
-  pair("focus", "focusin", "focusout");
-  on(document, "visibilitychange", () => (document.hidden ? ctrl.pause("hidden") : ctrl.resume("hidden")));
-  if (document.hidden) ctrl.pause("hidden");
-
-  ctrl.pause("offscreen"); // until the observer says it is on screen
-  const io = new IntersectionObserver(
-    (entries) => {
-      const e = entries[entries.length - 1];
-      if (e.isIntersecting) ctrl.resume("offscreen");
-      else ctrl.pause("offscreen");
-    },
-    { threshold: 0.2 },
-  );
-  io.observe(el);
-  cleanups.push(() => io.disconnect());
-  ctrl.start();
-});
-
-onBeforeUnmount(() => {
-  token++;
-  controller?.dispose();
-  controller = null;
-  cleanups.splice(0).forEach((f) => f());
-  running.splice(0).forEach((a) => a.stop());
-  timers.splice(0).forEach(clearTimeout);
-});
+  }),
+);
 </script>
 
 <template>
