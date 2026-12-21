@@ -97,7 +97,23 @@ onBeforeUnmount(() => timer && clearTimeout(timer));
   cursor: pointer;
   transition: color 0.15s, background-color 0.15s;
 }
+/* Phones: the status takes no room of its own, so the whole command fits. It
+   covers the end of the command for the moment it shows. */
 @media (max-width: 640px) {
+  .cmd {
+    position: relative;
+    gap: 8px;
+    padding-left: 12px;
+  }
+  .status {
+    position: absolute;
+    right: 50px;
+    min-width: 0;
+    background: var(--ss-panel);
+  }
+  .status:not(:empty) {
+    padding-left: 12px;
+  }
   .copy {
     width: 44px;
     height: 44px;
