@@ -1,0 +1,49 @@
+<!doctype html>
+<!-- Source for website/public/og.png. Render at a 1200x630 viewport (see DESIGN.md). Not served. -->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>strongsuit og</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Ubuntu+Sans:wght@400;500&family=Space+Mono:wght@400;700&display=swap" />
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; background: #0d0c0a; }
+  .og {
+    position: relative; width: 1200px; height: 630px; padding: 72px 80px;
+    background-color: #0d0c0a;
+    background-image:
+      linear-gradient(rgba(243,236,220,0.045) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(243,236,220,0.045) 1px, transparent 1px);
+    background-size: 48px 48px;
+    font-family: "Ubuntu Sans", system-ui, sans-serif; color: #efe9db;
+  }
+  .mark { font-family: "Space Grotesk", system-ui, sans-serif; font-weight: 700; font-size: 34px; letter-spacing: -0.01em; color: #efe9db; }
+  .mark i { font-style: normal; color: #e0a82e; }
+  h1 {
+    margin-top: 84px; max-width: 900px;
+    font-family: "Space Grotesk", system-ui, sans-serif; font-weight: 700; font-size: 92px; line-height: 1.02; letter-spacing: -0.03em;
+    background: linear-gradient(180deg, #f6f3ea 0%, #d6d3cb 38%, #a9a49a 62%, #8a8478 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { margin-top: 34px; font-family: "Space Mono", ui-monospace, monospace; font-size: 26px; color: #b5b0a3; letter-spacing: 0.01em; }
+  .flow { position: absolute; left: 80px; right: 80px; bottom: 56px; }
+  .line { position: relative; height: 2px; background: linear-gradient(90deg, #e0a82e, rgba(224,168,46,0.28)); border-radius: 2px; }
+  .labels { display: flex; justify-content: space-between; margin-top: 18px; font-family: "Space Mono", ui-monospace, monospace; font-size: 17px; letter-spacing: 0.14em; color: #b5b0a3; }
+  .dots { position: absolute; left: 0; right: 0; top: -4px; display: flex; justify-content: space-between; }
+  .dots b { width: 10px; height: 10px; border-radius: 50%; background: #e0a82e; }
+</style>
+</head>
+<body>
+<div class="og">
+  <div class="mark">strong<i>suit</i></div>
+  <h1>Dress your agent for the occasion.</h1>
+  <p class="sub">For Claude Code and Codex</p>
+  <div class="flow">
+    <div class="line"><div class="dots"><b></b><b></b><b></b><b></b><b></b></div></div>
+    <div class="labels"><span>LIBRARY</span><span>CREATE</span><span>REVIEW</span><span>WEAR</span><span>ANY HARNESS</span></div>
+  </div>
+</div>
+</body>
+</html>
