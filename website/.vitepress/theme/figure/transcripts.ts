@@ -24,8 +24,8 @@ export interface FlowCapture {
 }
 export interface DriftCapture {
   capturedFrom: string;
-  changedSkill: string; oldDigest: string; newDigest: string;
-  blockedRun: TermLine[]; blockedExit: number;
+  changedItem: string; oldDigest: string; newDigest: string;
+  heldRun: TermLine[]; heldExit: number;
   review: TermLine[]; rerun: TermLine[];
 }
 
@@ -119,14 +119,14 @@ export const flow: FlowCapture = {
  * - a skill file edited after approval in a LOCAL suit is approved on its own (`updated skills:…`, run goes on);
  * - a changed MCP server definition is not: `suit run` names the waiting change, warns, and launches the
  *   reviewed snapshot (the old digest) with exit 0; `suit review` shows the diff; the next run wears the new digest.
- * So `changedSkill` holds the changed item's key (`mcp:arxiv`), and `blockedExit` is the run's real exit code (0).
+ * So `changedItem` is the edited item's key and `heldExit` is the run's real exit code (0).
  */
 export const drift: DriftCapture = {
   capturedFrom: CAPTURED_FROM,
-  changedSkill: "mcp:arxiv",
+  changedItem: "mcp:arxiv",
   oldDigest: "3dcdde70",
   newDigest: "3b9da1d2",
-  blockedRun: [
+  heldRun: [
     cmd("suit run writing -- --version"),
     warn("writing has 1 change waiting for your approval: run 'suit review writing'"),
     ok("wearing writing@3dcdde70 · claude 2.1.336 · +2 skills +1 MCP · ~33 tok"),
@@ -134,7 +134,7 @@ export const drift: DriftCapture = {
     warn("writing: changed since review (mcp:arxiv); using the reviewed snapshot"),
     out("2.1.336 (Claude Code)"),
   ],
-  blockedExit: 0,
+  heldExit: 0,
   review: [
     cmd("suit review writing"),
     warn("ORANGE  mcp:arxiv"),

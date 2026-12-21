@@ -11,13 +11,15 @@ test("review rows: skills approved locally, MCP server asked", () => {
   expect(flow.reviewRows.some(r => r.outcome === "refused")).toBe(false);
 });
 test("every capture has a command line first and non-empty output", () => {
-  for (const t of [flow.create, flow.review, flow.run, flow.runCodex, drift.blockedRun, drift.review, drift.rerun]) {
+  for (const t of [flow.create, flow.review, flow.run, flow.runCodex, drift.heldRun, drift.review, drift.rerun]) {
     expect(t[0].tone).toBe("cmd"); expect(t[0].text.startsWith("$ suit ")).toBe(true); expect(t.length).toBeGreaterThan(1);
   }
 });
-test("drift changes the digest and blocks the run", () => {
+test("drift changes the digest and the run holds the reviewed snapshot", () => {
   expect(drift.newDigest).not.toBe(drift.oldDigest);
-  expect(drift.blockedExit).not.toBe(0);
+  expect(drift.changedItem).toBe("mcp:arxiv");
+  expect(drift.heldRun.some(l => l.text.includes("using the reviewed snapshot"))).toBe(true);
+  expect(drift.heldRun.some(l => l.text.includes("suit review writing"))).toBe(true);
 });
 test("no ANSI escapes and no temp paths leak", () => {
   const all = JSON.stringify({ flow, drift });
