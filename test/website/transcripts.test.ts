@@ -26,3 +26,11 @@ test("no ANSI escapes and no temp paths leak", () => {
   expect(all).not.toMatch(/\u001b\[/);
   expect(all).not.toMatch(/\/var\/folders|\/tmp\/|\/private\/|\/Users\//);
 });
+test("no stub-harness artefacts: no `-- --version`, no stub version output", () => {
+  const lines = [flow.create, flow.review, flow.run, flow.runCodex, drift.heldRun, drift.review, drift.rerun].flat();
+  for (const l of lines) {
+    expect(l.text).not.toContain("-- --version");
+    expect(l.text).not.toBe("2.1.336 (Claude Code)");
+    expect(l.text).not.toBe("codex-cli 0.173.0");
+  }
+});

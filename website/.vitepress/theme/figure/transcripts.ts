@@ -8,7 +8,9 @@
  *   dependency-host lines of the arxiv review (path of the capture machine's Python);
  *   Codex's closing "recorded no thread" line (the stub starts no thread);
  * - the sandbox's strongsuit home in a path is shown as `~/.strongsuit`;
- * - the `$ suit …` command line of each capture is added, as the figures show it typed.
+ * - the `$ suit …` command line of each capture is added, as the figures show it typed;
+ * - the harness was a stub, so its own output is dropped: the run commands read `suit run writing`
+ *   (not `… -- --version`) and the stub's version line (`2.1.336 (Claude Code)`, `codex-cli 0.173.0`) is removed.
  */
 
 export interface TermLine { text: string; tone?: "cmd" | "out" | "dim" | "ok" | "warn" | "err" }
@@ -100,17 +102,15 @@ export const flow: FlowCapture = {
     { key: "mcp:arxiv", risk: "ORANGE", reason: "starts a process or contacts a network service", outcome: "approved" },
   ],
   run: [
-    cmd("suit run writing -- --version"),
+    cmd("suit run writing"),
     ok("wearing writing@20d3a5d4 · claude 2.1.336 · +2 skills +1 MCP · ~33 tok"),
     ...BANNER_TAIL,
-    out("2.1.336 (Claude Code)"),
   ],
   runCodex: [
-    cmd("suit run writing codex -- --version"),
+    cmd("suit run writing codex"),
     ok("wearing writing@03c8b5c3 · codex 0.173.0 · +2 skills +1 MCP · ~33 tok"),
     dim("hidden from your Codex config: ChatGPT connectors"),
     dim("Codex may show Folder access: press Enter (Open restricted); Esc opens Codex's Agent Command Center, Ctrl-C quits"),
-    out("codex-cli 0.173.0"),
   ],
 };
 
@@ -127,12 +127,11 @@ export const drift: DriftCapture = {
   oldDigest: "3dcdde70",
   newDigest: "3b9da1d2",
   heldRun: [
-    cmd("suit run writing -- --version"),
+    cmd("suit run writing"),
     warn("writing has 1 change waiting for your approval: run 'suit review writing'"),
     ok("wearing writing@3dcdde70 · claude 2.1.336 · +2 skills +1 MCP · ~33 tok"),
     ...BANNER_TAIL,
     warn("writing: changed since review (mcp:arxiv); using the reviewed snapshot"),
-    out("2.1.336 (Claude Code)"),
   ],
   heldExit: 0,
   review: [
@@ -162,9 +161,8 @@ export const drift: DriftCapture = {
     ok("reviewed: revision 3"),
   ],
   rerun: [
-    cmd("suit run writing -- --version"),
+    cmd("suit run writing"),
     ok("wearing writing@3b9da1d2 · claude 2.1.336 · +2 skills +1 MCP · ~33 tok"),
     ...BANNER_TAIL,
-    out("2.1.336 (Claude Code)"),
   ],
 };
