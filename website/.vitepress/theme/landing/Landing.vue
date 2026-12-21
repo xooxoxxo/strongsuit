@@ -555,6 +555,18 @@ h2 {
   }
 }
 @media (max-width: 640px) {
+  /* 44px tap targets on phones */
+  .mark,
+  .more,
+  .btn-sm,
+  .foot .links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .btn-sm {
+    justify-content: center;
+  }
   .section {
     padding-top: 64px;
   }

@@ -97,6 +97,12 @@ onBeforeUnmount(() => timer && clearTimeout(timer));
   cursor: pointer;
   transition: color 0.15s, background-color 0.15s;
 }
+@media (max-width: 640px) {
+  .copy {
+    width: 44px;
+    height: 44px;
+  }
+}
 .copy:hover {
   color: var(--ss-text);
   background: var(--ss-panel-high);

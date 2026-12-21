@@ -126,6 +126,11 @@ defineEmits<{ seek: [index: number] }>();
   border: 1px solid var(--ss-hair);
   border-radius: var(--ss-radius-control);
 }
+@media (max-width: 640px) {
+  .step {
+    min-height: 44px;
+  }
+}
 @media (min-width: 900px) {
   .drawing {
     padding: 28px 26px 10px;

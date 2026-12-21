@@ -29,6 +29,11 @@ const theme: Theme = {
       if ((await prevBefore?.(to)) === false) return false;
       finish?.(); // never leave an earlier transition hanging
       if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      // Resolves once the browser has captured the old page (that is when the update callback
+      // runs). go() must not swap content before then, or a prefetched route (which loads in
+      // microtasks) would be captured already swapped and the cross-fade would no-op.
+      let captured!: () => void;
+      const oldCaptured = new Promise<void>((r) => (captured = r));
       const transition = document.startViewTransition(
         () =>
           new Promise<void>((resolve) => {
@@ -38,10 +43,12 @@ const theme: Theme = {
               finish = null;
               resolve();
             };
+            captured();
           }),
       );
       transition.ready.catch(() => {});
       transition.finished.catch(() => {});
+      await Promise.race([oldCaptured, new Promise<void>((r) => setTimeout(r, 1000))]);
     };
 
     router.onAfterRouteChange = async (to) => {

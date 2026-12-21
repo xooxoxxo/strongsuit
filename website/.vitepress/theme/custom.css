@@ -13,6 +13,13 @@
   --vp-c-brand-2: var(--ss-gold-hover);
   --vp-c-brand-3: var(--ss-gold-deep);
   --vp-c-brand-soft: var(--ss-thread);
+  /* dark text on gold: 9.1:1 / 11.3:1 / 5.8:1 (VitePress default white text is 2.1:1 or less) */
+  --vp-button-brand-bg: var(--ss-gold);
+  --vp-button-brand-text: var(--ss-surface);
+  --vp-button-brand-hover-bg: var(--ss-gold-hover);
+  --vp-button-brand-hover-text: var(--ss-surface);
+  --vp-button-brand-active-bg: var(--ss-gold-deep);
+  --vp-button-brand-active-text: var(--ss-surface);
   --vp-c-text-1: var(--ss-text);
   --vp-c-text-2: var(--ss-text-body);
   --vp-c-text-3: var(--ss-text-body);
@@ -49,4 +56,29 @@
 
 ::view-transition-group(ss-nav) {
   animation: none;
+}
+
+/* 44px tap targets in the docs chrome on phones */
+@media (max-width: 959px) {
+  .VPSidebarItem .link,
+  .VPSidebarItem > .item[role="button"],
+  .VPLocalNav .menu,
+  .VPLocalNavOutlineDropdown button,
+  .vp-doc div[class*="language-"] > button.copy,
+  .VPDocFooter .edit-link-button,
+  .VPLocalNav .outline-link,
+  .VPNavBarHamburger,
+  .VPNavBarSearch .DocSearch,
+  .VPNavBarSocialLinks .VPSocialLink,
+  .VPNavScreenMenuLink,
+  .VPNavBarMenuLink {
+    min-height: 44px;
+  }
+  .VPSidebarItem .link {
+    display: flex;
+    align-items: center;
+  }
+  .VPSidebarItem .link .text {
+    line-height: 1.4;
+  }
 }
