@@ -155,7 +155,7 @@ Motion is a progressive layer. The `motion` library is imported only on the clie
 
 - **Reveals** (`landing/reveal.ts`, the `v-reveal` directive). Sections that start below the fold fade up 16px with a spring (`bounce: 0`, 0.7 s); marked children fade in over 0.5 s, staggered 0.06 s. Content already on screen at load is shown as rendered. The hidden state is applied from JavaScript only, never from server CSS, and a 3 s fallback clears it if `motion` fails to load.
 - **Route changes.** A View Transition cross-fades the page in 200 ms with the `cubic-bezier(0.16, 1, 0.3, 1)` ease-out (`--ss-ease-out`); the nav bar has its own transition name and holds still. If the browser lacks the API or the route change stalls, the 3 s fallback releases it.
-- **Figure motion.** Elements ease in over 0.5 to 0.6 s with the same ease-out; stagger steps are 0.06 to 0.1 s.
+- **Figure motion** (`figure/flow-stages.ts`, `figure/drift-stages.ts`). Per-element animations run 0.35 to 1.2 s, with stagger steps of 0.07 to 0.22 s. Most use the shared ease-out; the exceptions are the longer flow-line draw (`easeInOut`), the counter (`easeOut`), and the linear flicker and scramble in FIG. 2.
 - **Reduced motion.** No loops, no reveals, no typing, no view transitions.
 
 ## Brand files
