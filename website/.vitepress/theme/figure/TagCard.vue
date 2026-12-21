@@ -38,7 +38,7 @@ const approved = (i: number) => i < (props.approvedCount ?? props.revealed);
       </li>
     </ul>
     <div v-if="digest" class="foot">
-      <span class="pin">pinned sha-256 {{ digest }}</span>
+      <span class="pin">pinned {{ digest }}</span>
       <span class="stamp" :class="{ on: stamped }" data-stamp data-anim aria-hidden="true">PINNED</span>
     </div>
   </div>

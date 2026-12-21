@@ -7,7 +7,7 @@ export default defineConfig({
   lang: "en",
   title: "strongsuit",
   description:
-    "Agentic suits for Claude Code — skills, MCP servers, plugins, and hooks as named, atomically-switchable bundles with a review pipeline for remote installs.",
+    "Agentic suits for Claude Code and Codex — skills, MCP servers, plugins, and hooks as named, atomically-switchable bundles with a review pipeline for remote installs.",
   base: "/strongsuit/",
   sitemap: { hostname: SITE },
   transformPageData(pageData) {
@@ -33,7 +33,7 @@ export default defineConfig({
       "meta",
       {
         name: "twitter:description",
-        content: "Named, atomically-switchable bundles of Claude Code customization, with a review pipeline for anything remote.",
+        content: "Named, atomically-switchable bundles of Claude Code and Codex customization, with a review pipeline for anything remote.",
       },
     ],
     ["meta", { name: "twitter:image", content: SITE + "og.png" }],
@@ -52,7 +52,7 @@ export default defineConfig({
       {
         property: "og:description",
         content:
-          "Named, atomically-switchable bundles of Claude Code customization, with a review pipeline for anything remote.",
+          "Named, atomically-switchable bundles of Claude Code and Codex customization, with a review pipeline for anything remote.",
       },
     ],
   ],

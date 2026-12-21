@@ -57,12 +57,12 @@ const panels = [
   {
     id: "review",
     title: "Reviewed before it runs",
-    body: "A suit runs only once you've reviewed it. Each item it loads or runs is shown and risk-classed: your own skills pass on their own, and anything that starts a process or widens permissions asks you first. Approval pins the exact bytes of everything that runs; a change waits for your review, and until then the session uses the version you approved.",
+    body: "A suit runs only once you've reviewed it. Your own skills pass on their own; anything that starts a process or widens permissions is risk-classed and asks you first. Approval pins the exact bytes you reviewed. A change to anything that starts a process waits for your review, and until then the session uses the version you approved.",
   },
   {
     id: "harness",
     title: "One library, two harnesses",
-    body: "Everything you own stays in the library; nothing is ever deleted. The same suit runs on Claude Code or Codex.",
+    body: "Everything you own stays in the library; nothing is ever deleted. The same suit runs on Claude Code or Codex. Hooks stay on Claude Code.",
   },
 ];
 const problems = [
@@ -132,7 +132,7 @@ const proof = [
             <p>{{ p.body }}</p>
             <div class="art">
               <TerminalLine v-if="p.id === 'run'" :lines="runLines" :typing="typing" />
-              <TagCard v-else-if="p.id === 'review'" :rows="flow.reviewRows" :revealed="reviewShown" :approved-count="reviewApproved" :digest="flow.suit.digest" :stamped="stamped" />
+              <TagCard v-else-if="p.id === 'review'" :rows="flow.reviewRows" :revealed="reviewShown" :approved-count="reviewApproved" :digest="`${flow.suit.name}@${flow.suit.digest}`" :stamped="stamped" />
               <template v-else>
                 <div class="toggle" :class="{ codex: harness === 'codex' }">
                   <span class="seg">claude</span><span class="bar-sep">|</span><span class="seg">codex</span>
@@ -171,6 +171,10 @@ const proof = [
         <div class="wrap band-in">
           <h2>Wear one suit today.</h2>
           <CommandField :command="INSTALL" />
+          <p class="note">
+            Describes the next release. 1.0.0 on npm has the old commands —
+            <a :href="`${GITHUB}/blob/main/RELEASE-NOTES.md`">release notes</a>
+          </p>
           <a class="more" :href="withBase('/guide/getting-started')">Read the guide</a>
         </div>
       </section>
@@ -510,6 +514,9 @@ h2 {
   padding: 80px 0;
   background: var(--ss-panel);
   border-block: 1px solid var(--ss-hair);
+}
+.band .note {
+  margin: -8px 0 0;
 }
 .band-in {
   display: flex;

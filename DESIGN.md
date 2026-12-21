@@ -160,7 +160,7 @@ Motion is a progressive layer. The `motion` library is imported only on the clie
 
 ## Brand files
 
-- `website/public/favicon.svg`: 64x64, rounded `#0d0c0a` tile, gold Space Grotesk 700 "S".
+- `website/public/favicon.svg`: 64x64, rounded `#0d0c0a` tile, gold bold "S" (Space Grotesk where installed, else Arial bold: an SVG favicon cannot load web fonts).
 - `website/public/og.png`: 1200x630 share image, rendered from `website/.vitepress/og-template.html` (not served). Re-render by opening the template in a 1200x630 headless browser, waiting for `document.fonts.ready`, and taking a screenshot.
 
 ## Do and Don't

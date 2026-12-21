@@ -88,20 +88,20 @@ const { animated, seek } = useFigure(
       <div class="grid">
         <!-- the session: only ever what was reviewed -->
         <section class="box session" data-sess aria-label="Session">
-          <h3 class="label">
+          <p class="label">
             <span>SESSION · suit: {{ flow.suit.name }}</span>
             <span v-if="snapshot" class="tag" data-snap data-anim>reviewed snapshot</span>
-          </h3>
+          </p>
           <div class="chips">
             <Chip v-for="s in skills" :key="s" kind="skill" :name="s" state="picked" data-chip data-anim />
             <Chip kind="MCP server" :name="server" state="picked" data-chip data-arxiv data-anim />
           </div>
           <div class="stamps">
             <div class="stamp" :class="{ old: isAll }" data-stamp data-anim v-if="showOldStamp">
-              pinned sha-256 {{ drift.oldDigest }}
+              pinned {{ flow.suit.name }}@{{ drift.oldDigest }}
             </div>
             <div class="stamp" v-if="showNewStamp || isAll" data-stamp-new data-anim>
-              pinned sha-256 {{ drift.newDigest }}
+              pinned {{ flow.suit.name }}@{{ drift.newDigest }}
             </div>
           </div>
           <div v-if="!isAll && at >= 3" class="approved" data-approved data-anim>approved: pins the changed copy</div>
@@ -111,10 +111,10 @@ const { animated, seek } = useFigure(
 
         <!-- the server definition on disk: what can change -->
         <section class="box disk" data-disk data-anim aria-label="On disk">
-          <h3 class="label">
+          <p class="label">
             <span>ON DISK · {{ drift.changedItem }}</span>
             <span v-if="waiting || isAll" class="tag err" data-wait data-anim>waiting for review</span>
-          </h3>
+          </p>
           <div class="slot" data-slot>
             <span v-if="at < 3 || isAll" class="chg" :class="{ changed: changed }">
               <Chip kind="MCP server" :name="server" :state="changed ? 'lit' : 'picked'" data-chip data-anim />
@@ -129,8 +129,8 @@ const { animated, seek } = useFigure(
           >{{ marked ? d.mark : " " }}{{ d.text }}
 </span></template></pre>
           <div class="sum" :class="{ bad: changed }">
-            sha-256 {{ diskDigest }}
-            <span v-if="at >= 1 && at < 3 || isAll" class="mismatch" data-mismatch data-anim>≠ pinned {{ drift.oldDigest }}</span>
+            suit now {{ flow.suit.name }}@{{ diskDigest }}
+            <span v-if="at >= 1 && at < 3 || isAll" class="mismatch" data-mismatch data-anim>≠ pinned {{ flow.suit.name }}@{{ drift.oldDigest }}</span>
           </div>
         </section>
       </div>
@@ -140,8 +140,8 @@ const { animated, seek } = useFigure(
       </template>
     </FigFrame>
     <p class="caption">
-      Approval pins the exact bytes of what a suit runs. A change waits for your review; until then, sessions use
-      the version you approved.
+      Approval pins the exact bytes you reviewed. A change to an MCP server waits for your review; until then,
+      sessions use the version you approved.
       <span class="muted">Describes the next release.</span>
     </p>
   </div>

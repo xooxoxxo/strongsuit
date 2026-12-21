@@ -58,7 +58,7 @@ const panelClass = (i: number) => ({
 const reviewLines = flow.review.filter((l) => l.tone !== "out" || l.text.startsWith("Approve these"));
 const stageLines: TermLine[][] = [[{ text: "$ _", tone: "cmd" }], flow.create, reviewLines, flow.run, flow.runCodex];
 const terminalLines = computed<TermLine[]>(() =>
-  stage.value === "all" ? stageLines.map((l) => l[0]) : stageLines[stage.value],
+  stage.value === "all" ? stageLines.slice(1).map((l) => l[0]) : stageLines[stage.value],
 );
 
 // ---- client animation -------------------------------------------------------
@@ -141,7 +141,7 @@ const { animated, seek } = useFigure(root, stages, applyState, (i, ctx) =>
               :rows="flow.reviewRows"
               :revealed="revealed"
               :approved-count="approved"
-              :digest="flow.suit.digest"
+              :digest="`${flow.suit.name}@${flow.suit.digest}`"
               :stamped="stamped"
             />
           </div>
