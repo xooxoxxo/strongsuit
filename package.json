@@ -34,6 +34,7 @@
     "test": "vitest run",
     "docs:dev": "vitepress dev website",
     "docs:build": "vitepress build website",
+    "docs:check": "node website/scripts/check-build.mjs",
     "docs:preview": "vitepress preview website",
     "prepublishOnly": "npm run build"
   },
@@ -48,6 +49,7 @@
   "devDependencies": {
     "@types/inquirer": "^9.0.10",
     "@types/node": "^22.20.5",
+    "motion": "15.0.3",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitepress": "^1.6.4",
