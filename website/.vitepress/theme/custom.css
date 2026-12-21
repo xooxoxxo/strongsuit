@@ -1,23 +1,52 @@
-:root {
-  --vp-c-brand-1: #e0a82e;
-  --vp-c-brand-2: #c9931f;
-  --vp-c-brand-3: #b28414;
-  --vp-home-hero-name-color: transparent;
-  --vp-home-hero-name-background: linear-gradient(120deg, #e0a82e 30%, #f5d061);
-  --vp-home-hero-image-filter: drop-shadow(0 8px 32px rgba(224, 168, 46, 0.25));
-}
-
+/* Maps VitePress variables onto the strongsuit tokens (tokens.css). Dark only. */
+:root,
 .dark {
-  --vp-c-bg: #0f1115;
-  --vp-c-bg-alt: #14171d;
-  --vp-c-bg-soft: #1a1e26;
+  color-scheme: dark;
+  --vp-c-bg: var(--ss-surface);
+  --vp-c-bg-alt: var(--ss-panel);
+  --vp-c-bg-elv: var(--ss-panel);
+  --vp-c-bg-soft: var(--ss-panel-high);
+  --vp-c-divider: var(--ss-hair);
+  --vp-c-border: var(--ss-hair);
+  --vp-c-gutter: var(--ss-surface);
+  --vp-c-brand-1: var(--ss-gold);
+  --vp-c-brand-2: var(--ss-gold-hover);
+  --vp-c-brand-3: var(--ss-gold-deep);
+  --vp-c-brand-soft: var(--ss-thread);
+  --vp-c-text-1: var(--ss-text);
+  --vp-c-text-2: var(--ss-text-body);
+  --vp-c-text-3: var(--ss-text-body);
+  --vp-font-family-base: var(--ss-font-body);
+  --vp-font-family-mono: var(--ss-font-mono);
+  --vp-code-block-bg: var(--ss-panel);
+  --vp-code-bg: var(--ss-panel-high);
 }
 
-.VPHero .image-src {
-  max-width: 320px;
-  max-height: 320px;
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3,
+.vp-doc h4,
+.VPNavBarTitle .title,
+.VPSidebarItem.level-0 > .item .text {
+  font-family: var(--ss-font-display);
 }
 
 .vp-doc div[class*="language-"] {
-  border: 1px solid rgba(224, 168, 46, 0.12);
+  border: 1px solid var(--ss-thread);
+  border-radius: var(--ss-radius-control);
+}
+
+/* Route transition: root cross-fade, nav bar holds still. */
+.VPNav {
+  view-transition-name: ss-nav;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: var(--ss-ease-out);
+}
+
+::view-transition-group(ss-nav) {
+  animation: none;
 }
