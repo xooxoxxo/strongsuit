@@ -39,7 +39,7 @@ const approved = (i: number) => i < (props.approvedCount ?? props.revealed);
     </ul>
     <div v-if="digest" class="foot">
       <span class="pin">pinned sha-256 {{ digest }}</span>
-      <span class="stamp" :class="{ on: stamped }" data-stamp aria-hidden="true">PINNED</span>
+      <span class="stamp" :class="{ on: stamped }" data-stamp data-anim aria-hidden="true">PINNED</span>
     </div>
   </div>
 </template>
@@ -140,7 +140,7 @@ const approved = (i: number) => i < (props.approvedCount ?? props.revealed);
   font-size: 0.6rem;
   font-weight: 700;
   letter-spacing: 0.14em;
-  transform: rotate(-6deg);
+  rotate: -6deg; /* individual property: composes with Motion's scale transform */
   opacity: 0;
 }
 .stamp.on {

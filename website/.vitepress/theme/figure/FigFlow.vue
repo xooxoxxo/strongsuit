@@ -32,7 +32,7 @@ const countSkills = computed(() => Math.round(progress.value * suitSkills));
 const countMcp = computed(() => Math.round(progress.value * suitMcp));
 
 const inSuit = (kind: string, name: string) => (kind === "skill" ? flow.suit.skills : flow.suit.mcp).includes(name);
-// The suit's MCP server is part of the library too, even where the capture sample omits it.
+// The arxiv chip is appended because the capture's library list lacks the suit's MCP server.
 const libraryItems = computed(() => {
   const items = [...flow.library];
   for (const name of flow.suit.mcp) if (!items.some((c) => c.name === name)) items.push({ kind: "MCP server", name });
@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
             <div class="session-name">session</div>
             <div class="counts">+{{ countSkills }} skills +{{ countMcp }} MCP · {{ flow.suit.tokens }}</div>
             <div class="small">hidden: {{ flow.hidden.skills }} skills, {{ flow.hidden.mcp }} MCP servers</div>
-            <div class="small gold">global untouched</div>
+            <div class="small">global untouched</div>
           </div>
         </section>
 
@@ -348,7 +348,6 @@ onBeforeUnmount(() => {
   color: var(--ss-text-body);
   overflow-wrap: anywhere;
 }
-.small.gold,
 .counts {
   color: var(--ss-gold);
 }
