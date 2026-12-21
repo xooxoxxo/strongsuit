@@ -4,20 +4,42 @@ import type { Theme } from "vitepress";
 import "./tokens.css";
 import "./custom.css";
 
+const FALLBACK_MS = 3000;
+
 const theme: Theme = {
   extends: DefaultTheme,
   enhanceApp({ router }) {
     if (typeof document === "undefined" || !("startViewTransition" in document)) return;
-    // VitePress route hooks cannot wait for the DOM update, so wrap router.go
-    // and resolve the transition once the new page has rendered.
-    const go = router.go.bind(router);
-    router.go = async (to) => {
-      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return go(to);
-      const transition = document.startViewTransition(async () => {
-        await go(to);
-        await nextTick();
-      });
-      await transition.updateCallbackDone.catch(() => {});
+    // Every link click goes through VitePress's internal go(), which awaits
+    // onBeforeRouteChange before loading and onAfterRouteChange after. Start the
+    // view transition in the first and finish it in the second.
+    let finish: (() => void) | null = null;
+    const prevBefore = router.onBeforeRouteChange;
+    const prevAfter = router.onAfterRouteChange;
+
+    router.onBeforeRouteChange = async (to) => {
+      if ((await prevBefore?.(to)) === false) return false;
+      finish?.(); // never leave an earlier transition hanging
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const transition = document.startViewTransition(
+        () =>
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, FALLBACK_MS); // go() threw: unfreeze
+            finish = () => {
+              clearTimeout(timer);
+              finish = null;
+              resolve();
+            };
+          }),
+      );
+      transition.ready.catch(() => {});
+      transition.finished.catch(() => {});
+    };
+
+    router.onAfterRouteChange = async (to) => {
+      await prevAfter?.(to);
+      await nextTick();
+      finish?.();
     };
   },
 };
