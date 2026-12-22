@@ -81,7 +81,7 @@ async function renameSuit(from: string): Promise<void> {
 }
 
 async function deleteSuit(name: string): Promise<void> {
-  if (!(await answered(confirmDelete(name)))) return focusControl("menu", name);
+  if (!(await answered(confirmDelete(name, ledger.onlyIn(name))))) return focusControl("menu", name);
   if (await ledger.remove(name)) focusControl("new");
   else focusControl("menu", name);
 }

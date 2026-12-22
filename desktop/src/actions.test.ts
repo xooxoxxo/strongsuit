@@ -428,3 +428,40 @@ describe("a queued rename or delete", () => {
     expect(log).toEqual([]);
   });
 });
+
+describe("the mcp servers only one suit defines", () => {
+  it("names them, and not the ones another suit keeps", async () => {
+    const { it: l } = await ledger();
+    expect(l.onlyIn("base")).toEqual(["db"]);
+    expect(l.onlyIn("web")).toEqual([]); // inherited, not defined there
+    expect(l.onlyIn("solo")).toEqual([]);
+    own.solo = ["mcp:db"];
+    await l.reload();
+    expect(l.onlyIn("base")).toEqual([]);
+  });
+
+  it("does not count a copy that is not written yet", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    const copy = l.click("solo", "mcp", "db");
+    expect(l.onlyIn("base")).toEqual(["db"]);
+    await tick();
+    release("edit");
+    await copy;
+    expect(l.onlyIn("base")).toEqual([]);
+  });
+
+  it("names a server still being copied into the suit once its source is going", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    const copy = l.click("solo", "mcp", "db");
+    const untick = l.click("base", "mcp", "db");
+    await tick();
+    expect(l.onlyIn("solo")).toEqual(["db"]);
+    for (let i = 0; i < 2; i++) {
+      release("edit");
+      await tick();
+    }
+    await Promise.all([copy, untick]);
+  });
+});

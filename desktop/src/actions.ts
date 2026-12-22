@@ -130,7 +130,7 @@ export class Ledger {
       }
       from = offered.length > 1 ? await this.hooks.chooseDonor(target, name, offered) : offered[0];
       if (from === undefined) return;
-    } else if (kind === "mcp" && this.isOnlyDefinition(target, name)) {
+    } else if (kind === "mcp" && this.onlyIn(target).includes(name)) {
       if (!(await this.hooks.confirmForget(target, name))) return;
     }
     // The grid may have changed while a dialog was open.
@@ -183,13 +183,21 @@ export class Ledger {
   }
 
   /**
-   * Whether no other suit is sure to keep this server: a copy still waiting may
-   * fail, and a suit queued for rename or delete may not be there after it.
+   * The mcp servers of `target` that no other suit is sure to keep: a copy still
+   * waiting may fail, and a suit queued for rename or delete may not be there after it.
    */
-  private isOnlyDefinition(target: string, name: string): boolean {
-    const written = this.pending.filter((edit) => !edit.own).reduce(apply, this.base!);
-    const row = written.groups.flatMap((g) => g.rows).find((r) => r.kind === "mcp" && r.name === name);
-    return row === undefined || this.donorsFor(target, row).length === 0;
+  onlyIn(target: string): string[] {
+    const shown = this.grid();
+    if (shown === undefined) return [];
+    const kept = this.pending.filter((edit) => !edit.own).reduce(apply, this.base!);
+    const servers = (grid: Grid): Row[] => grid.groups.flatMap((g) => g.rows).filter((r) => r.kind === "mcp");
+    return servers(shown)
+      .filter((row) => row.cells[target] === "own")
+      .filter((row) => {
+        const written = servers(kept).find((r) => r.name === row.name);
+        return written === undefined || this.donorsFor(target, written).length === 0;
+      })
+      .map((row) => row.name);
   }
 
   /** `holds` is a suit whose cells are left alone until this is over. */

@@ -43,9 +43,14 @@ export async function askName(title: string, action: string, initial = ""): Prom
   return (await done) === "ok" ? input.value.trim() : undefined;
 }
 
-export async function confirmDelete(name: string): Promise<boolean> {
-  const text = el("p", {}, "This removes the suit only. The library is not touched.");
-  return (await modal(`Delete suit “${name}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";
+/** `servers` are the mcp servers whose only definition is in this suit. */
+export async function confirmDelete(name: string, servers: string[]): Promise<boolean> {
+  const body = [el("p", {}, "This removes the suit only. The library is not touched.")];
+  if (servers.length > 0) {
+    const lost = `No other suit defines these MCP servers, so their settings are deleted with it and can't be restored from the app: ${servers.join(", ")}.`;
+    body.push(el("p", {}, lost));
+  }
+  return (await modal(`Delete suit “${name}”?`, body, [submit("Delete", "ok", "danger")])) === "ok";
 }
 
 export async function confirmForget(target: string, server: string): Promise<boolean> {
