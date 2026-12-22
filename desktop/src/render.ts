@@ -7,7 +7,7 @@ import { GROUP_TITLES, type Column, type Grid, type Row } from "./grid";
 
 type Attrs = Record<string, string | boolean | undefined>;
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs)) {
     if (value === undefined || value === false) continue;
@@ -29,9 +29,13 @@ function header(column: Column): HTMLTableCellElement {
     );
   }
   const from = column.parents.length > 0 ? `from ${column.parents.join(", ")}` : "";
-  const [text, mark] = column.readOnly ? ["⊘ read-only", "ro"] : column.needsReview ? ["● needs review", "rv"] : [from, ""];
+  // A read-only suit that needs review shows both.
+  const subs: [string, string][] = [];
+  if (column.readOnly) subs.push(["⊘ read-only", "ro"]);
+  if (column.needsReview) subs.push(["● needs review", "rv"]);
+  if (subs.length === 0) subs.push([from, ""]);
   const all = [column.readOnly ? "read-only" : "", column.needsReview ? "needs review" : "", from].filter(Boolean).join(" · ");
-  return el("th", { scope: "col", class: "s", title: all || undefined }, title, el("div", { class: `sub ${mark}` }, text));
+  return el("th", { scope: "col", class: "s", title: all || undefined }, title, ...subs.map(([text, mark]) => el("div", { class: `sub ${mark}` }, text)));
 }
 
 function cell(row: Row, column: Column): HTMLTableCellElement {
@@ -58,6 +62,8 @@ function cell(row: Row, column: Column): HTMLTableCellElement {
     },
     el("i", { "aria-hidden": "true" }),
   );
+  // `title` shows on hover only; this shows on keyboard focus.
+  if (hint !== undefined) button.append(el("span", { class: "hint", "aria-hidden": "true" }, hint));
   return el("td", { class: column.readOnly ? "ro" : undefined }, button);
 }
 
