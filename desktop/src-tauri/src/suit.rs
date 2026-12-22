@@ -2,9 +2,12 @@
 //! strongsuit rules; everything it knows comes from the JSON `suit` prints.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tauri::Manager;
@@ -16,13 +19,20 @@ const ALLOWED: [&str; 6] = ["library", "list", "edit", "new", "rename", "delete"
 /// Set to a `suit` binary to use it instead of any other.
 const ENV_BIN: &str = "STRONGSUIT_SUIT_BIN";
 
+/// Commands that write. An old `suit` reads `new` as its legacy edit command,
+/// so these run only after [`check_compatible`].
+const MUTATING: [&str; 4] = ["edit", "new", "rename", "delete"];
+
+/// How long one `suit` call may take.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Debug)]
 pub enum SuitError {
     NotAllowed(String),
     NotFound(String),
     /// `suit` ran and said why it failed.
     Cli(String),
-    /// The installed `suit` is too old for this app; holds its stderr.
+    /// The installed `suit` is too old for this app; holds what it said.
     Outdated(String),
     Failed(String),
 }
@@ -36,9 +46,9 @@ impl std::fmt::Display for SuitError {
                 "suit was not found{at}. Install strongsuit, or set \"suit\" to its path in the app's settings.json"
             ),
             SuitError::Cli(message) | SuitError::Failed(message) => f.write_str(message),
-            SuitError::Outdated(stderr) => write!(
+            SuitError::Outdated(said) => write!(
                 f,
-                "this suit is too old for the app; update strongsuit (suit said: {stderr})"
+                "this suit is too old for the app; update strongsuit (suit said: {said})"
             ),
         }
     }
@@ -85,6 +95,12 @@ pub fn find_suit_in(
 ) -> Result<PathBuf, SuitError> {
     let env_bin = env_bin.filter(|v| !v.is_empty()).map(Path::new);
     if let Some(chosen) = env_bin.or(setting) {
+        if !chosen.is_absolute() {
+            return Err(SuitError::Failed(format!(
+                "the path to suit must be absolute, not '{}'",
+                chosen.display()
+            )));
+        }
         return if is_executable(chosen) {
             Ok(chosen.to_path_buf())
         } else {
@@ -115,12 +131,23 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// `{"suit":"/path"}` in `<config_dir>/settings.json`, if it is there.
-pub fn setting_from(config_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(config_dir.join("settings.json")).ok()?;
-    let settings: Value = serde_json::from_str(&text).ok()?;
-    let suit = settings.get("suit")?.as_str()?;
-    (!suit.is_empty()).then(|| PathBuf::from(suit))
+/// `{"suit":"/path"}` in `<config_dir>/settings.json`. No file, or no `suit`
+/// key, is no setting; a file that cannot be read as that is an error.
+pub fn setting_from(config_dir: &Path) -> Result<Option<PathBuf>, SuitError> {
+    let file = config_dir.join("settings.json");
+    let broken = |why: String| SuitError::Failed(format!("{}: {why}", file.display()));
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(broken(e.to_string())),
+    };
+    let settings: serde_json::Map<String, Value> =
+        serde_json::from_str(&text).map_err(|e| broken(e.to_string()))?;
+    match settings.get("suit") {
+        None => Ok(None),
+        Some(Value::String(suit)) => Ok(Some(PathBuf::from(suit))),
+        Some(_) => Err(broken("\"suit\" must be a string".to_string())),
+    }
 }
 
 /// `suit` is a `#!/usr/bin/env node` script, so its PATH must reach `node`:
@@ -146,56 +173,153 @@ fn child_path(bin: &Path) -> OsString {
     std::env::join_paths(dirs).unwrap_or(own)
 }
 
-/// Runs `bin args... --json` without a shell and returns the one JSON value it prints.
-pub fn run_suit(bin: &Path, args: &[String]) -> Result<Value, SuitError> {
-    let command = args.first().map(String::as_str).unwrap_or_default();
-    if !ALLOWED.contains(&command) {
-        return Err(SuitError::NotAllowed(format!("'suit {command}'")));
-    }
-    // After `--`, suit would not read the `--json` added below.
-    if args.iter().any(|a| a == "--") {
-        return Err(SuitError::NotAllowed("a '--' argument".to_string()));
-    }
+/// What one finished `suit` process left.
+struct Finished {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
 
-    let output = Command::new(bin)
+/// Reads a pipe to its end on a thread of its own, so the child never blocks on
+/// a full one.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            // What was read before an error is still worth showing.
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = send.send(bytes);
+    });
+    receive
+}
+
+/// Runs `bin args... --json` without a shell, and kills it after `timeout`.
+fn execute(bin: &Path, args: &[String], timeout: Duration) -> Result<Finished, SuitError> {
+    let failed = |e: std::io::Error| {
+        if bin.exists() {
+            SuitError::Failed(format!("could not run {}: {e}", bin.display()))
+        } else {
+            SuitError::NotFound(format!(" at {}", bin.display()))
+        }
+    };
+    let mut child = Command::new(bin)
         .args(args)
         .arg("--json")
         .env("PATH", child_path(bin))
         .stdin(Stdio::null())
-        .output()
-        .map_err(|e| {
-            if bin.exists() {
-                SuitError::Failed(format!("could not run {}: {e}", bin.display()))
-            } else {
-                SuitError::NotFound(format!(" at {}", bin.display()))
-            }
-        })?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
 
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    // A process that `suit` started can hold a pipe open after `suit` is gone,
+    // so the reads have the same deadline, and are not joined.
+    let finished = loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            break stdout.recv_timeout(left()).ok().and_then(|stdout| {
+                let stderr = stderr.recv_timeout(left()).ok()?;
+                Some(Finished {
+                    status,
+                    stdout,
+                    stderr,
+                })
+            });
+        }
+        if left().is_zero() {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    finished.ok_or_else(|| {
+        // Both fail only when the child has already exited.
+        let _ = child.kill();
+        let _ = child.wait();
+        SuitError::Failed(format!(
+            "suit {} did not answer within {} seconds and was stopped",
+            args[0],
+            timeout.as_secs_f32()
+        ))
+    })
+}
+
+/// The start of what `suit` printed, for an error message.
+fn snippet(text: &str) -> String {
+    text.trim().chars().take(200).collect()
+}
+
+/// The one JSON value `suit` printed, or why there is none.
+fn call(bin: &Path, args: &[String], timeout: Duration) -> Result<Value, SuitError> {
+    let command = &args[0];
+    let output = execute(bin, args, timeout)?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) else {
-        // An old suit does not know the command, or `library` prints no JSON.
-        return Err(
-            if command == "library" || stderr.contains("unknown command") {
-                SuitError::Outdated(stderr)
-            } else {
-                SuitError::Failed(format!(
-                    "suit {command} failed ({}): {stderr}",
-                    output.status
-                ))
-            },
-        );
+    let failed = || {
+        SuitError::Failed(format!(
+            "suit {command} failed ({}): {stderr}",
+            output.status
+        ))
+    };
+
+    let Ok(value) = serde_json::from_str::<Value>(&stdout) else {
+        // An old suit prints its listing for people (exit 0) or its help on
+        // stdout; anything else, such as a crash, is shown as it is.
+        let old = output.status.success()
+            || stdout.contains("$ suit ")
+            || stderr.contains("unknown command");
+        return Err(if !old {
+            failed()
+        } else if stderr.is_empty() {
+            SuitError::Outdated(snippet(&stdout))
+        } else {
+            SuitError::Outdated(stderr)
+        });
     };
     if value["state"] == "error" {
         let message = value["message"].as_str().unwrap_or(&stderr);
         return Err(SuitError::Cli(message.to_string()));
     }
     if !output.status.success() {
-        return Err(SuitError::Failed(format!(
-            "suit {command} failed ({}): {stderr}",
-            output.status
-        )));
+        return Err(failed());
     }
     Ok(value)
+}
+
+/// `library --json` changes nothing and only a `suit` new enough for this app
+/// answers it.
+fn check_compatible(bin: &Path, timeout: Duration) -> Result<(), SuitError> {
+    let library = call(bin, &["library".to_string()], timeout)?;
+    if library["items"].is_array() {
+        Ok(())
+    } else {
+        Err(SuitError::Outdated(snippet(&library.to_string())))
+    }
+}
+
+/// Runs an allowlisted command and returns the one JSON value it prints.
+pub fn run_suit(bin: &Path, args: &[String]) -> Result<Value, SuitError> {
+    run_suit_within(bin, args, TIMEOUT)
+}
+
+/// [`run_suit`] with its own limit for each `suit` process.
+pub fn run_suit_within(bin: &Path, args: &[String], timeout: Duration) -> Result<Value, SuitError> {
+    let command = args.first().map(String::as_str).unwrap_or_default();
+    if !ALLOWED.contains(&command) {
+        return Err(SuitError::NotAllowed(format!("'suit {command}'")));
+    }
+    // After `--`, suit would not read the `--json` added to the arguments.
+    if args.iter().any(|a| a == "--") {
+        return Err(SuitError::NotAllowed("a '--' argument".to_string()));
+    }
+    if MUTATING.contains(&command) {
+        check_compatible(bin, timeout)?;
+    }
+    call(bin, args, timeout)
 }
 
 #[tauri::command]
@@ -203,7 +327,10 @@ pub async fn suit(app: tauri::AppHandle, args: Vec<String>) -> Result<Value, Str
     let config_dir = app.path().app_config_dir().ok();
     // The child process blocks: keep it off the async runtime's threads.
     tauri::async_runtime::spawn_blocking(move || {
-        let setting = config_dir.as_deref().and_then(setting_from);
+        let setting = match config_dir.as_deref() {
+            Some(dir) => setting_from(dir)?,
+            None => None,
+        };
         run_suit(&find_suit(setting.as_deref())?, &args)
     })
     .await
@@ -216,6 +343,7 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
 
     fn fake() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-suit.sh")
@@ -288,13 +416,6 @@ mod tests {
             Err(SuitError::Cli(m)) => assert_eq!(m, "no suit named 'missing'"),
             other => panic!("{other:?}"),
         }
-    }
-
-    #[test]
-    fn old_suit_without_library_is_reported() {
-        let message = run(&["library"]).unwrap_err().to_string();
-        assert!(message.contains("update strongsuit"), "{message}");
-        assert!(message.contains("unknown command 'library'"), "{message}");
     }
 
     #[test]
@@ -393,8 +514,132 @@ mod tests {
     #[test]
     fn setting_is_read_from_settings_json() {
         let t = TempDir::new("settings");
-        assert_eq!(setting_from(&t.0), None);
+        assert_eq!(setting_from(&t.0).unwrap(), None);
+        fs::write(t.0.join("settings.json"), r#"{"other":1}"#).unwrap();
+        assert_eq!(setting_from(&t.0).unwrap(), None);
         fs::write(t.0.join("settings.json"), r#"{"suit":"/x/suit"}"#).unwrap();
-        assert_eq!(setting_from(&t.0), Some(PathBuf::from("/x/suit")));
+        assert_eq!(setting_from(&t.0).unwrap(), Some(PathBuf::from("/x/suit")));
+    }
+
+    #[test]
+    fn a_broken_settings_file_is_an_error() {
+        let t = TempDir::new("broken-settings");
+        for text in ["{suit:", "[]", r#"{"suit":5}"#, r#"{"suit":null}"#] {
+            fs::write(t.0.join("settings.json"), text).unwrap();
+            let message = setting_from(&t.0).unwrap_err().to_string();
+            assert!(message.contains("settings.json"), "{text}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_path_must_be_absolute() {
+        // Relative to the test's working directory, this exists and runs.
+        let relative = Path::new("tests/fake-suit.sh");
+        for (env, setting) in [
+            (Some(relative.as_os_str()), None),
+            (None, Some(relative)),
+            (None, Some(Path::new(""))),
+        ] {
+            let message = find_suit_in(env, setting, None, &[])
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("absolute"), "{message}");
+        }
+    }
+
+    /// A symlink to a fake in `tests/`, so that the fake logs its calls.
+    struct Logged {
+        bin: PathBuf,
+        _dir: TempDir,
+    }
+
+    impl Logged {
+        fn new(script: &str, name: &str) -> Logged {
+            let dir = TempDir::new(name);
+            let bin = dir.0.join("suit");
+            let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests")
+                .join(script);
+            std::os::unix::fs::symlink(target, &bin).unwrap();
+            Logged { bin, _dir: dir }
+        }
+
+        fn run(&self, args: &[&str]) -> Result<Value, SuitError> {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            run_suit(&self.bin, &args)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            fs::read_to_string(self.bin.with_extension("log"))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn an_old_suit_is_reported_for_reading_commands() {
+        let old = Logged::new("fake-old-suit.sh", "old-read");
+        for (command, said) in [("list", "Skill library"), ("library", "Usage")] {
+            let message = old.run(&[command]).unwrap_err().to_string();
+            assert!(message.contains("update strongsuit"), "{message}");
+            assert!(message.contains(said), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_old_suit_is_never_asked_to_change_anything() {
+        let old = Logged::new("fake-old-suit.sh", "old-write");
+        for args in [
+            &["new", "x"][..],
+            &["edit", "x"],
+            &["rename", "a", "b"],
+            &["delete", "x"],
+        ] {
+            let err = old.run(args).unwrap_err();
+            assert!(matches!(err, SuitError::Outdated(_)), "{args:?}: {err:?}");
+        }
+        assert_eq!(old.calls(), vec!["library --json"; 4]);
+    }
+
+    #[test]
+    fn a_current_suit_is_checked_before_a_change() {
+        let current = Logged::new("fake-suit.sh", "current-write");
+        current.run(&["new", "x"]).unwrap();
+        current.run(&["list"]).unwrap();
+        assert_eq!(
+            current.calls(),
+            ["library --json", "new x --json", "list --json"]
+        );
+    }
+
+    #[test]
+    fn a_crash_is_not_blamed_on_an_old_suit() {
+        let broken = Logged::new("fake-broken-suit.sh", "broken");
+        for args in [&["library"][..], &["new", "x"]] {
+            let message = broken.run(args).unwrap_err().to_string();
+            assert!(message.contains("node: No such file"), "{message}");
+            assert!(!message.contains("update strongsuit"), "{message}");
+        }
+        assert_eq!(broken.calls(), vec!["library --json"; 2]);
+    }
+
+    #[test]
+    fn a_hung_suit_is_killed() {
+        let started = std::time::Instant::now();
+        let args = ["list".to_string(), "--hang".to_string()];
+        let message = run_suit_within(&fake(), &args, Duration::from_millis(300))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("did not answer"), "{message}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn output_larger_than_a_pipe_does_not_deadlock() {
+        let args = ["list".to_string(), "--big".to_string()];
+        let value = run_suit_within(&fake(), &args, Duration::from_secs(20)).unwrap();
+        assert_eq!(value["big"].as_str().unwrap().len(), 300000);
     }
 }
