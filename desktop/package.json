@@ -5,13 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/space-grotesk": "5.3.1",
+    "@fontsource/space-mono": "5.3.1",
+    "@fontsource/ubuntu-sans": "5.3.1",
     "@tauri-apps/api": "2.13.0"
   },
   "devDependencies": {
     "typescript": "7.0.2",
-    "vite": "8.4.4"
+    "vite": "8.4.4",
+    "vitest": "4.1.12"
   }
 }

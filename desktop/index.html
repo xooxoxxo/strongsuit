@@ -6,8 +6,34 @@
     <title>Strongsuit</title>
   </head>
   <body>
-    <h1>Strongsuit</h1>
-    <pre id="out">Loading…</pre>
+    <header>
+      <h1>strongsuit</h1>
+      <input id="q" type="search" placeholder="Search library" aria-label="Search library" autocomplete="off" spellcheck="false" />
+      <div id="kinds" role="group" aria-label="Kind">
+        <button type="button" value="all" aria-pressed="true">all</button>
+        <button type="button" value="skills" aria-pressed="false">skills</button>
+        <button type="button" value="commands" aria-pressed="false">commands</button>
+        <button type="button" value="agents" aria-pressed="false">agents</button>
+        <button type="button" value="rules" aria-pressed="false">rules</button>
+        <button type="button" value="mcp" aria-pressed="false">mcp</button>
+        <button type="button" value="new" aria-pressed="false">new</button>
+      </div>
+      <select id="kind" aria-label="Kind">
+        <option value="all">all</option>
+        <option value="skills">skills</option>
+        <option value="commands">commands</option>
+        <option value="agents">agents</option>
+        <option value="rules">rules</option>
+        <option value="mcp">mcp</option>
+        <option value="new">new</option>
+      </select>
+      <label class="check"><input id="hide" type="checkbox" />Hide unused rows</label>
+    </header>
+    <main id="grid">Loading…</main>
+    <footer>
+      <span id="error" role="alert"></span>
+      <span id="counts"></span>
+    </footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
