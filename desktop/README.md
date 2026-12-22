@@ -10,6 +10,9 @@ column per suit.
 - Items a suit gets from a parent (`extends`), and read-only suits, can't be
   changed here.
 
+**Ticking, unticking or renaming rewrites the suit's `suit.yaml`.** Key order is
+normalized and YAML comments are lost.
+
 The app holds no rules of its own: it runs `suit library`, `list`, `edit`,
 `new`, `rename` and `delete`. It never runs, installs or approves anything, so
 after a change, review the suit in a terminal (`suit review <suit>`).
