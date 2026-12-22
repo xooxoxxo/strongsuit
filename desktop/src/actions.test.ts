@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { EditQueue, Ledger, refresh, toggle, type Hooks } from "./actions";
+import { EditQueue, Ledger, refresh, StatusLine, toggle, type Hooks } from "./actions";
 import { suit } from "./api";
 import { buildGrid, type Cell, type Kind, type LibraryJson, type ListRow } from "./grid";
 
@@ -85,6 +85,7 @@ async function ledger(over: Partial<Hooks> = {}) {
     changed: () => seen.push(cellOf(it, "solo", "skills", "x")),
     status: (kind, text) => status.push([kind, text]),
     chooseDonor: async () => undefined,
+    confirmForget: async () => true,
     ...over,
   };
   const it: Ledger = new Ledger(hooks);
@@ -101,8 +102,13 @@ function cellOf(it: Ledger, suitName: string, kind: Kind, name: string): Cell | 
 const writes = () => log.filter((l) => !l.startsWith("library") && !l.startsWith("list"));
 
 describe("refresh", () => {
-  it("calls library then list and builds the grid", async () => {
-    const grid = await refresh();
+  it("starts list only when library has answered", async () => {
+    held.set("library", []);
+    const reading = refresh();
+    await tick();
+    expect(log).toEqual(["library"]);
+    release("library");
+    const grid = await reading;
     expect(log).toEqual(["library", "list"]);
     expect(grid).toEqual(buildGrid(library(), suits));
   });
@@ -292,5 +298,133 @@ describe("suits", () => {
     expect(status).toEqual([["error", "suit 'base' is extended by 'web'"]]);
     failures.clear();
     expect(await l.create("fresh")).toBe(true);
+  });
+});
+
+describe("an mcp add with no donor", () => {
+  const message = "No other suit defines the mcp server “db”, so there is nothing to copy it from.";
+
+  it("is not queued on a double click of the only definition", async () => {
+    const { it: l, status } = await ledger();
+    held.set("edit", []);
+    const first = l.click("base", "mcp", "db");
+    await tick(); // the confirm has been answered
+    const second = l.click("base", "mcp", "db");
+    await tick();
+    expect(cellOf(l, "base", "mcp", "db")).toBe("none");
+    expect(status).toEqual([["error", message]]);
+    release("edit");
+    await Promise.all([first, second]);
+    expect(writes()).toEqual(["edit base --remove mcp:db"]);
+  });
+});
+
+describe("removing the last definition of an mcp server", () => {
+  it("asks first, and a no writes nothing", async () => {
+    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
+    const { it: l } = await ledger({ confirmForget });
+    await l.click("base", "mcp", "db");
+    expect(confirmForget).toHaveBeenCalledWith("base", "db");
+    expect(log).toEqual([]);
+    expect(cellOf(l, "base", "mcp", "db")).toBe("own");
+    confirmForget.mockResolvedValue(true);
+    await l.click("base", "mcp", "db");
+    expect(writes()).toEqual(["edit base --remove mcp:db"]);
+  });
+
+  it("does not ask when another suit defines it, or for a skill", async () => {
+    own.solo = ["mcp:db"];
+    const confirmForget = vi.fn<Hooks["confirmForget"]>();
+    const { it: l } = await ledger({ confirmForget });
+    await l.click("base", "mcp", "db");
+    await l.click("base", "skills", "x");
+    expect(confirmForget).not.toHaveBeenCalled();
+    expect(writes()).toEqual(["edit base --remove mcp:db", "edit base --remove skills:x"]);
+  });
+
+  it("does not count a copy that is not written yet", async () => {
+    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
+    const { it: l } = await ledger({ confirmForget });
+    held.set("edit", []);
+    const copy = l.click("solo", "mcp", "db");
+    await l.click("base", "mcp", "db");
+    expect(confirmForget).toHaveBeenCalledTimes(1);
+    await tick();
+    release("edit");
+    await copy;
+  });
+
+  it("does not count a suit that is queued for deletion", async () => {
+    own.solo = ["mcp:db"];
+    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
+    const { it: l } = await ledger({ confirmForget });
+    const gone = l.remove("solo");
+    await l.click("base", "mcp", "db");
+    expect(confirmForget).toHaveBeenCalledTimes(1);
+    await gone;
+  });
+});
+
+describe("status line", () => {
+  function line() {
+    const shown: [string, string][] = [];
+    const status = new StatusLine((kind, text) => shown.push([kind, text]));
+    return { status, last: () => shown.at(-1) };
+  }
+
+  it("keeps the edit error when the read after it fails too", async () => {
+    const { status, last } = line();
+    const { it: l } = await ledger({ status: (kind, text) => status.show(kind, text) });
+    failures.set("edit", "suit 'solo' changed");
+    failures.set("list", "list broke");
+    await l.click("solo", "skills", "x");
+    expect(log).toEqual(["edit solo --add skills:x", "library", "list"]);
+    expect(last()).toEqual(["error", "suit 'solo' changed"]);
+  });
+
+  it("holds the first error until cleared; a note does not replace it", () => {
+    const { status, last } = line();
+    status.show("note", "a note");
+    status.show("error", "first");
+    status.show("error", "second");
+    status.show("note", "another");
+    expect(last()).toEqual(["error", "first"]);
+    status.clear();
+    expect(last()).toEqual(["", ""]);
+    status.show("error", "third");
+    expect(last()).toEqual(["error", "third"]);
+  });
+});
+
+describe("a queued rename or delete", () => {
+  const busy = (l: Ledger) => l.grid()!.columns.filter((c) => c.busy).map((c) => c.name);
+
+  it.each([
+    ["rename", (l: Ledger) => l.rename("solo", "alone")],
+    ["delete", (l: Ledger) => l.remove("solo")],
+  ])("%s: the column ignores clicks until it is done", async (command, start) => {
+    const { it: l } = await ledger();
+    held.set(command, []);
+    const done = start(l);
+    expect(busy(l)).toEqual(["solo"]);
+    await l.click("solo", "skills", "x");
+    await tick();
+    release(command);
+    await done;
+    expect(writes().filter((w) => w.startsWith("edit"))).toEqual([]);
+    expect(busy(l)).toEqual([]);
+  });
+
+  it("is free again after a refusal", async () => {
+    const { it: l } = await ledger();
+    failures.set("delete", "no");
+    await l.remove("solo");
+    expect(busy(l)).toEqual([]);
+  });
+
+  it("rename to the same name writes nothing", async () => {
+    const { it: l } = await ledger();
+    expect(await l.rename("solo", "solo")).toBe(true);
+    expect(log).toEqual([]);
   });
 });

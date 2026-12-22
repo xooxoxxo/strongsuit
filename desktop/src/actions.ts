@@ -19,7 +19,9 @@ export class EditQueue {
 }
 
 export async function refresh(): Promise<Grid> {
-  const [library, list] = await Promise.all([suit(["library"]), suit(["list"])]);
+  // In turn: a failed one must not leave the other running under the next write.
+  const library = await suit(["library"]);
+  const list = await suit(["list"]);
   return buildGrid(library as LibraryJson, (list as { suits: ListRow[] }).suits);
 }
 
@@ -36,12 +38,34 @@ export function toggle(target: string, row: Row, from = donors(target, row)[0]):
   return row.kind === "mcp" && from !== undefined ? [...args, "--from", from] : args;
 }
 
+export type StatusKind = "error" | "note";
+
+/** What the status bar says. The first error holds until `clear`, called on the next user action. */
+export class StatusLine {
+  private failed = false;
+
+  constructor(private readonly render: (kind: StatusKind | "", text: string) => void) {}
+
+  show(kind: StatusKind, text: string): void {
+    if (this.failed) return;
+    this.failed = kind === "error";
+    this.render(kind, text);
+  }
+
+  clear(): void {
+    this.failed = false;
+    this.render("", "");
+  }
+}
+
 export interface Hooks {
   /** `grid()` may answer differently now. */
   changed(): void;
-  status(kind: "error" | "note", text: string): void;
+  status(kind: StatusKind, text: string): void;
   /** Resolves to the chosen donor, or `undefined` to leave things as they are. */
   chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined>;
+  /** Asked before a remove that deletes the only definition of an mcp server. */
+  confirmForget(target: string, server: string): Promise<boolean>;
 }
 
 interface Edit {
@@ -73,11 +97,15 @@ export class Ledger {
   private base: Grid | undefined;
   private pending: Edit[] = [];
   private waitingRead: Promise<void> | undefined;
+  /** Suits with a rename or delete queued. */
+  private busy: string[] = [];
 
   constructor(private readonly hooks: Hooks) {}
 
   grid(): Grid | undefined {
-    return this.base === undefined ? undefined : this.pending.reduce(apply, this.base);
+    if (this.base === undefined) return undefined;
+    const shown = this.pending.reduce(apply, this.base);
+    return { ...shown, columns: shown.columns.map((c) => (this.busy.includes(c.name) ? { ...c, busy: true } : c)) };
   }
 
   /** Reads again. Calls made while a read still waits its turn share it. */
@@ -95,11 +123,17 @@ export class Ledger {
     if (cellRow === undefined) return;
     let from: string | undefined;
     if (kind === "mcp" && cellRow.cells[target] === "none") {
-      const offered = donors(target, cellRow);
+      const offered = this.donorsFor(target, cellRow);
+      if (offered.length === 0) {
+        this.hooks.status("error", `No other suit defines the mcp server “${name}”, so there is nothing to copy it from.`);
+        return;
+      }
       from = offered.length > 1 ? await this.hooks.chooseDonor(target, name, offered) : offered[0];
-      if (offered.length > 1 && from === undefined) return;
+      if (from === undefined) return;
+    } else if (kind === "mcp" && this.isOnlyDefinition(target, name)) {
+      if (!(await this.hooks.confirmForget(target, name))) return;
     }
-    // The grid may have changed while a donor was being chosen.
+    // The grid may have changed while a dialog was open.
     const row = this.editable(target, kind, name);
     if (row === undefined || row.cells[target] !== cellRow.cells[target]) return;
 
@@ -126,25 +160,45 @@ export class Ledger {
     return this.write(["new", name]);
   }
 
+  /** To the same name is a cancel. */
   rename(from: string, to: string): Promise<boolean> {
-    return this.write(["rename", from, to]);
+    return from === to ? Promise.resolve(true) : this.write(["rename", from, to], from);
   }
 
   remove(name: string): Promise<boolean> {
-    return this.write(["delete", name]);
+    return this.write(["delete", name], name);
   }
 
   /** The row of a cell that may be written, else `undefined`. */
   private editable(target: string, kind: Kind, name: string): Row | undefined {
     const grid = this.grid();
     const column = grid?.columns.find((c) => c.name === target);
-    if (column === undefined || column.readOnly) return undefined;
+    if (column === undefined || column.readOnly || column.busy) return undefined;
     const row = grid!.groups.flatMap((g) => g.rows).find((r) => r.kind === kind && r.name === name);
     return row === undefined || row.cells[target] === "inherited" ? undefined : row;
   }
 
-  private async write(args: string[]): Promise<boolean> {
+  private donorsFor(target: string, row: Row): string[] {
+    return donors(target, row).filter((name) => !this.busy.includes(name));
+  }
+
+  /**
+   * Whether no other suit is sure to keep this server: a copy still waiting may
+   * fail, and a suit queued for rename or delete may not be there after it.
+   */
+  private isOnlyDefinition(target: string, name: string): boolean {
+    const written = this.pending.filter((edit) => !edit.own).reduce(apply, this.base!);
+    const row = written.groups.flatMap((g) => g.rows).find((r) => r.kind === "mcp" && r.name === name);
+    return row === undefined || this.donorsFor(target, row).length === 0;
+  }
+
+  /** `holds` is a suit whose cells are left alone until this is over. */
+  private async write(args: string[], holds?: string): Promise<boolean> {
     let ok = false;
+    if (holds !== undefined) {
+      this.busy.push(holds);
+      this.hooks.changed();
+    }
     await this.queue.push(async () => {
       try {
         await suit(args);
@@ -153,6 +207,10 @@ export class Ledger {
         this.hooks.status("error", messageOf(e));
       }
       await this.read();
+      if (holds !== undefined) {
+        this.busy.splice(this.busy.indexOf(holds), 1);
+        this.hooks.changed();
+      }
     });
     return ok;
   }

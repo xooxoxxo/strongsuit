@@ -37,6 +37,8 @@ export interface Column {
   name: string;
   needsReview: boolean;
   readOnly: boolean;
+  /** A rename or delete of it is queued. */
+  busy?: boolean;
   /** The suits it extends, as its manifest lists them. */
   parents: string[];
 }

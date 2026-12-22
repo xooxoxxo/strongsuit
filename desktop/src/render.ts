@@ -23,7 +23,7 @@ function header(column: Column): HTMLTableCellElement {
     title.append(
       el(
         "button",
-        { type: "button", class: "menu", "data-action": "menu", "data-suit": column.name, "aria-haspopup": "menu", "aria-label": `${column.name} menu` },
+        { type: "button", class: "menu", disabled: column.busy, "data-action": "menu", "data-suit": column.name, "aria-haspopup": "menu", "aria-label": `${column.name} menu` },
         "···",
       ),
     );
@@ -58,7 +58,7 @@ function cell(row: Row, column: Column): HTMLTableCellElement {
       // Inherited stays focusable, so the hint naming the parent can be reached.
       "aria-disabled": state === "inherited" ? "true" : undefined,
       title: hint,
-      disabled: column.readOnly,
+      disabled: column.readOnly || column.busy,
     },
     el("i", { "aria-hidden": "true" }),
   );

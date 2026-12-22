@@ -10,6 +10,8 @@ function modal(title: string, body: Node[], actions: HTMLButtonElement[], check?
   const cancel = el("button", { type: "button", class: "btn" }, "Cancel");
   const form = el("form", { method: "dialog" }, el("h2", { id: "dt" }, title), ...body, el("div", { class: "acts" }, cancel, ...actions));
   const dialog = el("dialog", { "aria-labelledby": "dt" }, form);
+  // Where nothing else asks for focus, the safe button gets it.
+  if (form.querySelector("[autofocus]") === null) cancel.setAttribute("autofocus", "");
   cancel.addEventListener("click", () => dialog.close(""));
   form.addEventListener("submit", (event) => {
     if (check !== undefined && !check()) event.preventDefault();
@@ -46,38 +48,58 @@ export async function confirmDelete(name: string): Promise<boolean> {
   return (await modal(`Delete suit “${name}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";
 }
 
+export async function confirmForget(target: string, server: string): Promise<boolean> {
+  const text = el("p", {}, `No other suit defines ${server}. Its server settings in ${target} will be deleted and can't be restored from the app.`);
+  return (await modal(`Delete the MCP server “${server}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";
+}
+
 export async function chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined> {
   const text = el("p", {}, `These suits define ${server}. Copy the entry into ${target} from:`);
   const choices = el("div", { class: "donors" }, ...donors.map((donor) => submit(donor, donor, "donor")));
   return (await modal(`Add MCP server “${server}”`, [text, choices], [])) || undefined;
 }
 
-let closeOpenMenu: ((refocus: boolean) => void) | undefined;
+interface OpenMenu {
+  suit: string | undefined;
+  /** Moves the menu under a redrawn anchor. */
+  reanchor(next: HTMLElement): void;
+  close(refocus: boolean): void;
+}
 
-export function closeMenu(refocus = false): void {
-  closeOpenMenu?.(refocus);
+let open: OpenMenu | undefined;
+
+/** After a redraw: the open menu follows its suit's new button, or closes if there is none to use. */
+export function menuAfterRedraw(root: HTMLElement): void {
+  if (open === undefined) return;
+  const next = [...root.querySelectorAll<HTMLButtonElement>(`[data-action="menu"]`)].find((b) => b.dataset.suit === open!.suit);
+  if (next === undefined || next.disabled) open.close(false);
+  else open.reanchor(next);
 }
 
 /** A small menu under `anchor`. A second click on the anchor closes it. */
 export function openMenu(anchor: HTMLElement, items: { label: string; run: () => void }[]): void {
-  const key = anchor.dataset.suit;
-  const open = document.querySelector<HTMLElement>(".popup");
-  closeMenu();
-  if (open !== null && open.dataset.suit === key) return;
+  const suit = anchor.dataset.suit;
+  const was = open?.suit;
+  open?.close(false);
+  if (was !== undefined && was === suit) return;
 
   const buttons = items.map(({ label, run }) => {
     const button = el("button", { type: "button", role: "menuitem" }, label);
     button.addEventListener("click", () => {
-      closeMenu();
+      open?.close(false);
       run();
     });
     return button;
   });
-  const menu = el("div", { class: "popup", role: "menu", "data-suit": key }, ...buttons);
+  const menu = el("div", { class: "popup", role: "menu" }, ...buttons);
   document.body.append(menu);
-  const at = anchor.getBoundingClientRect();
-  menu.style.top = `${at.bottom + 4}px`;
-  menu.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  let at = anchor.getBoundingClientRect();
+  const place = (): void => {
+    at = anchor.getBoundingClientRect();
+    menu.style.top = `${at.bottom + 4}px`;
+    menu.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  };
+  place();
 
   menu.addEventListener("keydown", (event) => {
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
@@ -87,24 +109,35 @@ export function openMenu(anchor: HTMLElement, items: { label: string; run: () =>
       buttons[(now + step + buttons.length) % buttons.length]!.focus();
     } else if (event.key === "Escape" || event.key === "Tab") {
       event.preventDefault();
-      closeMenu(true);
+      open?.close(true);
     }
   });
   const outside = (event: Event): void => {
     const target = event.target as Element;
-    if (!menu.contains(target) && target.closest?.(`[data-action="menu"]`) === null) closeMenu();
+    if (!menu.contains(target) && target.closest?.(`[data-action="menu"]`) === null) open?.close(false);
   };
-  const away = (): void => closeMenu();
+  // A redraw scrolls too; only a button that moved has left its menu behind.
+  const moved = (): void => {
+    const now = anchor.getBoundingClientRect();
+    if (now.top !== at.top || now.left !== at.left) open?.close(false);
+  };
   document.addEventListener("pointerdown", outside, true);
-  document.addEventListener("scroll", away, true);
-  window.addEventListener("resize", away);
-  closeOpenMenu = (refocus) => {
-    closeOpenMenu = undefined;
-    document.removeEventListener("pointerdown", outside, true);
-    document.removeEventListener("scroll", away, true);
-    window.removeEventListener("resize", away);
-    menu.remove();
-    if (refocus && anchor.isConnected) anchor.focus();
+  document.addEventListener("scroll", moved, true);
+  window.addEventListener("resize", moved);
+  open = {
+    suit,
+    reanchor(next) {
+      anchor = next;
+      place();
+    },
+    close(refocus) {
+      open = undefined;
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", moved);
+      menu.remove();
+      if (refocus && anchor.isConnected) anchor.focus();
+    },
   };
   buttons[0]!.focus();
 }
