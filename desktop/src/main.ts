@@ -9,7 +9,7 @@ import { Ledger, StatusLine } from "./actions";
 import { askName, chooseDonor, confirmDelete, confirmForget, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
-import { countItems, inheritedLabel, isSmall, move, reviewNotice, rowsByName } from "./view";
+import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
 const $ = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
 
@@ -154,11 +154,11 @@ function showTip(target: Element | null): void {
   tipFor = owner;
   tip.textContent = owner.dataset.tip!;
   tip.hidden = false;
-  const at = owner.getBoundingClientRect();
-  const left = Math.max(8, Math.min(at.left, window.innerWidth - tip.offsetWidth - 8));
-  const below = at.bottom + 4;
-  tip.style.left = `${left}px`;
-  tip.style.top = `${below + tip.offsetHeight > window.innerHeight - 8 ? at.top - tip.offsetHeight - 4 : below}px`;
+  // Measured from the corner: further right, a fixed box is squeezed narrower.
+  tip.style.left = tip.style.top = "0";
+  const at = placeTip(owner.getBoundingClientRect(), { width: tip.offsetWidth, height: tip.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
+  tip.style.left = `${at.left}px`;
+  tip.style.top = `${at.top}px`;
 }
 
 scroller.addEventListener("pointerover", (event) => showTip(event.target as Element));
@@ -208,7 +208,8 @@ function onClick(event: Event): void {
   else if (action === "menu") suitMenu(button, suit);
   else if (action === "retry") void ledger.reload();
   else if (action === "clear") clearFilters();
-  else if (action === "fold") {
+  // While searching every group is open, so there is nothing to fold.
+  else if (action === "fold" && query.text.trim() === "") {
     if (!closed.delete(name)) closed.add(name);
     draw();
   } else if (action === "sort") {

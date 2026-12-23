@@ -64,7 +64,7 @@ function tick(row: Row, column: Column): HTMLElement {
     "button",
     {
       type: "button",
-      class: `tick ${state}${editable ? " editable" : ""}`,
+      class: `tick ${state}${editable ? " editable" : ""}${column.busy ? " busy" : ""}`,
       "data-nav": true,
       tabindex: "-1",
       "data-action": "cell",
@@ -94,7 +94,7 @@ function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
     "data-action": "item",
     "data-kind": row.kind,
     "data-name": row.name,
-    "data-tip": row.description,
+    "data-tip": row.description === undefined ? undefined : `${shown}\n${row.description}`,
     title: row.description === undefined ? row.name : undefined,
     "aria-label": [shown, KIND_WORDS[row.kind], row.available ? "not in the library yet" : "", row.description ?? ""].filter(Boolean).join(", "),
   });
@@ -131,7 +131,7 @@ function sheet(grid: Grid, view: View): HTMLElement {
   const { columns } = grid;
   const node = el("div", { role: "grid", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view.descending));
   const extra = note(view, columns);
-  if (extra !== undefined) node.append(extra);
+  if (extra !== undefined) node.append(el("div", { role: "row" }, cellRole("gridcell", "", extra)));
   // Without headings every row shares one group, so the shading still alternates.
   if (view.small) {
     node.append(el("div", { role: "rowgroup" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true)))));

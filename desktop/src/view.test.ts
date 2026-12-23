@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGrid, type LibraryJson, type ListRow } from "./grid";
-import { countItems, inheritedLabel, isSmall, move, reviewNotice, rowsByName, SMALL_LIMIT } from "./view";
+import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName, SMALL_LIMIT } from "./view";
 
 const suit = (name: string, extra: Partial<ListRow> = {}): ListRow => ({
   name,
@@ -100,5 +100,23 @@ describe("move", () => {
     expect(move({ row: 0, col: 0 }, "ArrowUp", size)).toEqual({ row: 0, col: 0 });
     expect(move({ row: 2, col: 3 }, "ArrowRight", size)).toEqual({ row: 2, col: 3 });
     expect(move({ row: 0, col: 0 }, " ", size)).toBeUndefined();
+  });
+});
+
+describe("placeTip", () => {
+  const view = { width: 800, height: 560 };
+  const owner = { left: 20, top: 100, bottom: 139 };
+
+  it("goes under its owner when there is room", () => {
+    expect(placeTip(owner, { width: 300, height: 80 }, view)).toEqual({ left: 20, top: 143 });
+  });
+
+  it("goes above when only that fits", () => {
+    expect(placeTip({ left: 20, top: 500, bottom: 539 }, { width: 300, height: 80 }, view)).toEqual({ left: 20, top: 416 });
+  });
+
+  it("stays inside the window when it fits neither way", () => {
+    expect(placeTip({ left: 700, top: 260, bottom: 299 }, { width: 520, height: 400 }, view)).toEqual({ left: 272, top: 152 });
+    expect(placeTip(owner, { width: 300, height: 700 }, view).top).toBe(8);
   });
 });

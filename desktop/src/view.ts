@@ -67,3 +67,17 @@ export function move(at: Position, key: string, size: { rows: number; cols: numb
   const clamp = (n: number, length: number) => Math.min(Math.max(n, 0), length - 1);
   return { row: clamp(at.row + step[0], size.rows), col: clamp(at.col + step[1], size.cols) };
 }
+
+type Size = { width: number; height: number };
+
+/** Where a tooltip goes: under its owner, else above it, else as low as still shows its start. */
+export function placeTip(owner: { left: number; top: number; bottom: number }, tip: Size, view: Size): { left: number; top: number } {
+  const edge = 8;
+  const gap = 4;
+  const left = Math.max(edge, Math.min(owner.left, view.width - tip.width - edge));
+  const below = owner.bottom + gap;
+  const above = owner.top - tip.height - gap;
+  const fitsBelow = below + tip.height <= view.height - edge;
+  const top = fitsBelow ? below : above >= edge ? above : Math.max(edge, view.height - tip.height - edge);
+  return { left, top };
+}

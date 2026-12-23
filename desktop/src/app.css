@@ -55,8 +55,10 @@ header { flex: none; display: flex; align-items: center; gap: 26px; height: 70px
 .search:has(input:not(:placeholder-shown)) kbd { display: none; }
 kbd { width: 18px; height: 20px; font: 500 12px/18px var(--ss-font-display); text-align: center; border: 1px solid var(--line); border-radius: 4px; }
 #notice { font-size: 13px; color: var(--ss-gold-hover); }
+#notice { min-width: 0; }
+#notice span, #from { min-width: 0; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #notice:hover { text-decoration: underline; text-underline-offset: 4px; }
-#new { justify-content: center; gap: 6px; height: 36px; padding: 0 15px; font-weight: 600; color: var(--ss-surface); background: var(--ss-gold); border-radius: var(--ss-radius-control); }
+#new { flex: none; justify-content: center; gap: 6px; height: 36px; padding: 0 15px; font-weight: 600; color: var(--ss-surface); background: var(--ss-gold); border-radius: var(--ss-radius-control); }
 #new:hover { background: var(--ss-gold-hover); }
 
 .tools { flex: none; display: flex; align-items: center; gap: 18px; height: 82px; padding: 0 var(--side); }
@@ -84,7 +86,7 @@ main {
   /* Keeps a focused cell clear of the pinned header and name column. */
   scroll-padding: 46px 0 6px var(--first);
 }
-.sheet { min-width: calc(248px + var(--suits) * 102px); padding-bottom: 6px; }
+.sheet { min-width: calc(var(--first) + var(--suits) * 102px); padding-bottom: 6px; }
 .line { display: grid; grid-template-columns: var(--first) repeat(var(--suits), minmax(102px, 1fr)); }
 .first { position: sticky; left: 0; z-index: 1; min-width: 0; display: flex; background: var(--row-bg, var(--ss-surface)); }
 .heads { position: sticky; top: 0; z-index: 5; height: 44px; background: var(--ss-surface); border-bottom: 1px solid var(--line); }
@@ -122,6 +124,7 @@ main {
 .locked .own .mark { background: var(--ss-text-body); }
 .inherit { color: var(--inherit); }
 .locked .inherit { color: var(--ss-text-body); }
+.busy .mark { opacity: 0.45; }
 
 /* Empty cells that can be ticked: faint boxes across the pointed or focused row, a clear one on the cell itself. */
 .editable.none .mark { border: 1.5px solid transparent; transition: border-color 0.12s var(--ss-ease-out); }
@@ -143,7 +146,7 @@ main {
   .sheet.small { --row: 76px; }
 }
 
-.note { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 184px; padding: 16px; text-align: center; font-size: 16px; color: var(--ss-text-body); }
+.note { position: sticky; left: 0; width: 100cqw; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 184px; padding: 16px; text-align: center; font-size: 16px; color: var(--ss-text-body); }
 .note.short { min-height: 56px; font-size: 14px; }
 .note code { padding: 8px 12px; font: 400 13px var(--ss-font-mono); color: var(--ss-text); background: var(--ss-panel); border-radius: 6px; user-select: text; -webkit-user-select: text; }
 .note .why { max-width: 70ch; font-size: 14px; color: var(--ss-error); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
@@ -160,7 +163,7 @@ footer:has(#status:not(:empty)) #hint { display: none; }
 .key { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
 .key .mark { width: 14px; height: 14px; border-radius: 3px; }
 
-#tip { position: fixed; z-index: 30; max-width: 340px; padding: 7px 10px; font: 400 14px/1.4 var(--ss-font-body); color: var(--ss-text); background: #29261f; border: 1px solid #514937; border-radius: 6px; overflow-wrap: anywhere; pointer-events: none; }
+#tip { position: fixed; z-index: 30; max-width: min(520px, calc(100vw - 16px)); white-space: pre-line; padding: 7px 10px; font: 400 14px/1.4 var(--ss-font-body); color: var(--ss-text); background: #29261f; border: 1px solid #514937; border-radius: 6px; overflow-wrap: anywhere; pointer-events: none; }
 
 .popup { position: fixed; z-index: 10; display: flex; flex-direction: column; min-width: 140px; max-width: min(340px, calc(100vw - 16px)); max-height: 50vh; overflow-y: auto; padding: 4px; background: var(--ss-panel-high); border: 1px solid #514832; border-radius: var(--ss-radius-control); }
 .popup button { flex: none; padding: 6px 10px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
@@ -192,7 +195,7 @@ dialog .wrong { color: var(--ss-error); }
 }
 @media (max-width: 880px) {
   .search { width: 180px; }
-  #notice { white-space: normal; max-width: 150px; text-align: left; }
+  #notice span { max-width: 22ch; }
   .tools { gap: 10px; }
   #count { margin-left: 0; }
   footer { gap: 12px; }
