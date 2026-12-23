@@ -92,8 +92,8 @@ display type, mono for everything a terminal would print, and one accent: gold. 
 dark only (`appearance: "force-dark"`, no toggle). Two animated figures do the explaining;
 the rest of the page stays still and readable.
 
-Gold is scarce on purpose. It marks primary buttons, active or approved states, and the
-flow lines inside the figures. Nothing else is gold.
+Gold highlights the lapels and the last four letters of the name. In the interface, it marks
+primary buttons, active or approved states and flow lines. Blue is confined to the collar gem.
 
 ## Colors
 
@@ -160,12 +160,13 @@ Motion is a progressive layer. The `motion` library is imported only on the clie
 
 ## Brand files
 
-- `website/public/favicon.svg`: 64x64, rounded `#0d0c0a` tile, gold bold "S" (Space Grotesk where installed, else Arial bold: an SVG favicon cannot load web fonts).
-- `website/public/og.png`: 1200x630 share image, rendered from `website/.vitepress/og-template.html` (not served). Re-render by opening the template in a 1200x630 headless browser, waiting for `document.fonts.ready`, and taking a screenshot.
+- The landing page uses `website/public/site-header.svg`, an outlined lowercase wordmark and small suit. The docs pair `website/public/logo.png` with the site title.
+- `website/public/favicon.svg` places the small suit on a rounded near-black tile with a 64 × 64 viewBox. The ICO includes 16, 32 and 48 px versions.
+- `website/public/og.png` shows the chrome jacket beside the headline. To recreate the card, open `website/.vitepress/og-template.html` with `og-suit.png` alongside it. Use a 1200 × 630 viewport at 1× scale. Wait for the image and Google Fonts to load and for `document.fonts.ready` before taking the screenshot.
 
 ## Do and Don't
 
-- Do keep gold for primary actions, approved states and flow lines only.
+- Do reserve gold for the brand, primary actions, active or approved states and flow lines.
 - Do keep paper for the tag card only.
 - Do route every internal link through the VitePress base (`withBase` or link components).
 - Don't add a light theme or a toggle.

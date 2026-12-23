@@ -1,1 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" fill="#0d0c0a"/><text x="32" y="46" text-anchor="middle" font-family="Space Grotesk, Arial, sans-serif" font-weight="700" font-size="42" fill="#e0a82e">S</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Strongsuit">
+<title>Strongsuit</title><rect width="64" height="64" rx="8" fill="#0d0c0a"/><path fill="#0c131d" d="M22 1H42L48 7 60 11 64 31 54 37 53 36 50 50 32 63 14 50 11 36 10 37 0 31 4 11 16 7Z"/>
+<path fill="#b8c2ce" d="M2 30 5 12 16 9 21 4 19 14 10 12 10 35Z"/>
+<path fill="#f8f6ed" d="M3 21 5 12 8 12 10 26Z"/>
+<path fill="#667485" d="M2 30 3 21 10 26 10 35Z"/>
+<path fill="#8391a0" d="M10.5 14 16 19 29 44 14 32Z"/>
+<path fill="#b8c3ce" d="M13 35 31 49 31 60 16 49Z"/>
+<path fill="#f8f6ed" d="M11 13 18 14 22 10 32 50Z"/>
+<path fill="#c2cbd4" d="M11 13 18 14 32 50Z"/>
+<path fill="#f0ede6" d="M22 3 29 9 25 14 21 10Z"/>
+<g transform="translate(64 0) scale(-1 1)">
+<path fill="#b8c2ce" d="M2 30 5 12 16 9 21 4 19 14 10 12 10 35Z"/>
+<path fill="#f8f6ed" d="M3 21 5 12 8 12 10 26Z"/>
+<path fill="#667485" d="M2 30 3 21 10 26 10 35Z"/>
+<path fill="#8391a0" d="M10.5 14 16 19 29 44 14 32Z"/>
+<path fill="#b8c3ce" d="M13 35 31 49 31 60 16 49Z"/>
+<path fill="#f8f6ed" d="M11 13 18 14 22 10 32 50Z"/>
+<path fill="#c2cbd4" d="M11 13 18 14 32 50Z"/>
+<path fill="#f0ede6" d="M22 3 29 9 25 14 21 10Z"/>
+</g>
+<path fill="#efb536" d="M9 10 18.5 12.8 19 16 14 15 32 46 50 15 45 16 45.5 12.8 55 10 32 53Z"/>
+<path fill="#8e9ba8" d="M23 3H41L38 5H26Z"/>
+<circle cx="32" cy="14" r="6.3" fill="#087ef1"/><circle cx="32" cy="14" r="4.25" fill="#41dcff"/><circle cx="32" cy="14" r="2.55" fill="#e1ffff"/>
+</svg>
