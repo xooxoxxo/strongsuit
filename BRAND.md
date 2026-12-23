@@ -2,7 +2,7 @@
 
 ## Identity
 
-**Name:** strongsuit (lowercase, always). Binary: `suit`. Repository: https://github.com/xooxoxxo/strongsuit. Not Anthropic-affiliated; it is an independent open-source CLI.
+**Name:** strongsuit (lowercase in prose, uppercase in the metal wordmark). Binary: `suit`. Repository: https://github.com/xooxoxxo/strongsuit. Not Anthropic-affiliated; it is an independent open-source CLI.
 
 ## Tagline Hierarchy
 
@@ -49,35 +49,33 @@ Claude Code's own `/skills` panel lets users toggle skills one at a time. Existi
 
 ## Palette and Type
 
-**Color Palette** (from DESIGN.md):
-- Primary accent: Bullion Gold (#e0a82e, ~10% of surface)
-- Ground: Near-Black (#0d0c0a)
-- Text: Cream (#efe9db)
-- Spec strips: Cream Paper (#f3ecdc) on Dark
+The site uses near-black (#0d0c0a) with cream headings (#efe9db), warm grey body
+text (#b5b0a3) and gold accents (#e0a82e). The review tag uses cream paper
+(#f3ecdc). Blue belongs to the gem at the collar.
 
-**Typography**:
-- Display: Bodoni Moda (serif, Didone)
-- Body: Archivo (sans-serif, geometric)
-- Mono: ui-monospace (SF Mono, Menlo, Consolas)
-
-**Voice:** Bodoni Moda carries editorial authority. Archivo is the workhorse. Mono is for code only.
+- Space Grotesk sets the lowercase name, headings and buttons.
+- Ubuntu Sans sets body copy.
+- Space Mono sets commands and labels.
 
 ## Logo and Asset Usage
 
-**Logo:** `assets/logo.png` (gold on dark, 180×180 nominal size).
+The chrome jacket has gold-edged lapels and a round blue gem. The full logo pairs
+it with custom rounded letters, silver for STRONG and gold for SUIT. Use the full
+logo on a dark background. At small sizes, use the simplified jacket.
 
-| Asset | Intended Use | Path |
-|-------|----------|------|
-| assets/brand/og.png (1200×630) | Open Graph / social sharing | og-image tag for site |
-| assets/brand/social-avatar.png | Twitter / GitHub profile image | Twitter, GitHub, dev.to |
-| assets/brand/readme-banner.png | README hero | top of GitHub README |
-| assets/brand/x-header.png | Twitter header | X/Twitter profile |
-| assets/shots/status.png | `suit status` output example | landing page, docs |
-| list-before.png, list-after.png | token reduction before/after | blog post, compare view |
-| up.png, show.png, run.png | command output examples | website guide |
-| install-review.png | review pipeline screenshot | trust section, docs |
-| tailor.png | interactive edit example | tailor command guide |
-| assets/shots/suit-up.gif | animation of switching | landing, README |
+| File | Use |
+|---|---|
+| `assets/logo.png` and `assets/strongsuit-logo.png` | Transparent full logo on 900 × 600 and 1536 × 1024 canvases |
+| `website/public/site-header.svg` | Small jacket and lowercase cream and gold name in the landing page header |
+| `website/public/logo.png` | Small jacket beside the docs title |
+| `website/public/favicon.svg` and `website/public/favicon.ico` | Browser tab icons |
+| `website/public/apple-touch-icon.png` | 180 × 180 home screen icon |
+| `website/public/og.png` | 1200 × 630 share card for the site and docs |
+| `assets/brand/og.png` and `assets/brand/og-docs.png` | Separate brand and docs cards for sharing |
+| `assets/brand/readme-banner.png` | README banner |
+| `assets/brand/social-avatar.png` and `assets/brand/x-header.png` | Profile image and header |
+
+The screenshots and switching demo live in `assets/shots/`.
 
 ## Claim Guard (Binding)
 
