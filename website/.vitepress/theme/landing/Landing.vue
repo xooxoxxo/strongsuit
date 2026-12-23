@@ -86,7 +86,9 @@ const proof = [
   <div class="ss">
     <header class="bar">
       <div class="wrap bar-in">
-        <a class="mark" :href="withBase('/')">strongsuit</a>
+        <a class="mark" :href="withBase('/')">
+          <img :src="withBase('/site-header.svg')" alt="strongsuit" width="130" height="24" />
+        </a>
         <nav class="links" aria-label="Main">
           <a :href="withBase('/guide/getting-started')">Docs</a>
           <a :href="withBase('/reference/commands')">Commands</a>
@@ -240,9 +242,9 @@ code {
   height: 64px;
 }
 .mark {
-  font: 600 1.15rem/1 var(--ss-font-display);
-  letter-spacing: -0.02em;
-  color: var(--ss-text);
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
   margin-right: auto;
 }
 .links {
@@ -563,7 +565,6 @@ h2 {
 }
 @media (max-width: 640px) {
   /* 44px tap targets on phones */
-  .mark,
   .more,
   .btn-sm,
   .foot .links a {

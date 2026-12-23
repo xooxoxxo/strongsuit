@@ -34,7 +34,7 @@ The product is a terminal CLI operating on `~/.claude` (or `./.claude` per proje
 
 All binding (confirmed 2026-08-05):
 - **Name**: strongsuit; binary `suit`; repo github.com/xooxoxxo/strongsuit.
-- **Logo**: `assets/logo.png` (gold on dark), used on README and website hero.
+- The **logo** pairs a gold-edged chrome jacket with silver and gold lettering. The README uses `assets/brand/readme-banner.png`. The website header uses the small jacket and lowercase name in `website/public/site-header.svg`.
 - **Metaphor**: the suit/wardrobe world — closet, tailor, wear; "dress your agent for the occasion"; `up` = your default outfit, `run` = one meeting. One pun carries the theme (`tailor`); piling on more is off-brand.
 - **Voice**: honest-limits-first. Limitations are stated plainly and early, estimates labeled as estimates, measurements cited over claims. Safety talk is concrete (what is enforced and how it was verified), never vague reassurance.
 - Website theme: dark default with gold brand accent (`#e0a82e` family).

@@ -58,7 +58,7 @@ export default defineConfig({
   ],
   appearance: "force-dark",
   themeConfig: {
-    logo: "/logo.png",
+    logo: { src: "/logo.png", width: 36, height: 24 },
     nav: [
       { text: "Guide", link: "/guide/getting-started" },
       { text: "Reference", link: "/reference/commands" },
