@@ -66,6 +66,8 @@ export interface Hooks {
   chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined>;
   /** Asked before a remove that deletes the only definition of an mcp server. */
   confirmForget(target: string, server: string): Promise<boolean>;
+  /** Whether a write is queued and not yet answered: quitting now would drop it. */
+  unsaved(any: boolean): void;
 }
 
 interface Edit {
@@ -99,6 +101,10 @@ export class Ledger {
   private waitingRead: Promise<void> | undefined;
   /** Suits with a rename or delete queued. */
   private busy: string[] = [];
+  /** Writes queued and not yet answered. */
+  private writing = 0;
+  /** Set by `close`: no new write is taken. */
+  private closing: { saved: Promise<boolean>; settle: (saved: boolean) => void; failed: boolean } | undefined;
 
   constructor(private readonly hooks: Hooks) {}
 
@@ -115,6 +121,21 @@ export class Ledger {
       await this.read();
     });
     return this.waitingRead;
+  }
+
+  /**
+   * Stops taking edits and resolves when every queued write is answered. `true`:
+   * all were written, quit now. `false`: one failed, and edits are taken again.
+   */
+  close(): Promise<boolean> {
+    if (this.closing === undefined) {
+      let settle!: (saved: boolean) => void;
+      const saved = new Promise<boolean>((done) => (settle = done));
+      this.closing = { saved, settle, failed: false };
+    }
+    const { saved, settle } = this.closing;
+    if (this.writing === 0) settle(true);
+    return saved;
   }
 
   /** A click on a cell. Inherited cells and read-only suits are left alone. */
@@ -140,16 +161,21 @@ export class Ledger {
     const args = toggle(target, row, from);
     const edit: Edit = { suit: target, kind, name, own: args[2] === "--add" };
     this.pending.push(edit);
+    this.queued();
     this.hooks.changed();
     await this.queue.push(async () => {
+      let ok = false;
       try {
         const done = (await suit(args)) as { notes?: string[] };
+        ok = true;
         // Written: it stays shown even if the read below fails.
         if (this.base !== undefined) this.base = apply(this.base, edit);
-        if (done.notes?.length) this.hooks.status("note", done.notes.join(" · "));
+        // While quitting, the status bar says that it is saving.
+        if (done.notes?.length && !this.closing) this.hooks.status("note", done.notes.join(" · "));
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
+      this.written(ok);
       this.pending.splice(this.pending.indexOf(edit), 1);
       this.hooks.changed();
       await this.read();
@@ -171,6 +197,7 @@ export class Ledger {
 
   /** The row of a cell that may be written, else `undefined`. */
   private editable(target: string, kind: Kind, name: string): Row | undefined {
+    if (this.closing) return undefined;
     const grid = this.grid();
     const column = grid?.columns.find((c) => c.name === target);
     if (column === undefined || column.readOnly || column.busy) return undefined;
@@ -203,6 +230,8 @@ export class Ledger {
   /** `holds` is a suit whose cells are left alone until this is over. */
   private async write(args: string[], holds?: string): Promise<boolean> {
     let ok = false;
+    if (this.closing) return ok;
+    this.queued();
     if (holds !== undefined) {
       this.busy.push(holds);
       this.hooks.changed();
@@ -214,6 +243,7 @@ export class Ledger {
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
+      this.written(ok);
       await this.read();
       if (holds !== undefined) {
         this.busy.splice(this.busy.indexOf(holds), 1);
@@ -223,7 +253,24 @@ export class Ledger {
     return ok;
   }
 
+  private queued(): void {
+    if (this.writing++ === 0) this.hooks.unsaved(true);
+  }
+
+  private written(ok: boolean): void {
+    if (!ok && this.closing) this.closing.failed = true;
+    if (--this.writing > 0) return;
+    this.hooks.unsaved(false);
+    if (this.closing === undefined) return;
+    const { settle, failed } = this.closing;
+    // After a failure the app stays open: edits are taken and reads run again.
+    if (failed) this.closing = undefined;
+    settle(!failed);
+  }
+
   private async read(): Promise<void> {
+    // A quit does not wait for a read, and nothing would be left to show it.
+    if (this.closing) return;
     try {
       this.base = await refresh();
     } catch (e) {

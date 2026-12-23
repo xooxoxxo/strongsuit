@@ -5,6 +5,7 @@
 
 import { type Column, type Grid, type Kind, type Row } from "./grid";
 import { icon, type IconName } from "./icons";
+import { patchChildren } from "./patch";
 
 type Attrs = Record<string, string | boolean | undefined>;
 
@@ -37,6 +38,7 @@ const cellRole = (role: string, cls: string, ...children: (Node | string)[]) => 
 function header(column: Column): HTMLElement {
   const name = el("span", { class: "sn", title: column.name }, column.name);
   const cell = cellRole("columnheader", column.readOnly ? "col locked" : "col");
+  cell.setAttribute("data-key", column.name);
   if (column.readOnly) cell.append(icon("lock", 13), el("span", { class: "sr" }, "read-only"));
   if (column.state === "unavailable") cell.append(icon("warn", 13), el("span", { class: "sr" }, "could not load"));
   cell.append(
@@ -80,7 +82,9 @@ function tick(row: Row, column: Column): HTMLElement {
     },
     mark,
   );
-  return cellRole("gridcell", column.readOnly ? "slot locked" : "slot", button);
+  const cell = cellRole("gridcell", column.readOnly ? "slot locked" : "slot", button);
+  cell.setAttribute("data-key", column.name);
+  return cell;
 }
 
 function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
@@ -107,13 +111,13 @@ function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
   } else {
     button.append(name);
   }
-  return el("div", { role: "row", class: "line data", "data-row": true }, cellRole("rowheader", "first", button), ...columns.map((c) => tick(row, c)));
+  return el("div", { role: "row", class: "line data", "data-row": true, "data-key": `${row.kind}:${row.name}` }, cellRole("rowheader", "first", button), ...columns.map((c) => tick(row, c)));
 }
 
 function headRow(columns: Column[], descending: boolean | undefined): HTMLElement {
   const said = descending === undefined ? "library order" : descending ? "name, Z to A" : "name, A to Z";
   const sort = el("button", { type: "button", class: "sort", "data-action": "sort", "aria-label": `Item, sorted by ${said}. Change order` }, "Item", icon("sort", 13));
-  return el("div", { role: "row", class: "line heads" }, cellRole("columnheader", "first", sort), ...columns.map(header));
+  return el("div", { role: "row", class: "line heads", "data-key": "heads" }, cellRole("columnheader", "first", sort), ...columns.map(header));
 }
 
 function note(view: View, columns: Column[]): HTMLElement | undefined {
@@ -129,15 +133,15 @@ function note(view: View, columns: Column[]): HTMLElement | undefined {
 
 function sheet(grid: Grid, view: View): HTMLElement {
   const { columns } = grid;
-  const node = el("div", { role: "grid", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view.descending));
+  const node = el("div", { role: "grid", "data-key": "sheet", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view.descending));
   const extra = note(view, columns);
-  if (extra !== undefined) node.append(el("div", { role: "row" }, cellRole("gridcell", "", extra)));
+  if (extra !== undefined) node.append(el("div", { role: "row", "data-key": "note" }, cellRole("gridcell", "", extra)));
   // Without headings every row shares one group, so the shading still alternates.
   if (view.small) {
-    node.append(el("div", { role: "rowgroup" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true)))));
+    node.append(el("div", { role: "rowgroup", "data-key": "all" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true)))));
   }
   for (const group of view.small ? [] : grid.groups) {
-    const body = el("div", { role: "rowgroup", class: "group" });
+    const body = el("div", { role: "rowgroup", class: "group", "data-key": group.title });
     const closed = view.closed.has(group.title);
     const toggle = el(
       "button",
@@ -147,7 +151,7 @@ function sheet(grid: Grid, view: View): HTMLElement {
       el("span", { class: "n" }, String(group.rows.length)),
       icon(closed ? "right" : "down", 14),
     );
-    body.append(el("div", { role: "row", class: "heading" }, cellRole("gridcell", "", toggle)));
+    body.append(el("div", { role: "row", class: "heading", "data-key": "heading" }, cellRole("gridcell", "", toggle)));
     if (!closed) body.append(...group.rows.map((row) => itemRow(row, columns, false)));
     node.append(body);
   }
@@ -162,18 +166,28 @@ export const focusKey = (node: Element): string =>
 export function setTabStop(root: HTMLElement, key: string | undefined): void {
   const all = [...root.querySelectorAll<HTMLElement>("[data-nav]")];
   const stop = all.find((n) => focusKey(n) === key) ?? all[0];
-  for (const n of all) n.tabIndex = n === stop ? 0 : -1;
+  // Written only where it differs: every write is a change to the node.
+  for (const n of all) {
+    const index = n === stop ? 0 : -1;
+    if (n.getAttribute("tabindex") !== String(index)) n.tabIndex = index;
+  }
 }
 
-/** Replaces the grid inside `scroller`, keeping its scroll position, tab stop and focused control. */
+/**
+ * Draws the grid into `scroller`. A grid already there is patched, so what did
+ * not change stays the same node. Keeps scroll position, tab stop and focus.
+ */
 export function renderGrid(scroller: HTMLElement, grid: Grid, view: View, stop: string | undefined): void {
   const { scrollTop, scrollLeft } = scroller;
   const active = document.activeElement;
   const focused = active !== null && scroller.contains(active) ? focusKey(active) : undefined;
-  scroller.replaceChildren(sheet(grid, view));
-  setTabStop(scroller, stop);
+  // The tab stop is set before patching, so an unchanged cell is not touched.
+  const fresh = sheet(grid, view);
+  setTabStop(fresh, stop);
+  patchChildren(scroller, [fresh]);
   scroller.scrollTo(scrollLeft, scrollTop);
-  if (focused !== undefined) {
+  // A focused node that was moved or replaced has lost focus.
+  if (focused !== undefined && document.activeElement !== active) {
     const same = [...scroller.querySelectorAll<HTMLElement>("[data-action]")].find((n) => focusKey(n) === focused);
     same?.focus({ preventScroll: true });
   }

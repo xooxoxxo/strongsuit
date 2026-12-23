@@ -86,6 +86,7 @@ async function ledger(over: Partial<Hooks> = {}) {
     status: (kind, text) => status.push([kind, text]),
     chooseDonor: async () => undefined,
     confirmForget: async () => true,
+    unsaved: () => {},
     ...over,
   };
   const it: Ledger = new Ledger(hooks);
@@ -463,5 +464,116 @@ describe("the mcp servers only one suit defines", () => {
       await tick();
     }
     await Promise.all([copy, untick]);
+  });
+});
+
+describe("quitting", () => {
+  /** Whether `done` has resolved, and to what. */
+  async function answered(done: Promise<boolean>): Promise<boolean | "waiting"> {
+    await tick();
+    return Promise.race([done, Promise.resolve("waiting" as const)]);
+  }
+
+  it("is free at once with nothing queued, also while a read hangs", async () => {
+    const { it: l } = await ledger();
+    held.set("library", []);
+    void l.reload();
+    expect(await answered(l.close())).toBe(true);
+    release("library");
+  });
+
+  it("waits for every queued write, and not for a read after them", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    held.set("new", []);
+    void l.click("solo", "skills", "x");
+    void l.create("fresh");
+    const done = l.close();
+    expect(await answered(done)).toBe("waiting");
+    release("edit");
+    expect(await answered(done)).toBe("waiting");
+    held.set("library", []);
+    release("new");
+    expect(await answered(done)).toBe(true);
+    expect(log).toEqual(["edit solo --add skills:x", "new fresh"]);
+  });
+
+  it("takes no new edit from then on, not even one a dialog was holding", async () => {
+    let answer!: (yes: boolean) => void;
+    const { it: l } = await ledger({ confirmForget: () => new Promise((done) => (answer = done)) });
+    held.set("edit", []);
+    const asked = l.click("base", "mcp", "db");
+    void l.click("solo", "skills", "x");
+    const done = l.close();
+    answer(true);
+    await asked;
+    await l.click("solo", "skills", "y");
+    expect(await l.create("fresh")).toBe(false);
+    expect(await l.rename("solo", "alone")).toBe(false);
+    expect(await l.remove("web")).toBe(false);
+    await tick();
+    release("edit");
+    expect(await done).toBe(true);
+    await l.click("solo", "skills", "y");
+    expect(writes()).toEqual(["edit solo --add skills:x"]);
+  });
+
+  it("says so when a write failed, shows the truth and takes edits again", async () => {
+    const { it: l, status } = await ledger();
+    held.set("edit", []);
+    failures.set("edit", "suit 'solo' changed");
+    void l.click("solo", "skills", "x");
+    void l.create("fresh");
+    const done = l.close();
+    await tick();
+    release("edit");
+    expect(await done).toBe(false);
+    expect(status).toEqual([["error", "suit 'solo' changed"]]);
+    expect(writes()).toEqual(["edit solo --add skills:x", "new fresh"]);
+    await l.reload();
+    expect(log.slice(-2)).toEqual(["library", "list"]);
+    expect(await l.create("again")).toBe(true);
+    expect(await l.close()).toBe(true);
+  });
+
+  it("does not count a write that failed before", async () => {
+    const { it: l } = await ledger();
+    failures.set("edit", "no");
+    await l.click("solo", "skills", "x");
+    failures.clear();
+    held.set("edit", []);
+    void l.click("solo", "skills", "x");
+    const done = l.close();
+    await tick();
+    release("edit");
+    expect(await done).toBe(true);
+  });
+
+  it("keeps the CLI notes from covering the saving line", async () => {
+    const { it: l, status } = await ledger();
+    held.set("edit", []);
+    notes = ["a note"];
+    void l.click("solo", "skills", "x");
+    const done = l.close();
+    await tick();
+    release("edit");
+    await done;
+    expect(status).toEqual([]);
+  });
+
+  it("reports unsaved writes before the first starts, until the last is written", async () => {
+    const said: [boolean, string[]][] = [];
+    const { it: l } = await ledger({ unsaved: (any) => said.push([any, writes()]) });
+    held.set("edit", []);
+    const first = l.click("solo", "skills", "x");
+    const second = l.click("solo", "skills", "y");
+    expect(said).toEqual([[true, []]]);
+    await tick();
+    release("edit");
+    await first;
+    await tick();
+    release("edit");
+    await second;
+    expect(said).toEqual([[true, []], [false, ["edit solo --add skills:x", "edit solo --add skills:y"]]]);
   });
 });

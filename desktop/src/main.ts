@@ -6,6 +6,7 @@ import "@fontsource/space-mono/400.css";
 import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
+import { onQuit, quit, setUnsaved } from "./api";
 import { askName, chooseDonor, confirmDelete, confirmForget, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
@@ -21,6 +22,7 @@ const statusArea = $<HTMLElement>("#status");
 const count = $<HTMLElement>("#count");
 const notice = $<HTMLButtonElement>("#notice");
 const newButton = $<HTMLButtonElement>("#new");
+const quitButton = $<HTMLButtonElement>("#quit");
 const inheritedKey = $<HTMLElement>("#from");
 const tip = $<HTMLElement>("#tip");
 
@@ -30,8 +32,13 @@ let descending: boolean | undefined;
 let drawn: string | undefined;
 let stop: string | undefined;
 let failure = "";
+/** A held quit is waiting for the writes. */
+let saving = false;
 
 const status = new StatusLine((kind, text) => {
+  // Another action must not wipe "Saving…" or the way out.
+  if (saving && kind === "") return;
+  if (kind === "") quitButton.hidden = true;
   statusArea.className = kind;
   statusArea.textContent = text;
   statusArea.title = text;
@@ -50,7 +57,27 @@ const ledger = new Ledger({
   status: (kind, text) => status.show(kind, text),
   chooseDonor: (...args) => answered(chooseDonor(...args)),
   confirmForget: (...args) => answered(confirmForget(...args)),
+  unsaved: (any) => void setUnsaved(any),
 });
+
+/** How long "Saving…" shows before it offers to quit without waiting. */
+const SLOW_SAVE_MS = 5000;
+
+/** A close or quit that came while edits were unsaved: save them, then quit. */
+async function saveAndQuit(): Promise<void> {
+  if (saving) return;
+  status.clear();
+  status.show("note", "Saving…");
+  saving = newButton.disabled = true;
+  const slow = setTimeout(() => (quitButton.hidden = false), SLOW_SAVE_MS);
+  const saved = await ledger.close();
+  clearTimeout(slow);
+  if (saved) return quit();
+  // The error is in the status bar; the app stays until the next quit.
+  saving = newButton.disabled = false;
+  quitButton.hidden = false;
+}
+quitButton.addEventListener("click", () => void quit());
 
 function drawFailure(): void {
   drawn = undefined;
@@ -88,8 +115,8 @@ function draw(): void {
   const next = JSON.stringify([sorted, view.small, [...view.closed], descending, view.empty]);
   if (next === drawn) return;
   drawn = next;
-  hideTip();
   renderGrid(scroller, sorted, view, stop);
+  tipAfterRedraw();
   menuAfterRedraw(scroller);
 }
 
@@ -146,6 +173,14 @@ let tipFor: Element | undefined;
 function hideTip(): void {
   tipFor = undefined;
   tip.hidden = true;
+}
+
+/** An open tooltip stays while its owner does, with the owner's current words. */
+function tipAfterRedraw(): void {
+  if (tipFor === undefined) return;
+  const words = tipFor.getAttribute("data-tip");
+  if (!tipFor.isConnected || words === null) hideTip();
+  else tip.textContent = words;
 }
 
 function showTip(target: Element | null): void {
@@ -263,4 +298,5 @@ document.addEventListener("keydown", (event) => {
   search.focus();
 });
 
+await onQuit(() => void saveAndQuit());
 await ledger.reload();
