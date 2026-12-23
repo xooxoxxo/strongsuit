@@ -75,16 +75,16 @@ describe("buildGrid", () => {
       suit("d", { state: "unavailable", extends: ["a"] }),
     ]);
     expect(g.columns).toEqual([
-      { name: "a", needsReview: false, readOnly: false, parents: [] },
-      { name: "b", needsReview: true, readOnly: false, parents: [] },
-      { name: "c", needsReview: true, readOnly: true, parents: [] },
-      { name: "d", needsReview: true, readOnly: false, parents: ["a"] },
+      { name: "a", state: "current", origin: "local", readOnly: false, parents: [] },
+      { name: "b", state: "drifted", origin: "local", readOnly: false, parents: [] },
+      { name: "c", state: "unreviewed", origin: "local", readOnly: true, parents: [] },
+      { name: "d", state: "unavailable", origin: "local", readOnly: false, parents: ["a"] },
     ]);
   });
 
   it("puts available skills in their own group, after the MCP servers", () => {
     const g = buildGrid(lib, []);
-    expect(g.groups.map((group) => group.title)).toEqual(["Skills", "Rules", "MCP servers", "Not in the library yet"]);
+    expect(g.groups.map((group) => group.title)).toEqual(["Skills", "Rules", "MCP servers", "New skills"]);
     expect(g.groups.at(-1)!.rows.map((r) => [r.name, r.available])).toEqual([["loose", true]]);
     expect(rowOf(g, "pdf").available).toBe(false);
   });

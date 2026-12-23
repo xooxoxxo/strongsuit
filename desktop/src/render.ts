@@ -3,7 +3,8 @@
  * text nodes and attribute values, never as HTML.
  */
 
-import { type Column, type Grid, type Row } from "./grid";
+import { type Column, type Grid, type Kind, type Row } from "./grid";
+import { icon, type IconName } from "./icons";
 
 type Attrs = Record<string, string | boolean | undefined>;
 
@@ -17,114 +18,160 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs =
   return node;
 }
 
-function header(column: Column): HTMLTableCellElement {
-  const title = el("div", { class: "h" }, el("span", { class: "sn", title: column.name }, column.name));
-  if (!column.readOnly) {
-    title.append(
-      el(
-        "button",
-        { type: "button", class: "menu", disabled: column.busy, "data-action": "menu", "data-suit": column.name, "aria-haspopup": "menu", "aria-label": `${column.name} menu` },
-        "···",
-      ),
-    );
-  }
-  const from = column.parents.length > 0 ? `from ${column.parents.join(", ")}` : "";
-  // A read-only suit that needs review shows both.
-  const subs: [string, string][] = [];
-  if (column.readOnly) subs.push(["⊘ read-only", "ro"]);
-  if (column.needsReview) subs.push(["● needs review", "rv"]);
-  if (subs.length === 0) subs.push([from, ""]);
-  const all = [column.readOnly ? "read-only" : "", column.needsReview ? "needs review" : "", from].filter(Boolean).join(" · ");
-  return el("th", { scope: "col", class: "s", title: all || undefined }, title, ...subs.map(([text, mark]) => el("div", { class: `sub ${mark}` }, text)));
+export interface View {
+  /** Tall rows with the kind under each name, and no group headings. */
+  small: boolean;
+  /** Titles of the groups shown closed. */
+  closed: ReadonlySet<string>;
+  /** Rows by name: ascending, descending, or the library's own order. */
+  descending: boolean | undefined;
+  /** What to say when there is no row. */
+  empty: "library" | "matches" | undefined;
 }
 
-function cell(row: Row, column: Column): HTMLTableCellElement {
+const KIND_WORDS: Record<Kind, string> = { skills: "Skill", commands: "Command", agents: "Agent", rules: "Rule", mcp: "MCP server" };
+const KIND_ICONS: Record<Kind, IconName> = { skills: "Skills", commands: "Commands", agents: "Agents", rules: "Rules", mcp: "MCP servers" };
+
+const cellRole = (role: string, cls: string, ...children: (Node | string)[]) => el("div", { role, class: cls }, ...children);
+
+function header(column: Column): HTMLElement {
+  const name = el("span", { class: "sn", title: column.name }, column.name);
+  const cell = cellRole("columnheader", column.readOnly ? "col locked" : "col");
+  if (column.readOnly) cell.append(icon("lock", 13), el("span", { class: "sr" }, "read-only"));
+  if (column.state === "unavailable") cell.append(icon("warn", 13), el("span", { class: "sr" }, "could not load"));
+  cell.append(
+    name,
+    el(
+      "button",
+      { type: "button", class: "menu", disabled: column.busy, "data-action": "menu", "data-suit": column.name, "aria-haspopup": "menu", "aria-label": `${column.name} menu` },
+      icon("more", 15),
+    ),
+  );
+  return cell;
+}
+
+function tick(row: Row, column: Column): HTMLElement {
   const state = row.cells[column.name] ?? "none";
   const parent = state === "inherited" ? row.inheritedFrom[column.name] : undefined;
-  const hint = parent === undefined ? undefined : `from ${parent}; change it there`;
-  const said = hint === undefined ? (state === "own" ? "included" : "not included") : `inherited ${hint}`;
+  const hint =
+    parent === undefined ? undefined : `Inherited from ${parent}. ${column.readOnly ? "This suit is read-only." : `Change it in ${parent}.`}`;
+  const said = hint ?? (state === "own" ? "included" : "not included");
+  const editable = !column.readOnly && !column.busy && state !== "inherited";
+  const mark = el("span", { class: "mark", "aria-hidden": "true" });
+  if (state === "own") mark.append(icon("check", 13));
+  if (state === "inherited") mark.append(icon("inherit", 17));
   const button = el(
     "button",
     {
       type: "button",
-      class: `cell ${state}`,
+      class: `tick ${state}${editable ? " editable" : ""}`,
+      "data-nav": true,
+      tabindex: "-1",
       "data-action": "cell",
       "data-suit": column.name,
       "data-kind": row.kind,
       "data-name": row.name,
       "data-state": state,
-      "aria-label": `${column.name}: ${row.name} (${row.kind}), ${said}${column.readOnly ? ", read-only" : ""}`,
+      "data-tip": hint,
+      "aria-label": `${column.name}: ${row.name} (${KIND_WORDS[row.kind]}), ${said}${column.readOnly ? ", read-only" : ""}`,
       "aria-pressed": state === "inherited" ? undefined : String(state === "own"),
-      // Inherited stays focusable, so the hint naming the parent can be reached.
-      "aria-disabled": state === "inherited" ? "true" : undefined,
-      title: hint,
-      disabled: column.readOnly || column.busy,
+      // Stays focusable, so arrow keys cross it and the hint can be reached.
+      "aria-disabled": editable ? undefined : "true",
     },
-    el("i", { "aria-hidden": "true" }),
+    mark,
   );
-  // `title` shows on hover only; this shows on keyboard focus.
-  if (hint !== undefined) button.append(el("span", { class: "hint", "aria-hidden": "true" }, hint));
-  return el("td", { class: column.readOnly ? "ro" : undefined }, button);
+  return cellRole("gridcell", column.readOnly ? "slot locked" : "slot", button);
 }
 
-function itemRow(row: Row, columns: Column[]): HTMLTableRowElement {
-  const full = row.description === undefined ? row.name : `${row.name}: ${row.description}`;
-  const name = el("th", { scope: "row", class: "name", title: full }, el("span", { class: "nm" }, row.name));
-  if (row.description !== undefined) name.append(el("span", { class: "ds" }, row.description));
-  return el("tr", { class: row.available ? "item new" : "item" }, name, ...columns.map((c) => cell(row, c)), el("td"));
-}
-
-function table(grid: Grid, empty: string): HTMLTableElement {
-  const { columns } = grid;
-  const cols = el(
-    "colgroup",
-    {},
-    el("col", { class: "nc" }),
-    ...columns.map(() => el("col", { class: "sc" })),
-    el("col", { class: "pc" }),
-  );
-  const head = el(
-    "thead",
-    {},
-    el(
-      "tr",
-      {},
-      el("th", { scope: "col", class: "name" }, "Library"),
-      ...columns.map(header),
-      el("th", { class: "plus" }, el("button", { type: "button", class: "add", "data-action": "new", "aria-label": "New suit", title: "New suit" }, "+")),
-    ),
-  );
-  const bodies = grid.groups.map((group) => {
-    const label = el(
-      "th",
-      { scope: "rowgroup", class: "name" },
-      `${group.title} `,
-      el("span", { class: "n" }, String(group.rows.length)),
-    );
-    return el(
-      "tbody",
-      {},
-      el("tr", { class: "group" }, label, el("td", { colspan: String(columns.length + 1) })),
-      ...group.rows.map((row) => itemRow(row, columns)),
-    );
+function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
+  const shown = row.kind === "commands" ? `/${row.name}` : row.name;
+  const name = el("span", { class: row.kind === "commands" ? "nm mono" : "nm" }, shown);
+  const button = el("button", {
+    type: "button",
+    class: "item",
+    "data-nav": true,
+    tabindex: "-1",
+    "data-action": "item",
+    "data-kind": row.kind,
+    "data-name": row.name,
+    "data-tip": row.description,
+    title: row.description === undefined ? row.name : undefined,
+    "aria-label": [shown, KIND_WORDS[row.kind], row.available ? "not in the library yet" : "", row.description ?? ""].filter(Boolean).join(", "),
   });
-  if (bodies.length === 0) {
-    bodies.push(el("tbody", {}, el("tr", {}, el("th", { class: "name note" }, empty), el("td", { colspan: String(columns.length + 1) }))));
+  if (small) {
+    const kind = row.available ? "New skill" : KIND_WORDS[row.kind];
+    button.append(
+      icon(row.available ? "New skills" : KIND_ICONS[row.kind], 18),
+      el("span", { class: "stack" }, name, el("span", { class: row.available ? "kind fresh" : "kind" }, kind)),
+    );
+  } else {
+    button.append(name);
   }
-  const node = el("table", {}, cols, head, ...bodies);
+  return el("div", { role: "row", class: "line data", "data-row": true }, cellRole("rowheader", "first", button), ...columns.map((c) => tick(row, c)));
+}
+
+function headRow(columns: Column[], descending: boolean | undefined): HTMLElement {
+  const said = descending === undefined ? "library order" : descending ? "name, Z to A" : "name, A to Z";
+  const sort = el("button", { type: "button", class: "sort", "data-action": "sort", "aria-label": `Item, sorted by ${said}. Change order` }, "Item", icon("sort", 13));
+  return el("div", { role: "row", class: "line heads" }, cellRole("columnheader", "first", sort), ...columns.map(header));
+}
+
+function note(view: View, columns: Column[]): HTMLElement | undefined {
+  if (view.empty === "library") {
+    return el("div", { class: "note" }, el("p", {}, "The library is empty. Add to it with:"), el("code", {}, "suit import <path>"));
+  }
+  if (view.empty === "matches") {
+    return el("div", { class: "note" }, el("p", {}, "No items match."), el("button", { type: "button", class: "link", "data-action": "clear" }, "Clear search and filters"));
+  }
+  if (columns.length === 0) return el("div", { class: "note short" }, el("p", {}, "No suits yet. Make one with New suit."));
+  return undefined;
+}
+
+function sheet(grid: Grid, view: View): HTMLElement {
+  const { columns } = grid;
+  const node = el("div", { role: "grid", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view.descending));
+  const extra = note(view, columns);
+  if (extra !== undefined) node.append(extra);
+  // Without headings every row shares one group, so the shading still alternates.
+  if (view.small) {
+    node.append(el("div", { role: "rowgroup" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true)))));
+  }
+  for (const group of view.small ? [] : grid.groups) {
+    const body = el("div", { role: "rowgroup", class: "group" });
+    const closed = view.closed.has(group.title);
+    const toggle = el(
+      "button",
+      { type: "button", class: "fold", "data-action": "fold", "data-name": group.title, "aria-expanded": String(!closed) },
+      icon(group.title as IconName, 16),
+      el("span", {}, group.title),
+      el("span", { class: "n" }, String(group.rows.length)),
+      icon(closed ? "right" : "down", 14),
+    );
+    body.append(el("div", { role: "row", class: "heading" }, cellRole("gridcell", "", toggle)));
+    if (!closed) body.append(...group.rows.map((row) => itemRow(row, columns, false)));
+    node.append(body);
+  }
   node.style.setProperty("--suits", String(columns.length));
   return node;
 }
 
-const focusKey = (node: Element): string =>
+export const focusKey = (node: Element): string =>
   JSON.stringify(["data-action", "data-suit", "data-kind", "data-name"].map((a) => node.getAttribute(a)));
 
-/** Replaces the table inside `scroller`, keeping its scroll position and the focused control. */
-export function renderGrid(scroller: HTMLElement, grid: Grid, empty: string): void {
+/** Makes one cell or name the grid's tab stop: the one matching `key`, else the first. */
+export function setTabStop(root: HTMLElement, key: string | undefined): void {
+  const all = [...root.querySelectorAll<HTMLElement>("[data-nav]")];
+  const stop = all.find((n) => focusKey(n) === key) ?? all[0];
+  for (const n of all) n.tabIndex = n === stop ? 0 : -1;
+}
+
+/** Replaces the grid inside `scroller`, keeping its scroll position, tab stop and focused control. */
+export function renderGrid(scroller: HTMLElement, grid: Grid, view: View, stop: string | undefined): void {
   const { scrollTop, scrollLeft } = scroller;
   const active = document.activeElement;
   const focused = active !== null && scroller.contains(active) ? focusKey(active) : undefined;
-  scroller.replaceChildren(table(grid, empty));
+  scroller.replaceChildren(sheet(grid, view));
+  setTabStop(scroller, stop);
   scroller.scrollTo(scrollLeft, scrollTop);
   if (focused !== undefined) {
     const same = [...scroller.querySelectorAll<HTMLElement>("[data-action]")].find((n) => focusKey(n) === focused);

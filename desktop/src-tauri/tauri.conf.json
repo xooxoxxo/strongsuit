@@ -10,7 +10,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "title": "Strongsuit", "width": 1000, "height": 700 }],
+    "windows": [{ "title": "Strongsuit", "width": 1200, "height": 780, "minWidth": 800, "minHeight": 560 }],
     "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'" }
   },
   "bundle": {

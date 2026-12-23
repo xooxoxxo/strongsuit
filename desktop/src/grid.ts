@@ -35,7 +35,8 @@ export interface Row {
 
 export interface Column {
   name: string;
-  needsReview: boolean;
+  state: ListRow["state"];
+  origin: string;
   readOnly: boolean;
   /** A rename or delete of it is queued. */
   busy?: boolean;
@@ -60,7 +61,7 @@ export interface Query {
   hideUnused: boolean;
 }
 
-export const GROUP_TITLES = ["Skills", "Commands", "Agents", "Rules", "MCP servers", "Not in the library yet"] as const;
+export const GROUP_TITLES = ["Skills", "Commands", "Agents", "Rules", "MCP servers", "New skills"] as const;
 
 const KIND_TITLES: Record<Kind, (typeof GROUP_TITLES)[number]> = {
   skills: "Skills",
@@ -116,7 +117,7 @@ export function buildGrid(lib: LibraryJson, suits: ListRow[]): Grid {
   const rows = new Map<string, Row[]>(GROUP_TITLES.map((title) => [title, []]));
   for (const item of lib.items) {
     const available = item.state === "available";
-    const title = available ? "Not in the library yet" : KIND_TITLES[item.kind];
+    const title = available ? "New skills" : KIND_TITLES[item.kind];
     rows.get(title)!.push(row(item.kind, item.name, item.suits, available, item.description));
   }
   for (const server of lib.mcp) rows.get("MCP servers")!.push(row("mcp", server.name, server.suits, false));
@@ -124,7 +125,8 @@ export function buildGrid(lib: LibraryJson, suits: ListRow[]): Grid {
   return {
     columns: suits.map((s) => ({
       name: s.name,
-      needsReview: s.state !== "current",
+      state: s.state,
+      origin: s.origin,
       readOnly: s.readOnly,
       parents: s.extends,
     })),
