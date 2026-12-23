@@ -175,12 +175,11 @@ function hideTip(): void {
   tip.hidden = true;
 }
 
-/** An open tooltip stays while its owner does, with the owner's current words. */
+/** An open tooltip stays while its owner does, and follows it if the redraw moved it. */
 function tipAfterRedraw(): void {
   if (tipFor === undefined) return;
-  const words = tipFor.getAttribute("data-tip");
-  if (!tipFor.isConnected || words === null) hideTip();
-  else tip.textContent = words;
+  if (tipFor.isConnected) showTip(tipFor);
+  else hideTip();
 }
 
 function showTip(target: Element | null): void {

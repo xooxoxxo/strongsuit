@@ -66,9 +66,11 @@ export class FakeNode {
   append(...children: (FakeNode | string)[]): void {
     for (const c of children) this.insertBefore(typeof c === "string" ? new FakeNode("#text", c) : c, null);
   }
+  // As in a browser: a focused node that leaves its place, even to be put back, loses focus.
   remove(): void {
     const parent = this.parent;
     if (parent === undefined) return;
+    if (fakeDocument.activeElement !== null && this.contains(fakeDocument.activeElement)) fakeDocument.activeElement = null;
     parent.childNodes.splice(parent.childNodes.indexOf(this), 1);
     this.parent = undefined;
     changes.push(parent);

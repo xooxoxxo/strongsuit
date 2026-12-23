@@ -28,7 +28,7 @@ pub fn hold<R: Runtime>(app: &AppHandle<R>) -> bool {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    // A window that cannot be asked must not keep the app open.
+    // If the question cannot even be sent, quit. A window that is frozen still gets it.
     app.emit(ASKED, ()).is_ok()
 }
 

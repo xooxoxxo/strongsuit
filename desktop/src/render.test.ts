@@ -123,6 +123,16 @@ describe("a redraw keeps what did not change", () => {
     expect(outside(before, scroller, [from, to])).toEqual([]);
   });
 
+  it("gives focus back to a row that the redraw moves", async () => {
+    const { ledger, scroller } = await drawn();
+    const button = cell(scroller, "solo", "c");
+    button.focus();
+    const grid = ledger.grid()!;
+    const rows = grid.groups[0]!.rows;
+    renderGrid(scroller as never, { ...grid, groups: [{ title: "Skills", rows: [rows[2]!, rows[0]!, rows[1]!] }] }, view, undefined);
+    expect(fakeDocument.activeElement).toBe(button);
+  });
+
   it("keeps focus on the same node", async () => {
     const { ledger, scroller } = await drawn();
     const button = cell(scroller, "solo", "a");

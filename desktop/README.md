@@ -8,6 +8,8 @@ column per suit.
   `~/.claude/skills` is copied into the library when you first add it.
 - Create, rename and delete suits. Search, filter by kind, hide unused rows.
 - Arrow keys move between cells, Space ticks, `/` goes to search.
+- Closing or quitting waits for edits still being saved. Quit from the Dock and
+  logout don't wait.
 - Items a suit gets from a parent (`extends`), and read-only suits, can't be
   changed here.
 
