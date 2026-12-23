@@ -7,6 +7,7 @@ column per suit.
 - Click a cell to add an item to a suit or take it out. A skill that is only in
   `~/.claude/skills` is copied into the library when you first add it.
 - Create, rename and delete suits. Search, filter by kind, hide unused rows.
+- Arrow keys move between cells, Space ticks, `/` goes to search.
 - Items a suit gets from a parent (`extends`), and read-only suits, can't be
   changed here.
 
