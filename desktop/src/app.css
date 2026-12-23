@@ -123,7 +123,6 @@ thead th.s { border-right: 1px solid var(--soft); }
 tr.group th, tr.group td { height: 30px; background: var(--ss-panel); border-bottom: 1px solid var(--ss-hair); }
 tr.group td { border-right: 0; }
 tr.group th { padding-bottom: 6px; vertical-align: bottom; font: 700 11px var(--ss-font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ss-text); }
-.no { color: var(--ss-gold); }
 .n { margin-left: 6px; font-weight: 400; color: var(--mute); }
 .nm { display: inline-block; width: 178px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; font: 12px var(--ss-font-mono); color: var(--ss-text); }
 .ds { margin-left: 10px; vertical-align: middle; font-size: 12px; color: var(--mute); }

@@ -3,7 +3,7 @@
  * text nodes and attribute values, never as HTML.
  */
 
-import { GROUP_TITLES, type Column, type Grid, type Row } from "./grid";
+import { type Column, type Grid, type Row } from "./grid";
 
 type Attrs = Record<string, string | boolean | undefined>;
 
@@ -95,12 +95,10 @@ function table(grid: Grid, empty: string): HTMLTableElement {
     ),
   );
   const bodies = grid.groups.map((group) => {
-    const number = String((GROUP_TITLES as readonly string[]).indexOf(group.title) + 1).padStart(2, "0");
     const label = el(
       "th",
       { scope: "rowgroup", class: "name" },
-      el("span", { class: "no" }, `${number} //`),
-      ` ${group.title} `,
+      `${group.title} `,
       el("span", { class: "n" }, String(group.rows.length)),
     );
     return el(
