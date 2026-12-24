@@ -34,8 +34,9 @@ svg { flex: none; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 header { flex: none; display: flex; align-items: center; gap: 26px; height: 70px; padding: 0 var(--side); border-bottom: 1px solid var(--soft); }
-.brand { display: flex; flex: none; }
-.brand img { width: 158px; height: 40px; }
+.brand { display: flex; flex: none; align-items: center; gap: 9px; }
+.brand .jacket { width: auto; height: 20px; }
+.brand .wordmark { width: auto; height: 16px; }
 .search {
   display: flex;
   align-items: center;
