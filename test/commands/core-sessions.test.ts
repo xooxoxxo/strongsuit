@@ -101,7 +101,8 @@ describe("rename and sessions", () => {
     expect(["solo", "layered", "second", "unrelated"].map((id) => sessionById(id)?.suit)).toEqual(["b", "b+c", "c+b", "ab"]);
     expect(sessionById("layered")).toMatchObject({ pid: 42, pidStartedAt: "x" });
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({ newer: 1 });
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    // Windows has no such file modes.
+    if (process.platform !== "win32") expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("rename rolls back when a record can't be rewritten", async () => {

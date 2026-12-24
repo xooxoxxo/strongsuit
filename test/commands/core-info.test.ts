@@ -41,7 +41,7 @@ describe("suit info", () => {
       name: "alpha",
       where: "library",
       description: "Does A",
-      path: expect.stringContaining("library/skills/alpha"),
+      path: expect.stringContaining(path.join("library", "skills", "alpha")),
       files: [{ path: "SKILL.md", size: main.length }, { path: "ref/a.txt", size: 3 }],
       moreFiles: 0,
       text: { path: "SKILL.md", content: "\nBody\n", truncated: false },
