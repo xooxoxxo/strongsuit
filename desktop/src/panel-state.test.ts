@@ -129,7 +129,7 @@ describe("after a read", () => {
     expect(state.reconcile(sample)).toBe("same");
   });
 
-  it("follows a rename, and drops answers for the old name", () => {
+  it("follows a rename as the same selection", () => {
     const state = new PanelState();
     state.open(suit("loom"));
     state.full = true;
@@ -141,14 +141,14 @@ describe("after a read", () => {
     expect(state.reconcile(grid(["weave", "folio"], {}))).toBe("followed");
     expect(state.selection).toEqual(suit("weave"));
     expect([state.full, state.tab]).toEqual([true, "Items"]);
-    expect(state.wanted(token)).toBe(false);
+    expect(state.wanted(token)).toBe(true);
   });
 
   it("closes when a suit goes after its rename failed", () => {
     const state = new PanelState();
     state.open(suit("loom"));
     state.renaming("loom", "weave");
-    state.renameFailed();
+    state.renameDone();
     expect(state.reconcile(grid(["weave"], {}))).toBe("closed");
   });
 });

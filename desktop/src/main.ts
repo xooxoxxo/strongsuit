@@ -27,6 +27,8 @@ const newButton = $<HTMLButtonElement>("#new");
 const quitButton = $<HTMLButtonElement>("#quit");
 const inheritedKey = $<HTMLElement>("#from");
 const tip = $<HTMLElement>("#tip");
+const footer = $<HTMLElement>("footer");
+const strip = $<HTMLElement>("#strip");
 const aside = $<HTMLElement>("#panel");
 const divider = $<HTMLElement>("#divider");
 
@@ -47,29 +49,6 @@ const status = new StatusLine((kind, text) => {
   statusArea.textContent = text;
   statusArea.title = text;
   if (kind === "error") failure = text;
-});
-
-const panel = new Panel({
-  aside,
-  divider,
-  content: nameAndKind,
-  order: (type) => {
-    const grid = ledger.grid()!;
-    if (type === "suit") return { shown: suitOrder(grid), all: suitOrder(grid) };
-    const sorted = (g: Grid) => rowsByName(g, descending);
-    const small = isSmall(countItems(grid));
-    return {
-      shown: itemOrder(sorted(filterGrid(grid, query)), shownClosed(), small),
-      all: itemOrder(sorted(grid), new Set(), small),
-    };
-  },
-  changed: () => {
-    hideTip();
-    draw();
-  },
-  acted: () => status.clear(),
-  stepped: (to) => nameOf(to)?.scrollIntoView({ block: "nearest", inline: "nearest" }),
-  leave: (from) => focusGrid(from),
 });
 
 /** The name in the grid that opens `at`, when it is drawn. */
@@ -123,6 +102,30 @@ const ledger = new Ledger({
   unsaved: (any) => void setUnsaved(any),
 });
 
+const panel = new Panel({
+  aside,
+  divider,
+  content: nameAndKind,
+  drafts: ledger,
+  order: (type) => {
+    const grid = ledger.grid()!;
+    if (type === "suit") return { shown: suitOrder(grid), all: suitOrder(grid) };
+    const sorted = (g: Grid) => rowsByName(g, descending);
+    const small = isSmall(countItems(grid));
+    return {
+      shown: itemOrder(sorted(filterGrid(grid, query)), shownClosed(), small),
+      all: itemOrder(sorted(grid), new Set(), small),
+    };
+  },
+  changed: () => {
+    hideTip();
+    draw();
+  },
+  acted: () => status.clear(),
+  stepped: (to) => nameOf(to)?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+  leave: (from) => focusGrid(from),
+});
+
 /** How long "Saving…" shows before it offers to quit without waiting. */
 const SLOW_SAVE_MS = 5000;
 
@@ -160,6 +163,15 @@ function drawHeader(grid: Grid, total: number, shown: number): void {
   inheritedKey.textContent = inheritedLabel(grid);
 }
 
+/** In the full page the footer is out of sight: what it must say moves to a strip below. */
+function placeStatus(): void {
+  const to = panel.covers ? strip : footer;
+  if (statusArea.parentElement === to) return;
+  const before = to === footer ? footer.querySelector(".key") : null;
+  to.insertBefore(statusArea, before);
+  to.insertBefore(quitButton, before);
+}
+
 function draw(): void {
   const grid = ledger.grid();
   if (grid === undefined) return drawFailure();
@@ -185,6 +197,7 @@ function draw(): void {
     tipAfterRedraw();
     menuAfterRedraw(scroller);
   }
+  placeStatus();
   drawPan();
   if (gone && inPanel) focusGrid();
 }
@@ -209,7 +222,7 @@ async function renameSuit(from: string): Promise<void> {
   panel.flush({ type: "suit", name: from });
   panel.renaming(from, to);
   const renamed = await ledger.rename(from, to);
-  if (!renamed) panel.renameFailed();
+  panel.renameDone();
   focusControl("menu", renamed ? to : from);
 }
 
@@ -290,7 +303,11 @@ scroller.addEventListener("scroll", () => {
 // ---- input
 
 scroller.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") return hideTip();
+  if (event.key === "Escape") {
+    // With a tooltip showing, Esc is spent on it.
+    if (!tip.hidden) event.preventDefault();
+    return hideTip();
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const from = (event.target as Element).closest<HTMLElement>("[data-nav]");
   if (from === null) return;
@@ -354,6 +371,7 @@ window.addEventListener("focus", () => void ledger.reload());
 window.addEventListener("resize", () => {
   const before = scroller.contains(document.activeElement);
   panel.render();
+  placeStatus();
   if (before && panel.covers) panel.focusBack();
   drawPan();
 });

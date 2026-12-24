@@ -70,6 +70,26 @@ export interface Hooks {
   unsaved(any: boolean): void;
 }
 
+/**
+ * Text typed into the panel and not yet written, by the `suit` command that
+ * writes it (`["note", "skills:x"]`, `["describe", suit]`); the text goes to its
+ * stdin. A draft holds a quit from the first keystroke until it is written.
+ */
+export interface Drafts {
+  /** The unwritten text, or `undefined` when there is none. */
+  draft(args: string[]): string | undefined;
+  type(args: string[], text: string): void;
+  /** Writes it through the queue. `false`: it failed, and the text is kept. */
+  save(args: string[]): Promise<boolean>;
+  /** Forgets it: what it is about is gone. */
+  discard(args: string[]): void;
+}
+
+interface Draft {
+  args: string[];
+  text: string;
+}
+
 interface Edit {
   suit: string;
   kind: Kind;
@@ -94,7 +114,7 @@ function apply(grid: Grid, edit: Edit): Grid {
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-export class Ledger {
+export class Ledger implements Drafts {
   private readonly queue = new EditQueue();
   private base: Grid | undefined;
   private pending: Edit[] = [];
@@ -103,6 +123,13 @@ export class Ledger {
   private busy: string[] = [];
   /** Writes queued and not yet answered. */
   private writing = 0;
+  private readonly drafts = new Map<string, Draft>();
+  /** Draft writes queued and not yet answered. */
+  private sending = 0;
+  /** What `hooks.unsaved` was last told. */
+  private dirty = false;
+  /** A rename written and not yet read back: the panel still says the old name. */
+  private moved: { from: string; to: string } | undefined;
   /** Set by `close`: no new write is taken. */
   private closing: { saved: Promise<boolean>; settle: (saved: boolean) => void; failed: boolean } | undefined;
 
@@ -124,8 +151,9 @@ export class Ledger {
   }
 
   /**
-   * Stops taking edits and resolves when every queued write is answered. `true`:
-   * all were written, quit now. `false`: one failed, and edits are taken again.
+   * Stops taking edits, writes the drafts and resolves when every write is
+   * answered; typing is still taken, and written too. `true`: all were written,
+   * quit now. `false`: one failed, and edits are taken again.
    */
   close(): Promise<boolean> {
     if (this.closing === undefined) {
@@ -133,9 +161,33 @@ export class Ledger {
       const saved = new Promise<boolean>((done) => (settle = done));
       this.closing = { saved, settle, failed: false };
     }
-    const { saved, settle } = this.closing;
-    if (this.writing === 0) settle(true);
+    const { saved } = this.closing;
+    this.saveDrafts();
+    this.advance();
     return saved;
+  }
+
+  draft(args: string[]): string | undefined {
+    return this.drafts.get(this.keyOf(args))?.text;
+  }
+
+  type(args: string[], text: string): void {
+    const key = this.keyOf(args);
+    const draft = this.drafts.get(key);
+    if (draft !== undefined) draft.text = text;
+    else {
+      this.drafts.set(key, { args: JSON.parse(key) as string[], text });
+      this.report();
+    }
+  }
+
+  save(args: string[]): Promise<boolean> {
+    const draft = this.drafts.get(this.keyOf(args));
+    return draft === undefined ? Promise.resolve(true) : this.send(draft);
+  }
+
+  discard(args: string[]): void {
+    if (this.drafts.delete(this.keyOf(args))) this.advance();
   }
 
   /** A click on a cell. Inherited cells and read-only suits are left alone. */
@@ -228,6 +280,50 @@ export class Ledger {
   }
 
   /** `holds` is a suit whose cells are left alone until this is over. */
+  private keyOf(args: string[]): string {
+    const moved = this.moved;
+    const renamed = moved !== undefined && args[0] === "describe" && args[1] === moved.from;
+    return JSON.stringify(renamed ? ["describe", moved.to] : args);
+  }
+
+  private saveDrafts(): void {
+    for (const draft of this.drafts.values()) void this.send(draft);
+  }
+
+  private async send(draft: Draft): Promise<boolean> {
+    let ok = true;
+    this.sending++;
+    await this.queue.push(async () => {
+      // Its name may have changed, or it was written or dropped, while this waited.
+      const key = JSON.stringify(draft.args);
+      if (this.drafts.get(key) === draft) {
+        const text = draft.text;
+        try {
+          await suit(draft.args, text);
+          if (draft.text === text) this.drafts.delete(key);
+        } catch (e) {
+          ok = false;
+          if (this.closing) this.closing.failed = true;
+          this.hooks.status("error", `Not saved: ${messageOf(e)}`);
+        }
+      }
+      this.sending--;
+      this.advance();
+      this.hooks.changed();
+    });
+    return ok;
+  }
+
+  /** The drafts of a suit that was renamed (`to`) or deleted. */
+  private moveDrafts(suitName: string, to?: string): void {
+    const draft = this.drafts.get(JSON.stringify(["describe", suitName]));
+    if (draft === undefined) return;
+    this.drafts.delete(JSON.stringify(draft.args));
+    if (to === undefined) return;
+    draft.args = ["describe", to];
+    this.drafts.set(JSON.stringify(draft.args), draft);
+  }
+
   private async write(args: string[], holds?: string): Promise<boolean> {
     let ok = false;
     if (this.closing) return ok;
@@ -240,11 +336,17 @@ export class Ledger {
       try {
         await suit(args);
         ok = true;
+        const [command, name, to] = args as [string, string, string?];
+        if (command === "rename") {
+          this.moveDrafts(name, to);
+          this.moved = { from: name, to: to! };
+        } else if (command === "delete") this.moveDrafts(name);
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
       this.written(ok);
       await this.read();
+      this.moved = undefined;
       if (holds !== undefined) {
         this.busy.splice(this.busy.indexOf(holds), 1);
         this.hooks.changed();
@@ -254,15 +356,30 @@ export class Ledger {
   }
 
   private queued(): void {
-    if (this.writing++ === 0) this.hooks.unsaved(true);
+    this.writing++;
+    this.report();
+  }
+
+  private report(): void {
+    const dirty = this.writing > 0 || this.drafts.size > 0;
+    if (dirty === this.dirty) return;
+    this.dirty = dirty;
+    this.hooks.unsaved(dirty);
   }
 
   private written(ok: boolean): void {
     if (!ok && this.closing) this.closing.failed = true;
-    if (--this.writing > 0) return;
-    this.hooks.unsaved(false);
-    if (this.closing === undefined) return;
+    this.writing--;
+    this.advance();
+  }
+
+  /** Once nothing is under way, a quit is answered. */
+  private advance(): void {
+    this.report();
+    if (this.closing === undefined || this.writing > 0 || this.sending > 0) return;
     const { settle, failed } = this.closing;
+    // Typed since the quit came: written too, before it goes through.
+    if (!failed && this.drafts.size > 0) return this.saveDrafts();
     // After a failure the app stays open: edits are taken and reads run again.
     if (failed) this.closing = undefined;
     settle(!failed);

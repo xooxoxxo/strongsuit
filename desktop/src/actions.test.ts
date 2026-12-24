@@ -59,8 +59,8 @@ beforeEach(() => {
   failures = new Map();
   notes = [];
   call.mockReset();
-  call.mockImplementation(async (args) => {
-    log.push(args.join(" "));
+  call.mockImplementation(async (args, input) => {
+    log.push(input === undefined ? args.join(" ") : `${args.join(" ")} <${input}`);
     // Read before waiting: a held answer is as old as its request.
     let result: unknown;
     let failed: unknown;
@@ -575,5 +575,108 @@ describe("quitting", () => {
     release("edit");
     await second;
     expect(said).toEqual([[true, []], [false, ["edit solo --add skills:x", "edit solo --add skills:y"]]]);
+  });
+});
+
+describe("drafts", () => {
+  const NOTE = ["note", "skills:x"];
+  const sent = () => log.filter((line) => line.startsWith("note") || line.startsWith("describe") || line.startsWith("rename"));
+
+  it("holds a quit from the first keystroke, and writes what was typed", async () => {
+    const said: boolean[] = [];
+    const { it: l } = await ledger({ unsaved: (any) => said.push(any) });
+    l.type(NOTE, "h");
+    l.type(NOTE, "hello");
+    expect(said).toEqual([true]);
+    expect(sent()).toEqual([]);
+    expect(await l.close()).toBe(true);
+    expect(sent()).toEqual(["note skills:x <hello"]);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("is written on leave and gone afterwards", async () => {
+    const { it: l } = await ledger();
+    l.type(NOTE, "kept");
+    expect(l.draft(NOTE)).toBe("kept");
+    expect(await l.save(NOTE)).toBe(true);
+    expect(sent()).toEqual(["note skills:x <kept"]);
+    expect(l.draft(NOTE)).toBeUndefined();
+    expect(await l.save(NOTE)).toBe(true);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it("keeps the text of a failed write, says so, and keeps the app open", async () => {
+    const said: boolean[] = [];
+    const { it: l, status } = await ledger({ unsaved: (any) => said.push(any) });
+    failures.set("note", "disk full");
+    l.type(NOTE, "precious");
+    expect(await l.save(NOTE)).toBe(false);
+    expect(l.draft(NOTE)).toBe("precious");
+    expect(status).toEqual([["error", "Not saved: disk full"]]);
+    expect(await l.close()).toBe(false);
+    expect(said).toEqual([true]);
+    failures.clear();
+    expect(await l.close()).toBe(true);
+    expect(l.draft(NOTE)).toBeUndefined();
+  });
+
+  it("stays unsaved when more is typed while it is being written", async () => {
+    const { it: l } = await ledger();
+    held.set("note", []);
+    l.type(NOTE, "one");
+    const saved = l.save(NOTE);
+    await tick();
+    l.type(NOTE, "one two");
+    release("note");
+    expect(await saved).toBe(true);
+    expect(l.draft(NOTE)).toBe("one two");
+  });
+
+  it("writes what was typed while a quit was saving", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    held.set("note", []);
+    l.type(NOTE, "one");
+    void l.click("solo", "skills", "x");
+    const done = l.close();
+    await tick();
+    release("edit");
+    await tick();
+    await tick();
+    l.type(NOTE, "one two");
+    l.type(["describe", "solo"], "new");
+    release("note");
+    await tick();
+    await tick();
+    release("note");
+    held.clear();
+    expect(await done).toBe(true);
+    expect(sent()).toContain("note skills:x <one two");
+    expect(sent()).toContain("describe solo <new");
+  });
+
+  it("goes with a renamed suit, typed before or after the rename is written", async () => {
+    const changes: (string | undefined)[] = [];
+    let l!: Ledger;
+    ({ it: l } = await ledger({ changed: () => changes.push(l?.draft(["describe", "solo"])) }));
+    held.set("rename", []);
+    l.type(["describe", "solo"], "a");
+    const renamed = l.rename("solo", "alone");
+    const saved = l.save(["describe", "solo"]);
+    await tick();
+    release("rename");
+    await renamed;
+    await saved;
+    expect(sent()).toEqual(["rename solo alone", "describe alone <a"]);
+  });
+
+  it("goes with a deleted suit, and can be discarded", async () => {
+    const { it: l } = await ledger();
+    l.type(["describe", "solo"], "a");
+    l.type(NOTE, "b");
+    await l.remove("solo");
+    l.discard(NOTE);
+    expect(await l.close()).toBe(true);
+    expect(sent()).toEqual([]);
   });
 });

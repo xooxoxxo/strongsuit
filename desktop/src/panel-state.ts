@@ -70,7 +70,8 @@ export class PanelState {
     this.rename = { from, to };
   }
 
-  renameFailed(): void {
+  /** The write is over, whether or not the new name has been seen. */
+  renameDone(): void {
     this.rename = undefined;
   }
 
@@ -86,8 +87,8 @@ export class PanelState {
       const rename = this.rename;
       if (rename?.from === at.name && has(rename.to)) {
         this.rename = undefined;
+        // The same suit: the token stays, and so does what was typed.
         this.selection = { type: "suit", name: rename.to };
-        this.token++;
         return "followed";
       }
     }

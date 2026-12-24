@@ -7,6 +7,7 @@
  * what was typed into a field; a new selection or tab gets new nodes.
  */
 
+import { type Drafts } from "./actions";
 import { type Grid, type Row } from "./grid";
 import { icon, type IconName } from "./icons";
 import { isNarrow, maxWidth, MIN_WIDTH, neighbours, PanelState, panelWidth, savedWidth, type Selection } from "./panel-state";
@@ -15,7 +16,10 @@ import { el, KIND_ICONS, KIND_WORDS } from "./render";
 
 /** What the content is given when a selection opens. */
 export interface PanelHost {
+  /** What is open, under its name of now: read it each time, a suit may be renamed. */
   readonly selection: Selection;
+  /** Where typed text goes until it is written; it outlives this content. */
+  readonly drafts: Drafts;
   /** `false` once this selection is no longer open: drop the answer. */
   wanted(): boolean;
   /** Draws again, after an answer. Does nothing when not `wanted`, or during a draw. */
@@ -34,7 +38,7 @@ export interface PanelView {
 }
 
 /**
- * The content of one selection. `tabs`, `lead` and `body` run on every draw and
+ * The content of one selection. `tabs`, `lead`, `body` and `fullPage` run on every draw and
  * every read of the library: build from what is held, start reads in the
  * `OpenContent` call, and there call `host.redraw()` when the answer comes.
  */
@@ -43,13 +47,20 @@ export interface PanelContent {
   /** Under the name, above the tabs. */
   lead?(view: PanelView): Node[];
   body(view: PanelView): Node[];
+  /**
+   * With this, the full page is the content's alone below the bar: it replaces
+   * the name, `lead`, the tabs and `body`. See `.split` in app.css.
+   */
+  fullPage?(view: PanelView): Node[];
   /** `click`, `input`, `change`, `keydown` and `focusout` from the lead and the body. */
   on?(event: Event): void;
   /**
-   * Save what is unsaved. Called before the selection goes (another one, close,
+   * Save the drafts now. Called before the selection goes (another one, close,
    * delete), before its suit is renamed and before a quit, so more than once.
    */
   onLeave?(): void;
+  /** The open suit has a new name. The content and what was typed in it stay. */
+  onRename?(to: string): void;
 }
 
 export type OpenContent = (host: PanelHost) => PanelContent;
@@ -85,6 +96,7 @@ export interface PanelParts {
   aside: HTMLElement;
   divider: HTMLElement;
   content: OpenContent;
+  drafts: Drafts;
   /** The selections of this type in order: as the grid shows them, and all of them. */
   order(type: Selection["type"]): { shown: Selection[]; all: Selection[] };
   /** The selection or the layout changed: call `sync` with the grid. */
@@ -142,21 +154,22 @@ export class Panel {
 
   /** Esc: from the full page to docked, then closed. */
   escape(): void {
-    const from = this.selection;
-    if (from === undefined) return;
-    this.state.escape(isNarrow(window.innerWidth));
-    this.settle();
-    this.parts.changed();
-    this.parts.leave(from);
+    this.back(() => this.state.escape(isNarrow(window.innerWidth)));
   }
 
   close(): void {
+    this.back(() => this.state.close());
+  }
+
+  /** Toward the grid. Focus follows only if it was here, or nowhere. */
+  private back(step: () => void): void {
     const from = this.selection;
     if (from === undefined) return;
-    this.state.close();
+    const follow = this.holdsFocus() || document.activeElement === document.body;
+    step();
     this.settle();
     this.parts.changed();
-    this.parts.leave(from);
+    if (follow) this.parts.leave(from);
   }
 
   /** Saves what is unsaved, of one selection or of whatever is open. */
@@ -169,8 +182,8 @@ export class Panel {
     this.state.renaming(from, to);
   }
 
-  renameFailed(): void {
-    this.state.renameFailed();
+  renameDone(): void {
+    this.state.renameDone();
   }
 
   /** Draws the panel for this grid, following a rename and closing on a delete. */
@@ -178,6 +191,7 @@ export class Panel {
     this.grid = grid;
     const what = this.state.reconcile(grid);
     this.settle();
+    if (what === "followed") this.content?.of.onRename?.(this.selection!.name);
     this.render();
     return what;
   }
@@ -214,6 +228,13 @@ export class Panel {
     const view: PanelView = { tab, full, grid: this.grid! };
 
     patchChildren(this.bar, this.barNodes(at, full));
+    const own = full ? content.fullPage?.(view) : undefined;
+    this.scroll.classList.toggle("paged", own !== undefined);
+    if (own !== undefined) {
+      patchChildren(this.scroll, [el("div", { class: "panel-body", "data-key": `page ${token}` }, ...own)]);
+      this.keep(`${token} page`, focused);
+      return;
+    }
     const name = at.type === "item" && at.kind === "commands" ? `/${at.name}` : at.name;
     const nodes: HTMLElement[] = [
       el("div", { class: "headline", "data-key": `head ${token}` }, el("h2", {}, name), ...(content.lead?.(view) ?? [])),
@@ -226,8 +247,12 @@ export class Panel {
     }
     nodes.push(el("div", { class: "panel-body", "data-key": `body ${token} ${tab ?? ""}` }, ...content.body(view)));
     patchChildren(this.scroll, nodes);
+    this.keep(`${token} ${tab ?? ""}`, focused);
+  }
 
-    const shown = `${token} ${tab ?? ""}`;
+  /** After a draw: a new page starts at its top, and focus stays in the panel. */
+  private keep(shown: string, focused: boolean): void {
+    const { aside } = this.parts;
     if (shown !== this.shown) this.scroll.scrollTop = 0;
     this.shown = shown;
     // A focused node that went takes the focus with it.
@@ -235,8 +260,14 @@ export class Panel {
   }
 
   private host(selection: Selection, token: number): PanelHost {
+    const state = this.state;
+    let last = selection;
     return {
-      selection,
+      get selection() {
+        if (state.wanted(token)) last = state.selection!;
+        return last;
+      },
+      drafts: this.parts.drafts,
       wanted: () => this.state.wanted(token),
       redraw: () => {
         if (this.state.wanted(token)) this.render();
@@ -318,6 +349,8 @@ export class Panel {
   }
 
   private forward(event: Event): void {
+    // A node leaving during a draw fires `focusout`: not the user's.
+    if (this.drawing) return;
     if (this.scroll.contains(event.target as Node)) this.content?.of.on?.(event);
   }
 
