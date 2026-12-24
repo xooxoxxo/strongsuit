@@ -90,11 +90,11 @@ interface Open {
   opened: Selection[];
 }
 
-async function setup() {
+async function setup(read?: SuitDeps["sessions"]) {
   const ledger: Ledger = new Ledger({ changed: () => {}, status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
   await ledger.reload();
   const deps: SuitDeps = {
-    sessions: (name) => ledger.read(["sessions", "--suit", name]) as Promise<SessionsJson>,
+    sessions: read ?? ((name) => ledger.read(["sessions", "--suit", name]) as Promise<SessionsJson>),
     openReview: (name) => void reviewed.push(name),
   };
   const open = async (name = "web"): Promise<Open> => {
@@ -316,5 +316,64 @@ describe("the suit content", () => {
     type(o, "mine too");
     await vi.advanceTimersByTimeAsync(1100);
     expect(log).toContain("describe site <mine too");
+  });
+
+  it("has the items in the reader of the full page, the description and sessions beside them", async () => {
+    sessions = [session("kept")];
+    const { open } = await setup();
+    const nodes = (await open()).view("Overview", true);
+    const column = (name: string) => text([all(nodes).find((n) => n.getAttribute("data-key") === name)!]);
+    expect(column("reader")).toContain("From base");
+    expect(column("reader")).not.toContain("Description");
+    expect(column("context")).not.toContain("From base");
+    const beside = column("context");
+    expect(beside.indexOf("Description")).toBeGreaterThanOrEqual(0);
+    expect(beside.indexOf("Description")).toBeLessThan(beside.indexOf("kept"));
+  });
+
+  it("spells out hidden characters of a read-only description, but not in the field", async () => {
+    descriptions.web = "a\u202eb\u200b\nc";
+    suits[1]!.readOnly = true;
+    const { ledger, open } = await setup();
+    const o = await open();
+    expect(text(o.view())).toContain("a\\u202eb\\u200b\nc");
+    suits[1]!.readOnly = false;
+    await ledger.reload();
+    expect(textOf(area(o.view()))).toBe("a\u202eb\u200b\nc");
+  });
+
+  it("writes to the suit it was typed in after another one is opened", async () => {
+    const { open } = await setup();
+    const a = await open("web");
+    type(a, "for web");
+    a.close();
+    const b = await open("base");
+    await vi.advanceTimersByTimeAsync(2000);
+    b.content.onLeave!();
+    await settle();
+    expect(log.filter((l) => l.startsWith("describe "))).toEqual(["describe web <for web"]);
+    expect(textOf(area(b.view()))).toBe("");
+  });
+
+  it("ignores a sessions read that resolves after close or rename", async () => {
+    const held: ((answer: SessionsJson) => void)[] = [];
+    const answer = (id: string): SessionsJson => ({ state: "ok", sessions: [session(id)] });
+    const { ledger, open } = await setup(() => new Promise((resolve) => held.push(resolve)));
+
+    const closed = await open();
+    closed.close();
+    held[0]!(answer("late"));
+    await settle();
+    expect(text(closed.view("Sessions"))).not.toContain("late");
+
+    const renamed = await open();
+    await ledger.rename("web", "site");
+    renamed.rename("site");
+    held[2]!(answer("new-name"));
+    held[1]!(answer("old-name"));
+    await settle();
+    const shown = text(renamed.view("Sessions"));
+    expect(shown).toContain("new-name");
+    expect(shown).not.toContain("old-name");
   });
 });

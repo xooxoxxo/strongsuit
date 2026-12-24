@@ -6,7 +6,7 @@
 
 import { type Column, type Grid, type Group, type Kind, type Row } from "./grid";
 import { icon } from "./icons";
-import { plain } from "./markdown";
+import { plain, plainText } from "./markdown";
 import { type OpenContent, type PanelHost, type PanelView } from "./panel";
 import { el, KIND_ICONS } from "./render";
 
@@ -162,7 +162,7 @@ export const suitContent =
       const draft = host.drafts.draft(describeArgs());
       // An unwritten text is shown even if the suit has turned read-only since.
       if (column.readOnly && draft === undefined) {
-        return block("description", "Description", [el("p", { class: "user-text" }, column.description ?? "No description.")]);
+        return block("description", "Description", [el("p", { class: "user-text" }, plainText(column.description ?? "No description."))]);
       }
       const unsaved = host.drafts.failed(describeArgs());
       return block("description", "Description", [
@@ -240,8 +240,9 @@ export const suitContent =
         const column = columnOf(view.grid);
         if (column === undefined) return [];
         const title = el("div", { class: "headline", "data-key": "head" }, el("h2", {}, current()), ...state(view));
-        const reader = el("div", { class: "reader", "data-key": "reader" }, title, description(column), ...items(view.grid));
-        return [el("div", { class: "split" }, reader, el("div", { class: "context", "data-key": "context" }, ...sessionBlocks()))];
+        const reader = el("div", { class: "reader", "data-key": "reader" }, title, ...items(view.grid));
+        const context = el("div", { class: "context", "data-key": "context" }, description(column), ...sessionBlocks());
+        return [el("div", { class: "split" }, reader, context)];
       },
       on(event) {
         const target = event.target as HTMLElement;

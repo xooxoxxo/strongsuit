@@ -55,7 +55,7 @@ const spelled = (c: string): string => {
 /** Characters that cannot be seen, or that reorder a line, are spelled out. */
 export const plain = (s: string): string => s.replace(HIDDEN, spelled);
 /** The same for running text, whose line breaks and tabs stay. */
-const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" || c === "\t" ? c : spelled(c)));
+export const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" || c === "\t" ? c : spelled(c)));
 
 /** Nothing in it that a reader would see. */
 const unseen = (label: string): boolean => label.replace(HIDDEN, "").trim() === "";
