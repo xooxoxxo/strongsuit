@@ -187,10 +187,14 @@ function hideManifest(m: ManifestV2, before: ManifestV2 | undefined, seen: Hidin
 /**
  * A launch rule's reason quotes the value it refuses (`env P '<path>'`): each
  * quoted value in `seen`, as it is or already through `escapeText`, is hidden.
+ * For a path into a suit tree it then names that tree (`<kind>:<name>`, part
+ * of the value) without quotes (`placeProblem`), so that is hidden too.
  */
 function scrubberOf(seen: Hiding): (s: string) => string {
   const forms = [...seen].filter((v) => v !== "").flatMap((v) => [v, escapeText(v)]);
-  return (s) => forms.reduce((out, v) => out.replaceAll(`'${v}'`, "'<hidden>'"), s);
+  // Greedy: a name can hold anything, the closing words included.
+  const tree = /('<hidden>' is in )[^]*(, which the suit doesn't have)/g;
+  return (s) => forms.reduce((out, v) => out.replaceAll(`'${v}'`, "'<hidden>'"), s).replace(tree, "$1<hidden>$2");
 }
 
 /**

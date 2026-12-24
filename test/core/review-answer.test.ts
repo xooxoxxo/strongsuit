@@ -497,6 +497,20 @@ describe("suit review --answer never prints an env or header value", { timeout: 
     silent(r);
   });
 
+  it("or a part of one that a reason repeats unquoted, from --plan or --answer", async () => {
+    const value = path.join(libraryDir(), "skills", "SECRETSEG77", "data");
+    local(`mcp:\n${server("one", `, env: {DIR: '${value}'}`)}${server("two")}`);
+    const left = [{ key: "mcp:one", reason: "env DIR '<hidden>' is in <hidden>, which the suit doesn't have" }];
+    const planned = await runCli(["review", "s", "--plan"]);
+    expect(JSON.parse(planned.stdout).leftOut).toEqual(left);
+    expect(planned.stdout + planned.stderr).not.toContain("SECRETSEG77");
+    const r = await answer();
+    expect(r.doc.inactive).toEqual(left);
+    expect(JSON.stringify(r.doc) + r.stderr).not.toContain("SECRETSEG77");
+    // The terminal review shows it, as before.
+    expect((await runCli(["review", "s"], { tty: true })).stdout).toContain("is in skills:SECRETSEG77, which");
+  });
+
   it("when the answer refuses the suit", async () => {
     await reviewedLocal("s", `mcp:\n${server("one", env)}`, {});
     doc(`permissions: {shell: allow}\nmcp:\n${server("two", inHome())}`);
