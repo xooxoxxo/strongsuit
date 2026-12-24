@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { stagingDir, strongsuitHome } from "../../src/core/home.js";
 import { commitSuitLock, readLockV2, recordLocalOrigin, recordRemoteOrigin } from "../../src/core/lock.js";
 import type { ReviewPlanJson } from "../../src/core/review/plan-json.js";
-import { planOfSnapshot } from "../../src/core/review/plan.js";
+import { escapeText, planOfSnapshot } from "../../src/core/review/plan.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { loadSnapshot, publishSnapshot } from "../../src/core/snapshot.js";
 import { stageSuit } from "../../src/core/stage.js";
@@ -100,7 +100,9 @@ describe("suit review --plan", () => {
     writeLibraryFile("skills", "md", { "SKILL.md": "x" });
     local("s", "skills: [sh, bang, exec, md]\n");
     const p = await plan();
-    expect(p.automatic.filter((e) => e.hasScripts === true).map((e) => e.key)).toEqual(["skills:sh", "skills:bang", "skills:exec"]);
+    // Windows has no exec bit, so a mode alone marks nothing there.
+    const byMode = process.platform === "win32" ? [] : ["skills:exec"];
+    expect(p.automatic.filter((e) => e.hasScripts === true).map((e) => e.key)).toEqual(["skills:sh", "skills:bang", ...byMode]);
     expect(find(p, "skills:md")).not.toHaveProperty("hasScripts");
   });
 
@@ -141,7 +143,7 @@ describe("suit review --plan", () => {
   it("shows the value a left-out reason quotes", async () => {
     const inCache = path.join(strongsuitHome(), "cache", "plain-value");
     local("s", `mcp:\n${server("one", `, env: {P: '${inCache}'}`)}`);
-    expect((await plan()).leftOut).toEqual([{ key: "mcp:one", reason: expect.stringContaining(`env P '${inCache}'`) }]);
+    expect((await plan()).leftOut).toEqual([{ key: "mcp:one", reason: expect.stringContaining(`env P '${escapeText(inCache)}'`) }]);
   });
 
   it("never prints a literal secret in an env or header value", async () => {
@@ -321,14 +323,17 @@ describe("suit review --plan", () => {
     expect(stdout).toBe("");
   }, 30_000);
 
-  it.skipIf(process.platform === "win32")("SIGTERM that arrives during synchronous work is not swallowed", async () => {
+  it.skipIf(process.platform === "win32").each([
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const)("%s that arrives during synchronous work is not swallowed", async (signal, code) => {
     local("s", `mcp:\n${server("one")}`);
     const worker = fileURLToPath(new URL("./fixtures/plan-worker.ts", import.meta.url));
-    const child = spawn(process.execPath, ["--import", "tsx", worker, "late"], { stdio: "ignore" });
+    const child = spawn(process.execPath, ["--import", "tsx", worker, "late", signal], { stdio: "ignore" });
     onTestFinished(() => {
       child.kill("SIGKILL");
     });
-    expect(await new Promise<number | null>((resolve) => child.on("exit", resolve))).toBe(143);
+    expect(await new Promise<number | null>((resolve) => child.on("exit", resolve))).toBe(code);
     expect(stages()).toEqual([]);
   }, 30_000);
 });

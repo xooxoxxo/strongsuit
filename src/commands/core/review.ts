@@ -102,6 +102,9 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
     return fail(message(e).split("\n").map(escapeText).join("\n"));
   } finally {
     // A signal that arrived during the synchronous work is handled now, not swallowed.
+    // Node reads signals in the event loop's poll phase. One turn can end before the
+    // next poll; an immediate queued by an immediate can't.
+    await new Promise(setImmediate);
     await new Promise(setImmediate);
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);

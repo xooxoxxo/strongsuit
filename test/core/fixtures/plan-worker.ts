@@ -5,19 +5,25 @@
  * finishes, so the signal arrives while staging is still running; it says
  * "staging" on stderr once it is there.
  *
- * With `late`, the resolver finishes: it sends this process SIGTERM during
- * synchronous work instead, so the signal is still pending when the plan is
- * done.
+ * With `late <signal>`, the resolver finishes: it sends this process the
+ * signal from inside an I/O callback and only synchronous work follows, so
+ * the signal is still pending when the plan is done, with the event loop in
+ * its poll phase (where one `setImmediate` turn doesn't poll again).
  */
+import fs from "node:fs";
 import { main } from "../../../src/cli.js";
 import { defaultResolver, setDefaultResolver } from "../../../src/core/deps/resolve.js";
 
 const real = defaultResolver();
 setDefaultResolver({
   resolve: (deps, opts) => {
-    if (process.argv.includes("late")) {
-      process.kill(process.pid, "SIGTERM");
-      return real.resolve(deps, opts);
+    if (process.argv[2] === "late") {
+      return new Promise((resolve) => {
+        fs.readFile(import.meta.filename, () => {
+          process.kill(process.pid, process.argv[3] as NodeJS.Signals);
+          resolve(real.resolve(deps, opts));
+        });
+      });
     }
     return new Promise<never>(() => {
       setInterval(() => {}, 1_000);
