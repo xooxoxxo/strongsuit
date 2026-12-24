@@ -85,6 +85,35 @@ describe("renderMarkdown", () => {
     expect(shown("[the docs](https://e.com)")).toBe("the docs");
   });
 
+  it("judges a link's text by what can be seen of it", () => {
+    const shown = (input: string) => text(render(input));
+    expect(shown("[good\u200b.com](http://evil.com)")).toBe("good\\u200b.com (http://evil.com)");
+    expect(shown("[go\u00adod.com](http://evil.com)")).toBe("go\\u00adod.com (http://evil.com)");
+    expect(shown("[the \u202edocs](http://e.com)")).toBe("the \\u202edocs (http://e.com)");
+    expect(shown("[`a\u2066b`](http://e.com)")).toBe("a\\u2066b (http://e.com)");
+    expect(shown("[ｇｏｏｄ．ｃｏｍ](http://evil.com)")).toBe("ｇｏｏｄ．ｃｏｍ (http://evil.com)");
+    const hidden = render("[\u3164\u2063](http://e.com/x)");
+    expect(textOf(links(hidden)[0]!)).toContain("http://e.com/x");
+  });
+
+  it("does not take a decoded international host for the same address", () => {
+    const shown = (input: string) => text(render(input));
+    expect(shown("[аpple.com](http://аpple.com)")).toBe("аpple.com (http://xn--pple-43d.com)");
+    expect(shown("<http://bücher.de>")).toBe("http://bücher.de (http://xn--bcher-kva.de)");
+    expect(shown("[the docs](https://bücher.de/a)")).toBe("the docs (https://xn--bcher-kva.de/a)");
+    expect(shown("<http://xn--bcher-kva.de>")).toContain("(http://xn--bcher-kva.de)");
+    expect(shown("<http://e.com/b%C3%BCcher>")).toBe("http://e.com/bücher");
+  });
+
+  it("shows the target behind an IP address, and behind a link too deep to build", () => {
+    const shown = (input: string) => text(render(input));
+    expect(shown("[192.168.0.1](http://evil.com)")).toBe("192.168.0.1 (http://evil.com)");
+    expect(shown("[[::1]:80](http://evil.com)")).toBe("[::1]:80 (http://evil.com)");
+    const deep = render(`${"*a **a ".repeat(30)}[x](http://deep.example) ${" a** a*".repeat(30)}`);
+    expect(links(deep)).toEqual([]);
+    expect(text(deep)).toContain("x (http://deep.example)");
+  });
+
   const depth = (node: FakeNode): number => 1 + Math.max(0, ...node.childNodes.map(depth));
   const hostile: [string, string][] = [
     ["quotes", ">".repeat(200_000)],
@@ -96,6 +125,8 @@ describe("renderMarkdown", () => {
     ["backticks", "`".repeat(100_000) + " a ``".repeat(20_000)],
     ["table", `${"|a".repeat(500)}|\n${"|-".repeat(500)}|\n${"|x|\n".repeat(5000)}`],
     ["many", "- x\n".repeat(60_000)],
+    ["a long link label", `[${"a".repeat(255 * 1024)}](http://e.com)`],
+    ["a long dotted label", `[${"a.".repeat(127 * 1024)}](http://e.com)`],
   ];
   it.each(hostile)("bounds the work on %s", (_, input) => {
     const started = performance.now();

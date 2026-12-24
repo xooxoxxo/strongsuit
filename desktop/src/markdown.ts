@@ -34,12 +34,22 @@ const TAGS: Record<string, Tag> = {
 
 const isWeb = (address: string): boolean => /^https?:\/\//i.test(address) && URL.canParse(address);
 
+/** Not to be seen, or reordering what is around it. */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
+
+const spelled = (c: string): string => {
+  const code = c.codePointAt(0)!.toString(16);
+  return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+};
+
 /** Characters that cannot be seen, or that reorder a line, are spelled out. */
-export const plain = (s: string): string =>
-  s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => {
-    const code = c.codePointAt(0)!.toString(16);
-    return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
-  });
+export const plain = (s: string): string => s.replace(HIDDEN, spelled);
+/** The same for running text, whose line breaks and tabs stay. */
+const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" || c === "\t" ? c : spelled(c)));
+
+/** A link's text as a reader sees it. */
+const seen = (label: string): string => label.normalize("NFKC").replace(/\s+/g, " ").replace(HIDDEN, "").trim();
+const hasHidden = (label: string): boolean => plainText(label) !== label;
 
 /** An address as written, not percent-encoded. */
 const written = (address: string): string => plain(parser.normalizeLinkText(address));
@@ -52,21 +62,45 @@ function image(token: Token): string {
   return (alt === "" ? `(image: ${address})` : `${alt} (${address})`) + titled(token);
 }
 
-/** A scheme, `www.`, or a name with a dot and an ending: something a reader takes for an address. */
-const LOOKS_LIKE_ADDRESS = /[a-z][a-z0-9+.-]*:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2,}/iu;
+/**
+ * `://`, `www.`, a name with a dot and an ending, or an IP address: something a
+ * reader takes for an address. Every part is of bounded length, so a long text
+ * is looked through once.
+ */
+const LOOKS_LIKE_ADDRESS = /[a-z0-9+.-]:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2}|\d\.\d{1,3}\.\d{1,3}\.\d|[0-9a-f]{0,4}:[0-9a-f]{0,4}:/iu;
 
-/** What has to follow a link's text so that nothing about where it goes is hidden. */
-function afterLink(link: Token, label: string): string {
+/** Percent-encoding undone, but a punycode host left as it is. */
+function unescaped(address: string): string {
+  try {
+    return decodeURI(address);
+  } catch {
+    return address;
+  }
+}
+
+/**
+ * What has to follow a link's text so that nothing about where it goes is
+ * hidden. `clickable`: the link could be built, so its target is on it.
+ */
+function afterLink(link: Token, label: string, clickable: boolean): string {
   const to = link.attrGet("href") ?? "";
-  const shown = written(to);
+  const web = isWeb(to);
+  const shown = web ? unescaped(to) : parser.normalizeLinkText(to);
   // A trailing slash and the scheme of a mail address are not another address.
   const bare = (s: string) => s.replace(/^mailto:/i, "").replace(/^https?:\/\/|\/$/gi, "");
-  const same = label === to || label === shown || (bare(label) === bare(shown) && (!isWeb(to) || !label.includes("://")));
-  const visible = label.replace(/[\s\p{Cf}\p{Cc}]/gu, "") !== "";
+  const same = label === to || label === shown || (bare(label) === bare(shown) && (!web || !label.includes("://")));
+  const read = seen(label);
   let after = "";
-  if (to !== "" && !same) {
-    if (!isWeb(to)) after = visible ? ` (${shown})` : shown;
-    else if (visible && LOOKS_LIKE_ADDRESS.test(label)) after = ` (${plain(to)})`;
+  if (to === "") after = "";
+  else if (!web) {
+    if (!same || hasHidden(label)) after = read === "" ? plain(shown) : ` (${plain(shown)})`;
+  } else if (read === "") {
+    // A link that was built already shows the address as its text.
+    if (!clickable) after = plain(to);
+  } else {
+    const international = /(^|\.)xn--/i.test(new URL(to).hostname);
+    const misleading = hasHidden(label) || (!same && LOOKS_LIKE_ADDRESS.test(read));
+    if (misleading || (international && label !== to) || (!clickable && !same)) after = ` (${plain(to)})`;
   }
   return after + titled(link);
 }
@@ -83,24 +117,24 @@ function build(tokens: Token[]): Node[] {
     open.push(node);
   };
   // The links that are open, each with the text seen in it so far.
-  const links: { token: Token; label: string }[] = [];
+  const links: { token: Token; label: string; clickable: boolean }[] = [];
   const say = (text: string) => {
-    add(text);
+    add(links.length > 0 ? plainText(text) : text);
     for (const link of links) link.label += text;
   };
   const one = (token: Token): void => {
     if (token.type === "link_open") {
-      links.push({ token, label: "" });
       const to = token.attrGet("href") ?? "";
-      enter(isWeb(to) ? el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: plain(to) }) : undefined);
+      const span = isWeb(to) ? el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: plain(to) }) : undefined;
+      enter(span);
+      links.push({ token, label: "", clickable: span !== undefined && top() === span });
     } else if (token.type === "link_close") {
-      const { token: link, label } = links.pop()!;
+      const { token: link, label, clickable } = links.pop()!;
       const to = link.attrGet("href") ?? "";
       // With no text to click, a web link shows its address instead.
-      const empty = isWeb(to) && label.replace(/[\s\p{Cf}\p{Cc}]/gu, "") === "";
-      if (empty) add(plain(to));
+      if (clickable && seen(label) === "") add(plain(to));
       open.pop();
-      const after = afterLink(link, label);
+      const after = afterLink(link, label, clickable);
       if (after !== "") add(after);
     } else if (token.nesting === 1) {
       const tag = token.hidden ? undefined : TAGS[token.tag];
@@ -118,7 +152,7 @@ function build(tokens: Token[]): Node[] {
       if (info !== "") add(el("div", { class: "md-info" }, plain(info)));
       add(el("pre", {}, el("code", {}, token.content)));
     } else if (token.type === "code_inline") {
-      add(el("code", {}, token.content));
+      add(el("code", {}, links.length > 0 ? plain(token.content) : token.content));
       for (const link of links) link.label += token.content;
     } else if (token.type === "softbreak") say("\n");
     else if (token.type === "hardbreak") add(el("br"));
