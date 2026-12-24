@@ -5,7 +5,7 @@
 
 import { type Kind } from "./grid";
 import { icon } from "./icons";
-import { markdown } from "./markdown";
+import { markdown, plain } from "./markdown";
 import { type OpenContent, type PanelHost, type PanelView } from "./panel";
 import { el, KIND_WORDS } from "./render";
 
@@ -47,8 +47,6 @@ export interface ItemDeps {
 /** How long after the last key a note is written. */
 const SAVE_AFTER_MS = 1000;
 
-/** Characters that reorder a line are spelled out where a command or address is shown. */
-const plain = (s: string): string => s.replace(/[\u202a-\u202e\u2066-\u2069]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`);
 const word = (s: string): string => plain(/^[^\s"'\\]+$/.test(s) ? s : JSON.stringify(s));
 
 const size = (bytes: number): string =>
@@ -73,12 +71,16 @@ export const itemContent =
     const noteArgs = ["note", ref];
     let info: InfoJson | undefined;
     let text: (() => Node[]) | undefined;
+    let source: string | undefined;
+    /** Counts the texts read, so that a redraw can leave an unchanged one alone. */
+    let version = 0;
+    /** The articles on the page, docked and full. */
+    const live: Partial<Record<"docked" | "full", HTMLElement>> = {};
     let failed: string | undefined;
     let seen: string | undefined;
     /** What was typed here; it outlives the draft, which goes once it is written. */
     let typed: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let notSaved = false;
     let deleting = false;
 
     function load(): void {
@@ -87,7 +89,11 @@ export const itemContent =
           if (!host.wanted()) return;
           info = answer;
           failed = undefined;
-          text = answer.text === undefined ? undefined : markdown(answer.text.content);
+          if (answer.text?.content !== source) {
+            source = answer.text?.content;
+            text = source === undefined ? undefined : markdown(source);
+            version++;
+          }
           host.redraw();
         },
         (e: unknown) => {
@@ -109,7 +115,6 @@ export const itemContent =
       clearTimeout(timer);
       if (host.drafts.draft(noteArgs) === undefined) return true;
       const ok = await host.drafts.save(noteArgs);
-      notSaved = !ok;
       host.redraw();
       return ok;
     }
@@ -159,11 +164,22 @@ export const itemContent =
       return [...only, ...(info!.mcp === undefined ? [] : connection(info!.mcp, more))];
     }
 
-    function content(): Node[] {
+    /** Built in full only when it is new or its text has changed: it can be thousands of nodes. */
+    function article(where: "docked" | "full"): HTMLElement {
+      const attrs = { class: "md", "data-key": "text", "data-same": String(version) };
+      const old = live[where];
+      if (old?.isConnected && old.getAttribute("data-same") === attrs["data-same"]) return el("article", attrs);
+      const node = el("article", attrs, ...text!());
+      // One on the page stays there and takes over the new children.
+      if (!old?.isConnected) live[where] = node;
+      return node;
+    }
+
+    function content(where: "docked" | "full"): Node[] {
       if (info!.text === undefined) return [el("p", { class: "dim", "data-key": "none" }, "There is no text to show.")];
       const nodes: Node[] = [
-        el("p", { class: "file-top", "data-key": "file" }, icon("doc", 16), info!.text.path),
-        el("article", { class: "md", "data-key": "text" }, ...text!()),
+        el("p", { class: "file-top", "data-key": "file" }, icon("doc", 16), plain(info!.text.path)),
+        article(where),
       ];
       if (info!.text.truncated) nodes.push(el("p", { class: "dim", "data-key": "cut" }, "Shortened: only the first 256 KiB is shown."));
       return nodes;
@@ -173,7 +189,7 @@ export const itemContent =
       const { files: list, moreFiles } = info!;
       if (list.length === 0) return [];
       const rows = list.map((f) =>
-        el("li", { class: f.path === info!.text?.path ? "row current" : "row" }, el("span", { class: "mono" }, f.path), el("span", { class: "source" }, size(f.size))),
+        el("li", { class: f.path === info!.text?.path ? "row current" : "row" }, el("span", { class: "mono" }, plain(f.path)), el("span", { class: "source" }, size(f.size))),
       );
       const more = moreFiles > 0 ? [el("p", { class: "dim" }, `And ${moreFiles} more.`)] : [];
       return [block("files", "Files", [el("ul", { class: "files" }, ...rows), ...more])];
@@ -193,7 +209,7 @@ export const itemContent =
     const noteText = (): string => host.drafts.draft(noteArgs) ?? typed ?? info?.notes ?? "";
 
     function noteField(): Node {
-      const unsaved = notSaved && host.drafts.draft(noteArgs) !== undefined;
+      const unsaved = host.drafts.failed(noteArgs);
       return block("notes", "My notes", [
         // As child text: what is typed after stays, whatever a redraw puts here.
         el("textarea", { "data-note": true, rows: "8", "aria-label": "My notes", placeholder: "Add a note…" }, noteText()),
@@ -224,11 +240,21 @@ export const itemContent =
       return el("div", { class: "remove", "data-key": "remove" }, button, ...(why === undefined ? [] : [el("p", { class: "dim" }, why)]));
     }
 
+    /** Why the last read failed; what an earlier one answered stays under it. */
+    const warning = (): Node[] =>
+      failed === undefined ? [] : [el("p", { class: "warned", "data-key": "failed" }, `Could not read this item. ${failed}`)];
+
     /** What stands in for everything while there is no answer. */
     function waiting(): Node[] | undefined {
-      if (failed !== undefined) return [el("p", { class: "warned", "data-key": "failed" }, `Could not read this item. ${failed}`)];
-      if (info === undefined) return [el("p", { class: "dim", "data-key": "loading" }, "Loading…")];
-      return undefined;
+      if (info !== undefined) return undefined;
+      return failed === undefined ? [el("p", { class: "dim", "data-key": "loading" }, "Loading…")] : warning();
+    }
+
+    function tabbed(tab: string | undefined, view: PanelView): Node[] {
+      if (tab === "Notes") return [noteField()];
+      if (tab === "Connection") return server(true);
+      if (tab === "Content") return [...content("docked"), ...files()];
+      return [...(kind === "mcp" ? server(false) : []), suits(view), preview(), danger()];
     }
 
     function act(node: HTMLElement): void {
@@ -249,18 +275,13 @@ export const itemContent =
       lead: () => heading(),
       body(view) {
         follow(view);
-        const stand = waiting();
-        if (stand !== undefined) return stand;
-        if (view.tab === "Notes") return [noteField()];
-        if (view.tab === "Connection") return server(true);
-        if (view.tab === "Content") return [...content(), ...files()];
-        return [...(kind === "mcp" ? server(false) : []), suits(view), preview(), danger()];
+        return waiting() ?? [...warning(), ...tabbed(view.tab, view)];
       },
       fullPage(view) {
         follow(view);
         const title = el("div", { class: "headline", "data-key": "head" }, el("h2", {}, kind === "commands" ? `/${name}` : name), ...heading());
         const stand = waiting();
-        const reader = el("div", { class: "reader", "data-key": "reader" }, title, ...(stand ?? (kind === "mcp" ? server(true) : content())));
+        const reader = el("div", { class: "reader", "data-key": "reader" }, title, ...(stand ?? [...warning(), ...(kind === "mcp" ? server(true) : content("full"))]));
         const context = stand === undefined ? [...files(), noteField(), suits(view), danger()] : [];
         return [el("div", { class: "split" }, reader, el("div", { class: "context", "data-key": "context" }, ...context))];
       },
@@ -269,7 +290,6 @@ export const itemContent =
         if (target.dataset.note !== undefined) {
           if (event.type === "input") {
             typed = (target as HTMLTextAreaElement).value;
-            notSaved = false;
             host.drafts.type(noteArgs, typed);
             clearTimeout(timer);
             timer = setTimeout(() => void save(), SAVE_AFTER_MS);

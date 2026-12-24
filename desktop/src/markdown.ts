@@ -9,10 +9,16 @@
 import MarkdownIt, { type Token } from "markdown-it";
 import { el } from "./render";
 
-const parser = new MarkdownIt({ html: false });
+// A reference definition that nothing uses would vanish, so definitions are left as the text they are.
+const parser = new MarkdownIt({ html: false }).disable("reference");
 
 /** More than this and the text is shown as it is: building it would freeze the window. */
 const MAX_TOKENS = 20_000;
+/**
+ * `markdown-it` drops, without a word, what is nested past its own limit; a
+ * text that deep is shown as it is.
+ */
+const MAX_LEVEL = 60;
 /** Elements inside one another. Emphasis alone can nest without limit. */
 const MAX_DEPTH = 40;
 
@@ -28,11 +34,41 @@ const TAGS: Record<string, Tag> = {
 
 const isWeb = (address: string): boolean => /^https?:\/\//i.test(address) && URL.canParse(address);
 
+/** Characters that cannot be seen, or that reorder a line, are spelled out. */
+export const plain = (s: string): string =>
+  s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (c) => {
+    const code = c.codePointAt(0)!.toString(16);
+    return code.length > 4 ? `\\u{${code}}` : `\\u${code.padStart(4, "0")}`;
+  });
+
+/** An address as written, not percent-encoded. */
+const written = (address: string): string => plain(parser.normalizeLinkText(address));
+const titled = (token: Token): string => (token.attrGet("title") ? ` (title: ${plain(token.attrGet("title")!)})` : "");
+
 function image(token: Token): string {
-  const alt = (token.children ?? []).map((child) => child.content).join("");
-  const src = token.attrGet("src") ?? "";
-  const address = src.length > 200 ? `${src.slice(0, 200)}…` : src;
-  return alt === "" ? `(image: ${address})` : `${alt} (${address})`;
+  // The source of the alt text, so that an address inside it is shown too.
+  const alt = token.content;
+  const address = written(token.attrGet("src") ?? "");
+  return (alt === "" ? `(image: ${address})` : `${alt} (${address})`) + titled(token);
+}
+
+/** A scheme, `www.`, or a name with a dot and an ending: something a reader takes for an address. */
+const LOOKS_LIKE_ADDRESS = /[a-z][a-z0-9+.-]*:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2,}/iu;
+
+/** What has to follow a link's text so that nothing about where it goes is hidden. */
+function afterLink(link: Token, label: string): string {
+  const to = link.attrGet("href") ?? "";
+  const shown = written(to);
+  // A trailing slash and the scheme of a mail address are not another address.
+  const bare = (s: string) => s.replace(/^mailto:/i, "").replace(/^https?:\/\/|\/$/gi, "");
+  const same = label === to || label === shown || (bare(label) === bare(shown) && (!isWeb(to) || !label.includes("://")));
+  const visible = label.replace(/[\s\p{Cf}\p{Cc}]/gu, "") !== "";
+  let after = "";
+  if (to !== "" && !same) {
+    if (!isWeb(to)) after = visible ? ` (${shown})` : shown;
+    else if (visible && LOOKS_LIKE_ADDRESS.test(label)) after = ` (${plain(to)})`;
+  }
+  return after + titled(link);
 }
 
 function build(tokens: Token[]): Node[] {
@@ -46,10 +82,26 @@ function build(tokens: Token[]): Node[] {
     add(node);
     open.push(node);
   };
+  // The links that are open, each with the text seen in it so far.
+  const links: { token: Token; label: string }[] = [];
+  const say = (text: string) => {
+    add(text);
+    for (const link of links) link.label += text;
+  };
   const one = (token: Token): void => {
     if (token.type === "link_open") {
+      links.push({ token, label: "" });
       const to = token.attrGet("href") ?? "";
-      enter(isWeb(to) ? el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: to }) : undefined);
+      enter(isWeb(to) ? el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: plain(to) }) : undefined);
+    } else if (token.type === "link_close") {
+      const { token: link, label } = links.pop()!;
+      const to = link.attrGet("href") ?? "";
+      // With no text to click, a web link shows its address instead.
+      const empty = isWeb(to) && label.replace(/[\s\p{Cf}\p{Cc}]/gu, "") === "";
+      if (empty) add(plain(to));
+      open.pop();
+      const after = afterLink(link, label);
+      if (after !== "") add(after);
     } else if (token.nesting === 1) {
       const tag = token.hidden ? undefined : TAGS[token.tag];
       const node = tag === undefined ? undefined : el(tag);
@@ -61,13 +113,18 @@ function build(tokens: Token[]): Node[] {
         open.push(node!);
       } else enter(node);
     } else if (token.nesting === -1) open.pop();
-    else if (token.type === "fence" || token.type === "code_block") add(el("pre", {}, el("code", {}, token.content)));
-    else if (token.type === "code_inline") add(el("code", {}, token.content));
-    else if (token.type === "softbreak") add("\n");
+    else if (token.type === "fence" || token.type === "code_block") {
+      const info = token.info.trim();
+      if (info !== "") add(el("div", { class: "md-info" }, plain(info)));
+      add(el("pre", {}, el("code", {}, token.content)));
+    } else if (token.type === "code_inline") {
+      add(el("code", {}, token.content));
+      for (const link of links) link.label += token.content;
+    } else if (token.type === "softbreak") say("\n");
     else if (token.type === "hardbreak") add(el("br"));
     else if (token.type === "hr") add(el("hr"));
-    else if (token.type === "image") add(image(token));
-    else if (token.content !== "") add(token.content);
+    else if (token.type === "image") say(image(token));
+    else if (token.content !== "") say(token.content);
   };
   for (const token of tokens) {
     if (token.type === "inline") for (const child of token.children ?? []) one(child);
@@ -76,18 +133,49 @@ function build(tokens: Token[]): Node[] {
   return [...root.childNodes];
 }
 
+/**
+ * A table row with more cells than the head has loses them in `markdown-it`;
+ * they are put back into its last cell.
+ */
+function keepCells(tokens: Token[], source: string): void {
+  const lines = source.split(/\r\n?|\n/);
+  let columns = 0;
+  let line: number | undefined;
+  let last: Token | undefined;
+  for (const token of tokens) {
+    if (token.type === "table_open") columns = 0;
+    else if (token.type === "th_open") columns++;
+    else if (token.type === "tr_open") line = token.map?.[0];
+    else if (token.type === "inline") last = token;
+    else if (token.type === "tr_close" && line !== undefined && last?.children) {
+      // Without what a quote or a list item puts before the row.
+      const row = (lines[line] ?? "").replace(/^[\s>]*(?:(?:[-+*]|\d+[.)])\s+)?/, "").trim();
+      const cells = row.split(/(?<!\\)\|/);
+      if (cells[0] === "") cells.shift();
+      if (cells[cells.length - 1] === "") cells.pop();
+      const extra = cells.slice(columns).join(" | ").trim();
+      if (extra !== "") {
+        const text = new (last.constructor as typeof Token)("text", "", 0);
+        text.content = ` | ${extra}`;
+        last.children.push(text);
+      }
+    }
+  }
+}
+
 /** Parses once; each call of the answer builds fresh nodes. */
 export function markdown(text: string): () => Node[] {
   let tokens: Token[] | undefined;
   try {
     tokens = parser.parse(text, {});
-    if (tokens.reduce((sum, t) => sum + 1 + (t.children?.length ?? 0), 0) > MAX_TOKENS) tokens = undefined;
+    if (tokens.reduce((sum, t) => sum + 1 + (t.children?.length ?? 0), 0) > MAX_TOKENS || tokens.some((t) => t.level >= MAX_LEVEL)) tokens = undefined;
+    else keepCells(tokens, text);
   } catch {
     tokens = undefined;
   }
   return () =>
     tokens === undefined
-      ? [el("p", { class: "dim" }, "Too large to format, so it is shown as plain text."), el("pre", {}, text)]
+      ? [el("p", { class: "dim" }, "Too large or too deeply nested to format, so it is shown as plain text."), el("pre", {}, text)]
       : build(tokens);
 }
 

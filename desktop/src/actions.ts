@@ -78,6 +78,8 @@ export interface Hooks {
 export interface Drafts {
   /** The unwritten text, or `undefined` when there is none. */
   draft(args: string[]): string | undefined;
+  /** The last write of it failed, and nothing was typed or written since. */
+  failed(args: string[]): boolean;
   type(args: string[], text: string): void;
   /** Writes it through the queue. `false`: it failed, and the text is kept. */
   save(args: string[]): Promise<boolean>;
@@ -88,6 +90,7 @@ export interface Drafts {
 interface Draft {
   args: string[];
   text: string;
+  failed?: boolean;
 }
 
 interface Edit {
@@ -189,13 +192,20 @@ export class Ledger implements Drafts {
     return key === undefined ? undefined : this.drafts.get(key)?.text;
   }
 
+  failed(args: string[]): boolean {
+    const key = this.keyOf(args);
+    return key !== undefined && this.drafts.get(key)?.failed === true;
+  }
+
   type(args: string[], text: string): void {
     const key = this.keyOf(args);
     // What it is about is deleted: it could never be written.
     if (key === undefined) return;
     const draft = this.drafts.get(key);
-    if (draft !== undefined) draft.text = text;
-    else {
+    if (draft !== undefined) {
+      if (draft.text !== text) draft.failed = false;
+      draft.text = text;
+    } else {
       this.drafts.set(key, { args: JSON.parse(key) as string[], text });
       this.report();
     }
@@ -236,8 +246,7 @@ export class Ledger implements Drafts {
     const edit: Edit = { suit: target, kind, name, own: args[2] === "--add" };
     this.pending.push(edit);
     this.queued();
-    this.hooks.changed();
-    await this.queue.push(async () => {
+    const written = this.queue.push(async () => {
       let ok = false;
       try {
         const done = (await suit(args)) as { notes?: string[] };
@@ -254,6 +263,9 @@ export class Ledger implements Drafts {
       this.hooks.changed();
       await this.readGrid();
     });
+    // After the push: a read asked for by this draw waits for the write.
+    this.hooks.changed();
+    await written;
   }
 
   create(name: string): Promise<boolean> {
@@ -332,6 +344,7 @@ export class Ledger implements Drafts {
           if (this.drafts.get(key) === draft && draft.text === text) this.drafts.delete(key);
         } catch (e) {
           ok = false;
+          draft.failed = true;
           if (this.closing) this.closing.failed = true;
           this.hooks.status("error", `Not saved: ${messageOf(e)}`);
         }
@@ -358,11 +371,8 @@ export class Ledger implements Drafts {
     let ok = false;
     if (this.closing) return ok;
     this.queued();
-    if (holds !== undefined) {
-      this.busy.push(holds);
-      this.hooks.changed();
-    }
-    await this.queue.push(async () => {
+    if (holds !== undefined) this.busy.push(holds);
+    const written = this.queue.push(async () => {
       try {
         await suit(args);
         ok = true;
@@ -390,6 +400,8 @@ export class Ledger implements Drafts {
         this.hooks.changed();
       }
     });
+    if (holds !== undefined) this.hooks.changed();
+    await written;
     return ok;
   }
 

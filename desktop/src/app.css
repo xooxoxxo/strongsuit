@@ -348,3 +348,4 @@ textarea { display: block; width: 100%; min-height: 120px; margin-bottom: 8px; p
 .full .reader .headline { padding-bottom: 22px; border-bottom: 1px solid var(--rule); }
 .full .reader .md { font-size: 17px; }
 .full .reader .lead { font-size: 18px; }
+.md-info { margin: 10px 0 -6px; font: 400 12px var(--ss-font-mono); color: var(--muted); }

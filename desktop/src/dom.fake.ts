@@ -57,6 +57,12 @@ export class FakeNode {
     return this.hasAttribute(selector.slice(1, -1)) ? this : (this.parent?.closest(selector) ?? null);
   }
 
+  /** Set on the node that stands for the document. */
+  root = false;
+  get isConnected(): boolean {
+    return this.root || (this.parent?.isConnected ?? false);
+  }
+
   get tabIndex(): number {
     return Number(this.getAttribute("tabindex") ?? -1);
   }

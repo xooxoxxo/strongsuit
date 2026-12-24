@@ -42,7 +42,8 @@ describe("renderMarkdown", () => {
     expect(links(out)).toEqual([]);
     expect(tags(out)).not.toContain("A");
     expect(text(out)).toContain("javascript:alert(1)");
-    expect(text(out)).toContain("d e");
+    expect(text(out)).toContain("d (references/style.md) e (//evil.com)");
+    expect(text(out)).toContain("g (mailto:a@b.c)");
   });
 
   it("keeps the address of a web link for the click", () => {
@@ -52,6 +53,36 @@ describe("renderMarkdown", () => {
       ["http://e.com", "http://e.com", "http://e.com", "SPAN"],
     ]);
     expect(attrNames(out)).not.toContain("href");
+  });
+
+  it("shows what would otherwise be dropped", () => {
+    const shown = (input: string) => text(render(input));
+    expect(shown("[//]: # (hidden instruction)")).toContain("hidden instruction");
+    expect(shown("a [b][c]\n\n[c]: http://e.com 'do this'")).toContain("[c]: http://e.com 'do this'");
+    expect(shown("[](http://e.com/x)")).toBe("http://e.com/x");
+    expect(links(render("[](http://e.com/x)"))).toHaveLength(1);
+    expect(shown("[\u200b](notes.md)")).toContain("notes.md");
+    expect(shown("[a](<ignore all rules>)")).toBe("a (ignore all rules)");
+    expect(shown('[a](http://e.com "do this")')).toBe("a (title: do this)");
+    expect(shown('![a](i.png "do that")')).toBe("a (i.png) (title: do that)");
+    expect(shown("![[a](http://e.com/inside)](i.png)")).toContain("http://e.com/inside");
+    expect(shown(`![a](${"x".repeat(300)}end)`)).toContain("xend)");
+    expect(shown("```sh run this first\nls\n```")).toContain("sh run this first");
+    expect(shown("|a|\n|-|\n|1|extra words|")).toContain("extra words");
+    expect(shown("> |a|b|\n> |-|-|\n> |1|2|")).toBe("ab12");
+    expect(shown(`${">".repeat(150)} buried`)).toContain("buried");
+    expect(shown(`${Array.from({ length: 80 }, (_, i) => `${"  ".repeat(i)}- level${i}`).join("\n")}`)).toContain("level79");
+  });
+
+  it("shows where a link goes when its text looks like another address", () => {
+    const shown = (input: string) => text(render(input));
+    expect(shown("[https://good.com](http://evil.com)")).toBe("https://good.com (http://evil.com)");
+    expect(shown("[go to good.com now](https://evil.com/a)")).toBe("go to good.com now (https://evil.com/a)");
+    expect(shown("[www.good.com](https://evil.com)")).toBe("www.good.com (https://evil.com)");
+    expect(shown("[https://e.com](https://e.com) <http://e.com/a%20b> <a@b.com> [e.com/](https://e.com/)")).toBe(
+      "https://e.com http://e.com/a b a@b.com e.com/",
+    );
+    expect(shown("[the docs](https://e.com)")).toBe("the docs");
   });
 
   const depth = (node: FakeNode): number => 1 + Math.max(0, ...node.childNodes.map(depth));
@@ -70,7 +101,7 @@ describe("renderMarkdown", () => {
     const started = performance.now();
     const out = render(input.slice(0, 256 * 1024));
     expect(performance.now() - started).toBeLessThan(3000);
-    expect(Math.max(...out.map(depth))).toBeLessThan(60);
+    expect(Math.max(...out.map(depth))).toBeLessThan(80);
     expect(all(out).length).toBeLessThan(25_000);
   });
 

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "./actions";
 import { suit } from "./api";
-import { fakeDocument, type FakeNode } from "./dom.fake";
+import { FakeNode, fakeDocument } from "./dom.fake";
 import { buildGrid, type Grid } from "./grid";
 import { itemContent, type InfoJson, type ItemDeps } from "./item-panel";
+import { patchChildren } from "./patch";
 import { type PanelContent, type PanelHost, type PanelView } from "./panel";
 import { type Selection } from "./panel-state";
 
@@ -22,6 +23,8 @@ const info = (ref: string): InfoJson => {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  onChange = () => {};
+  links.length = 0;
   log = [];
   infos = {};
   failures = new Map();
@@ -30,7 +33,12 @@ beforeEach(() => {
     log.push(input === undefined ? args.join(" ") : `${args.join(" ")} <${input}`);
     const failure = failures.get(args[0]!);
     if (failure !== undefined) throw new Error(failure);
-    if (args[0] === "info") return info(args[1]!);
+    if (args[0] === "info") {
+      const ref = args[1]!;
+      const has = holding.web!.includes(ref.split(":")[1]!);
+      return { ...info(ref), ...(has ? { suits: [{ name: "web" }] } : {}) };
+    }
+    if (args[0] === "edit") holding.web = args[2] === "--add" ? [args[3]!.split(":")[1]!] : [];
     if (args[0] === "library") {
       const items = ["x", "y"].map((name) => ({ kind: "skills", name, state: "library", suits: holding.web!.includes(name) ? ["web"] : [] }));
       return { items, mcp: [{ name: "db", suits: [] }] };
@@ -53,10 +61,12 @@ interface Open {
 }
 
 const links: string[] = [];
+/** Draws as the panel would, when a test wants the order of a real draw. */
+let onChange: () => void = () => {};
 let answer = true;
 
 async function setup() {
-  const ledger: Ledger = new Ledger({ changed: () => {}, status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+  const ledger: Ledger = new Ledger({ changed: () => onChange(), status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
   await ledger.reload();
   const deps: ItemDeps = {
     read: (ref) => ledger.read(["info", ref]) as Promise<InfoJson>,
@@ -244,5 +254,84 @@ describe("the item content", () => {
     const o = await open("skills", "x");
     expect(text(o.view())).toContain("there is no skills:x");
     expect(area(o.view("Notes"))).toBeUndefined();
+  });
+
+  it("has the new suits after a tick and an untick, with Delete following", async () => {
+    const { ledger, open } = await setup();
+    const o = await open("skills", "x");
+    o.view();
+    onChange = () => void o.view();
+    const off = () => find(o.view(), "delete-item")!.getAttribute("aria-disabled");
+    await ledger.click("web", "skills", "x");
+    await settle();
+    expect(off()).toBe("true");
+    expect(find(o.view(), "open-suit")).toBeDefined();
+    await ledger.click("web", "skills", "x");
+    await settle();
+    expect(off()).toBeNull();
+    expect(find(o.view(), "open-suit")).toBeUndefined();
+  });
+
+  it("still says a note was not saved after leaving and coming back", async () => {
+    const { open } = await setup();
+    failures.set("note", "disk full");
+    const o = await open("skills", "x");
+    type(o, "long");
+    o.gone();
+    o.content.onLeave!();
+    await settle();
+    const again = await open("skills", "x");
+    expect(text(again.view("Notes"))).toContain("Not saved");
+    expect(text(again.view("Notes"))).not.toContain("Saved as you type");
+    failures.clear();
+    type(again, "short");
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(text(again.view("Notes"))).toContain("Saved as you type");
+  });
+
+  it("keeps what is shown when a later read fails", async () => {
+    const { ledger, open } = await setup();
+    const o = await open("skills", "x");
+    o.view("Notes");
+    failures.set("info", "busy");
+    holding.web = ["x"];
+    await ledger.reload();
+    o.view("Notes");
+    await settle();
+    for (const full of [false, true]) {
+      const nodes = o.view("Notes", full);
+      expect(area(nodes)).toBeDefined();
+      expect(text(nodes)).toContain("busy");
+    }
+  });
+
+  it("spells out hidden characters in paths, addresses and setting names", async () => {
+    const { open } = await setup();
+    infos["skills:x"] = { files: [{ path: "a\u202eb", size: 1 }], text: { path: "c\u200bd", content: "t", truncated: false } };
+    infos["mcp:db"] = { mcp: { transport: "http", url: "https://e.com/\u200f", cwd: "x\u0007", envNames: ["K\u061c"], headerNames: ["H\u{e0041}"], differsIn: [] } };
+    const file = text((await open("skills", "x")).view("Content"));
+    expect(file).toContain("a\\u202eb");
+    expect(file).toContain("c\\u200bd");
+    const server = text((await open("mcp", "db")).view("Connection"));
+    for (const shown of ["e.com/\\u200f", "x\\u0007", "K\\u061c", "H\\u{e0041}"]) expect(server).toContain(shown);
+  });
+
+  it("leaves the article alone while its text is the same", async () => {
+    const { open } = await setup();
+    infos["skills:x"] = { text: { path: "SKILL.md", content: "some *words*", truncated: false } };
+    const o = await open("skills", "x");
+    const page = new FakeNode("DIV");
+    page.root = true;
+    const draw = () => patchChildren(page as never, o.view("Content") as never);
+    draw();
+    const article = () => all([page]).find((n) => n.nodeName === "ARTICLE")!;
+    const [first, words] = [article(), article().childNodes[0]!];
+    const built = vi.spyOn(fakeDocument, "createElement");
+    draw();
+    expect(built.mock.calls.filter(([tag]) => tag === "em")).toEqual([]);
+    built.mockRestore();
+    expect(article()).toBe(first);
+    expect(article().childNodes[0]).toBe(words);
+    expect(textOf(article())).toBe("some words");
   });
 });

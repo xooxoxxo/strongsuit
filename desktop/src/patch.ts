@@ -8,12 +8,15 @@ const keyOf = (node: ChildNode): string =>
   node.nodeType === 1 ? `${node.nodeName} ${(node as Element).getAttribute("data-key") ?? ""}` : node.nodeName;
 
 function patchElement(old: Element, next: Element): void {
+  // Marked with the same version of its content: the children stay as they are.
+  const version = next.getAttribute("data-same");
+  const same = version !== null && old.getAttribute("data-same") === version;
   for (const name of old.getAttributeNames()) if (!next.hasAttribute(name)) old.removeAttribute(name);
   for (const name of next.getAttributeNames()) {
     const value = next.getAttribute(name)!;
     if (old.getAttribute(name) !== value) old.setAttribute(name, value);
   }
-  patchChildren(old, [...next.childNodes]);
+  if (!same) patchChildren(old, [...next.childNodes]);
 }
 
 export function patchChildren(parent: Node, next: ChildNode[]): void {
