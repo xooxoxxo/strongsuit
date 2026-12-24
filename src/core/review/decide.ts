@@ -59,6 +59,12 @@ export interface Pending {
    * `suit review` asks again (ruling R29). `--yes` never approves it.
    */
   refusedBefore?: boolean;
+  /**
+   * Approved earlier with these very bytes, but left out of what the lock
+   * publishes now: listed for an answered review, which would publish it
+   * again (`listLeftOut`).
+   */
+  leftOutBefore?: true;
 }
 
 export interface DecisionV2 {

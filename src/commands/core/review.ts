@@ -13,8 +13,8 @@
  *
  * `--answer --json` reviews with an app's yes/no answers to such a plan, read
  * from stdin. Every outcome is one JSON document: today's fields plus
- * `approved`, or `refused`, `changed` or `error`, and prints no env or header
- * value.
+ * `approved`, or `refused` (the keys, and `reasons` for them), `changed` or
+ * `error`, and prints no env or header value.
  */
 
 import fs from "node:fs";
@@ -152,7 +152,8 @@ async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promis
     return EXIT.ok;
   } catch (e) {
     if (e instanceof RejectedRestrictionError) {
-      out(JSON.stringify({ state: "refused", refused: e.keys }));
+      const reasons = e.refused.map((r) => ({ key: r.key, reason: escapeText(scrub(r.reason)) }));
+      out(JSON.stringify({ state: "refused", refused: e.keys, reasons }));
       for (const l of formatOutcome(e)) err(scrub(l));
       return EXIT.refused;
     }
