@@ -211,7 +211,7 @@ export async function main(argv: string[]): Promise<number> {
           return EXIT.usage;
         }
         requireArg(args[1], "kind:name");
-        return await cmdLibraryRemove(args[1], { json: cli.flags.json });
+        return await cmdLibraryRemove(args[1], { json: cli.flags.json, extra: args.slice(2) });
       case "note":
         requireArg(args[0], "kind:name");
         return await cmdNote(args[0], { json: cli.flags.json });

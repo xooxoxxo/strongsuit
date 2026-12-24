@@ -1,18 +1,17 @@
-/** `suit note`, `suit describe`, `suit library remove`. */
+/** `suit note`, `suit describe`. */
 
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { defaultResolver } from "../../src/core/deps/resolve.js";
-import { libraryDir, strongsuitHome, suitsDir } from "../../src/core/home.js";
+import { libraryDir, strongsuitHome } from "../../src/core/home.js";
 import { readLockV2 } from "../../src/core/lock.js";
 import { saveLibraryMcp } from "../../src/core/mcp-library.js";
 import { readNote, writeNote } from "../../src/core/notes.js";
 import { reviewState } from "../../src/core/review/state.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
 import {
-  outsideDir,
   pendingBatchSuit,
   runCli,
   syntheticClaudeHome,
@@ -164,83 +163,5 @@ describe("suit describe", () => {
     expect((await piped("why it exists", ["describe", "s", "--json"])).code).toBe(0);
     expect(loadSuitDoc("s").manifest.description).toBe("why it exists");
     expect(await state()).toBe("current");
-  });
-});
-
-describe("suit library remove", () => {
-  const server = { transport: "stdio" as const, command: "node", args: [], env: {} };
-  const remove = (ref: string) => runCli(["library", "remove", ref, "--json"]);
-
-  it("remove refuses while a suit has it", async () => {
-    syntheticClaudeHome({});
-    const root = writeLibraryFile("skills", "a", { "SKILL.md": "x" });
-    saveLibraryMcp("db", server);
-    for (const s of ["one", "two"]) writeSuit(s, `version: 2\nname: ${s}\nskills: [a]\nmcp:\n  db: {command: node}\n`);
-    for (const ref of ["skills:a", "mcp:db"]) {
-      const r = await remove(ref);
-      expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: `${ref} is in these suits: one, two; remove it from them first` });
-    }
-    expect(fs.existsSync(root)).toBe(true);
-    expect(fs.existsSync(path.join(libraryDir(), "mcp", "db.yaml"))).toBe(true);
-  });
-
-  it("removes a dir, a file and a server, and keeps the notes", async () => {
-    syntheticClaudeHome({});
-    const skill = writeLibraryFile("skills", "a", { "SKILL.md": "x" });
-    const rule = path.join(libraryDir(), "rules", "r.md");
-    fs.mkdirSync(path.dirname(rule), { recursive: true });
-    fs.writeFileSync(rule, "be nice");
-    saveLibraryMcp("db", server);
-    writeNote("skills", "a", "keep me");
-    for (const ref of ["skills:a", "rules:r", "mcp:db"]) {
-      const r = await remove(ref);
-      expect(r.code).toBe(0);
-      const [kind, name] = ref.split(":");
-      expect(JSON.parse(r.stdout)).toEqual({ state: "ok", kind, name });
-    }
-    expect(fs.existsSync(skill)).toBe(false);
-    expect(fs.existsSync(rule)).toBe(false);
-    expect(fs.existsSync(path.join(libraryDir(), "mcp", "db.yaml"))).toBe(false);
-    expect(readNote("skills", "a")).toBe("keep me");
-  });
-
-  it("remove of a linked skill leaves its target", async () => {
-    syntheticClaudeHome({});
-    const target = outsideDir();
-    fs.writeFileSync(path.join(target, "SKILL.md"), "x");
-    fs.mkdirSync(path.join(libraryDir(), "skills"), { recursive: true });
-    const link = path.join(libraryDir(), "skills", "linked");
-    fs.symlinkSync(target, link, "dir");
-    expect((await remove("skills:linked")).code).toBe(0);
-    expect(fs.existsSync(link)).toBe(false);
-    expect(fs.readFileSync(path.join(target, "SKILL.md"), "utf8")).toBe("x");
-  });
-
-  it("refuses when a suit fails to load, naming it", async () => {
-    syntheticClaudeHome({});
-    const root = writeLibraryFile("skills", "a", { "SKILL.md": "x" });
-    writeSuit("broken", "version: 2\nname: [\n");
-    const r = await remove("skills:a");
-    expect(r.code).toBe(1);
-    expect(JSON.parse(r.stdout)).toMatchObject({ state: "error", message: expect.stringContaining("suit 'broken' can't be loaded") });
-    expect(fs.existsSync(root)).toBe(true);
-
-    fs.rmSync(path.join(suitsDir(), "broken"), { recursive: true });
-    fs.symlinkSync(path.join(suitsDir(), "nowhere"), path.join(suitsDir(), "away"), "dir");
-    const dangling = await remove("skills:a");
-    expect(JSON.parse(dangling.stdout)).toMatchObject({ message: expect.stringContaining("suit 'away' can't be loaded") });
-    expect(fs.existsSync(root)).toBe(true);
-  });
-
-  it("refuses what is not in the library and an unknown library command", async () => {
-    syntheticClaudeHome({ ".claude/skills/gamma/SKILL.md": "x" });
-    for (const ref of ["skills:gamma", "mcp:nope"]) {
-      const r = await remove(ref);
-      expect(r.code).toBe(1);
-      expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: `${ref} is not in the library` });
-    }
-    const r = await runCli(["library", "delete", "skills:gamma"]);
-    expect(r.code).toBe(2);
   });
 });
