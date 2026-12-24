@@ -3,6 +3,7 @@
  * `alert`. Names from the CLI only reach the page as text.
  */
 
+import type { Source } from "./actions";
 import { el } from "./render";
 
 /** Shows a modal and resolves to the value of the button that closed it, `""` for none. */
@@ -43,13 +44,8 @@ export async function askName(title: string, action: string, initial = ""): Prom
   return (await done) === "ok" ? input.value.trim() : undefined;
 }
 
-/** `servers` are the mcp servers whose only definition is in this suit. */
-export async function confirmDelete(name: string, servers: string[]): Promise<boolean> {
-  const body = [el("p", {}, "This removes the suit only. The library is not touched.")];
-  if (servers.length > 0) {
-    const lost = `No other suit defines these MCP servers, so their settings are deleted with it and can't be restored from the app: ${servers.join(", ")}.`;
-    body.push(el("p", {}, lost));
-  }
+export async function confirmDelete(name: string): Promise<boolean> {
+  const body = [el("p", {}, "This removes the suit only. Nothing is deleted from the library, and the suit’s MCP server settings are kept there.")];
   return (await modal(`Delete suit “${name}”?`, body, [submit("Delete", "ok", "danger")])) === "ok";
 }
 
@@ -58,15 +54,20 @@ export async function confirmRemoveItem(word: string, name: string): Promise<boo
   return (await modal(`Delete “${name}” from the library?`, [el("p", {}, `${word}. ${text}`)], [submit("Delete from library", "ok", "danger")])) === "ok";
 }
 
-export async function confirmForget(target: string, server: string): Promise<boolean> {
-  const text = el("p", {}, `No other suit defines ${server}. Its server settings in ${target} will be deleted and can't be restored from the app.`);
-  return (await modal(`Delete the MCP server “${server}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";
-}
-
 export async function chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined> {
   const text = el("p", {}, `These suits define ${server}. Copy the entry into ${target} from:`);
   const choices = el("div", { class: "donors" }, ...donors.map((donor) => submit(donor, donor, "donor")));
   return (await modal(`Add MCP server “${server}”`, [text, choices], [])) || undefined;
+}
+
+/** The suit had other settings for `server` before. The first choice is its own former one. */
+export async function chooseSettings(target: string, server: string, choices: Source[]): Promise<Source | undefined> {
+  const text = el("p", {}, `${target} had its own settings for ${server} before. Add it to ${target} with:`);
+  const label = ({ flag, name }: Source): string =>
+    flag === "--from" ? `The settings in ${name}` : name === server ? "The library’s copy" : `${target}’s former copy (${name})`;
+  const buttons = choices.map((choice, i) => submit(label(choice), String(i), "donor"));
+  const answer = await modal(`Add MCP server “${server}”`, [text, el("div", { class: "donors" }, ...buttons)], []);
+  return answer === "" ? undefined : choices[Number(answer)];
 }
 
 interface OpenMenu {

@@ -24,12 +24,41 @@ let log: string[];
 let held: Map<string, (() => void)[]>;
 let failures: Map<string, string>;
 let notes: string[];
+/** The MCP library: server or former copy name → its settings. */
+let stock: Record<string, string>;
+/** Each suit's settings per server it defines. */
+let settings: Record<string, Record<string, string>>;
+/** Library files that can't be read, with why. */
+let broken: Record<string, string>;
+
+/** As `suit library --json`: a former copy is listed with its server, not as a row. */
+function servers(): LibraryJson["mcp"] {
+  const naming = (name: string) => Object.keys(own).filter((s) => own[s]!.includes(`mcp:${name}`));
+  const names = [...new Set(["db", ...Object.keys(stock)])].filter((n) => !n.includes("-from-"));
+  return names.map((name) => ({
+    name,
+    suits: naming(name),
+    inLibrary: name in stock,
+    copies: Object.keys(stock)
+      .filter((c) => c.startsWith(`${name}-from-`))
+      .map((c) => ({ name: c, suit: c.slice(name.length + "-from-".length) })),
+    ...(broken[name] === undefined ? {} : { error: broken[name] }),
+  }));
+}
+
+/** Keeps a suit's server as the CLI does, and says under which name. */
+function keep(suitName: string, server: string): { server: string; as: string } {
+  const value = settings[suitName]![server]!;
+  const as = server in stock && stock[server] !== value ? `${server}-from-${suitName}` : server;
+  stock[as] = value;
+  return { server, as };
+}
 
 function library(): LibraryJson {
   const naming = (ref: string) => Object.keys(own).filter((s) => own[s]!.includes(ref));
   return {
     items: ["x", "y"].map((name) => ({ kind: "skills" as const, name, state: "library" as const, suits: naming(`skills:${name}`) })),
-    mcp: [{ name: "db", suits: naming("mcp:db") }],
+    mcp: servers(),
   };
 }
 
@@ -40,9 +69,23 @@ function answer(args: string[]): unknown {
   if (command === "library") return structuredClone(library());
   if (command === "list") return { suits: structuredClone(suits) };
   if (command === "edit") {
-    const [, , flag, ref] = args;
+    const [, , flag, ref, how, source] = args;
+    const server = ref!.startsWith("mcp:") ? ref!.slice(4) : undefined;
+    const kept: { server: string; as: string }[] = [];
+    if (server !== undefined && flag === "--add") {
+      const value = how === "--from" ? settings[source!]![server] : stock[how === "--copy" ? source! : server];
+      if (value === undefined) throw new Error(`mcp:${server} is not in the library`);
+      (settings[name!] ??= {})[server] = value;
+    } else if (server !== undefined) {
+      kept.push(keep(name!, server));
+      delete settings[name!]![server];
+    }
     own[name!] = flag === "--add" ? [...own[name!]!, ref!] : own[name!]!.filter((r) => r !== ref);
-    return { state: "ok", suit: name, added: [], removed: [], notes };
+    return { state: "ok", suit: name, added: [], removed: [], notes, kept };
+  }
+  if (command === "delete") {
+    const kept = Object.keys(settings[name!] ?? {}).map((server) => keep(name!, server));
+    return { state: "ok", suit: name, kept };
   }
   return { state: "ok" };
 }
@@ -58,6 +101,9 @@ beforeEach(() => {
   held = new Map();
   failures = new Map();
   notes = [];
+  stock = {};
+  broken = {};
+  settings = { base: { db: "one" } };
   call.mockReset();
   call.mockImplementation(async (args, input) => {
     log.push(input === undefined ? args.join(" ") : `${args.join(" ")} <${input}`);
@@ -85,7 +131,7 @@ async function ledger(over: Partial<Hooks> = {}) {
     changed: () => seen.push(cellOf(it, "solo", "skills", "x")),
     status: (kind, text) => status.push([kind, text]),
     chooseDonor: async () => undefined,
-    confirmForget: async () => true,
+    chooseSettings: async () => undefined,
     unsaved: () => {},
     ...over,
   };
@@ -124,9 +170,11 @@ describe("toggle", () => {
     expect(toggle("base", x)).toEqual(["edit", "base", "--remove", "skills:x"]);
   });
 
-  it("names the donor of an mcp add", () => {
+  it("names where an mcp add takes its settings from", () => {
     const db = rows().find((r) => r.name === "db")!;
-    expect(toggle("solo", db, "base")).toEqual(["edit", "solo", "--add", "mcp:db", "--from", "base"]);
+    expect(toggle("solo", db, { flag: "--from", name: "base" })).toEqual(["edit", "solo", "--add", "mcp:db", "--from", "base"]);
+    expect(toggle("solo", db, { flag: "--copy", name: "db" })).toEqual(["edit", "solo", "--add", "mcp:db", "--copy", "db"]);
+    expect(toggle("solo", db)).toEqual(["edit", "solo", "--add", "mcp:db"]);
     expect(toggle("base", db)).toEqual(["edit", "base", "--remove", "mcp:db"]);
   });
 });
@@ -155,12 +203,13 @@ describe("click", () => {
 
   it("mcp add asks which donor when there are several, and a cancel writes nothing", async () => {
     own.solo = ["mcp:db"];
+    settings.solo = { db: "two" };
     suits.push(row("zed"));
     own.zed = [];
     const chooseDonor = vi.fn<Hooks["chooseDonor"]>().mockResolvedValueOnce(undefined).mockResolvedValueOnce("solo");
     const { it: l } = await ledger({ chooseDonor });
     await l.click("zed", "mcp", "db");
-    expect(log).toEqual([]);
+    expect(writes()).toEqual([]);
     expect(cellOf(l, "zed", "mcp", "db")).toBe("none");
     await l.click("zed", "mcp", "db");
     expect(chooseDonor).toHaveBeenLastCalledWith("zed", "db", ["base", "solo"]);
@@ -302,67 +351,140 @@ describe("suits", () => {
   });
 });
 
-describe("an mcp add with no donor", () => {
-  const message = "No other suit defines the mcp server “db”, so there is nothing to copy it from.";
+describe("ticking an mcp server", () => {
+  const mcpRow = (l: Ledger) => l.grid()!.groups.flatMap((g) => g.rows).find((r) => r.kind === "mcp" && r.name === "db");
 
-  it("is not queued on a double click of the only definition", async () => {
-    const { it: l, status } = await ledger();
+  it("untick the last use keeps the row, and a tick gives the same settings", async () => {
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>();
+    const chooseDonor = vi.fn<Hooks["chooseDonor"]>();
+    const { it: l, status } = await ledger({ chooseSettings, chooseDonor });
+    await l.click("base", "mcp", "db");
+    expect(mcpRow(l)?.cells).toEqual({ base: "none", solo: "none", web: "none" });
+    await l.click("base", "mcp", "db");
+    expect(writes()).toEqual(["edit base --remove mcp:db", "edit base --add mcp:db"]);
+    expect(settings.base).toEqual({ db: "one" });
+    expect(cellOf(l, "base", "mcp", "db")).toBe("own");
+    expect(chooseSettings).not.toHaveBeenCalled();
+    expect(chooseDonor).not.toHaveBeenCalled();
+    expect(status).toEqual([]);
+  });
+
+  it("waits for an untick still being written before it decides", async () => {
+    const { it: l } = await ledger();
     held.set("edit", []);
     const first = l.click("base", "mcp", "db");
-    await tick(); // the confirm has been answered
     const second = l.click("base", "mcp", "db");
     await tick();
-    expect(cellOf(l, "base", "mcp", "db")).toBe("none");
-    expect(status).toEqual([["error", message]]);
     release("edit");
-    await Promise.all([first, second]);
-    expect(writes()).toEqual(["edit base --remove mcp:db"]);
-  });
-});
-
-describe("removing the last definition of an mcp server", () => {
-  it("asks first, and a no writes nothing", async () => {
-    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
-    const { it: l } = await ledger({ confirmForget });
-    await l.click("base", "mcp", "db");
-    expect(confirmForget).toHaveBeenCalledWith("base", "db");
-    expect(log).toEqual([]);
-    expect(cellOf(l, "base", "mcp", "db")).toBe("own");
-    confirmForget.mockResolvedValue(true);
-    await l.click("base", "mcp", "db");
-    expect(writes()).toEqual(["edit base --remove mcp:db"]);
-  });
-
-  it("does not ask when another suit defines it, or for a skill", async () => {
-    own.solo = ["mcp:db"];
-    const confirmForget = vi.fn<Hooks["confirmForget"]>();
-    const { it: l } = await ledger({ confirmForget });
-    await l.click("base", "mcp", "db");
-    await l.click("base", "skills", "x");
-    expect(confirmForget).not.toHaveBeenCalled();
-    expect(writes()).toEqual(["edit base --remove mcp:db", "edit base --remove skills:x"]);
-  });
-
-  it("does not count a copy that is not written yet", async () => {
-    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
-    const { it: l } = await ledger({ confirmForget });
-    held.set("edit", []);
-    const copy = l.click("solo", "mcp", "db");
-    await l.click("base", "mcp", "db");
-    expect(confirmForget).toHaveBeenCalledTimes(1);
+    await first;
     await tick();
     release("edit");
-    await copy;
+    await second;
+    expect(writes()).toEqual(["edit base --remove mcp:db", "edit base --add mcp:db"]);
   });
 
-  it("does not count a suit that is queued for deletion", async () => {
+  it("takes the library's copy, not a suit's", async () => {
+    stock.db = "library";
+    const { it: l } = await ledger();
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual(["edit solo --add mcp:db"]);
+    expect(settings.solo).toEqual({ db: "library" });
+  });
+
+  it("adds once on two quick ticks", async () => {
+    stock.db = "library";
+    const { it: l } = await ledger();
+    await Promise.all([l.click("solo", "mcp", "db"), l.click("solo", "mcp", "db")]);
+    expect(writes()).toEqual(["edit solo --add mcp:db"]);
+  });
+
+  it("asks which settings when the suit had its own, those first", async () => {
+    stock = { db: "library", "db-from-base": "other", "db-from-solo": "mine", "db-from-solo-2": "mine too" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>().mockResolvedValue(undefined);
+    const { it: l } = await ledger({ chooseSettings });
+    await l.click("solo", "mcp", "db");
+    expect(chooseSettings).toHaveBeenCalledWith("solo", "db", [
+      { flag: "--copy", name: "db-from-solo" },
+      { flag: "--copy", name: "db-from-solo-2" },
+      { flag: "--copy", name: "db" },
+    ]);
+    expect(writes()).toEqual([]);
+    expect(cellOf(l, "solo", "mcp", "db")).toBe("none");
+    chooseSettings.mockImplementation(async (_t, _s, choices) => choices[2]);
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual(["edit solo --add mcp:db --copy db"]);
+    expect(settings.solo).toEqual({ db: "library" });
+  });
+
+  it("counts a numbered copy the library list gives to another suit name, as the CLI does", async () => {
+    stock = { db: "library", "db-from-solo-2": "mine" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>().mockImplementation(async (_t, _s, choices) => choices[0]);
+    const { it: l } = await ledger({ chooseSettings });
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual(["edit solo --add mcp:db --copy db-from-solo-2"]);
+  });
+
+  it("offers a former copy and the other suits when the library has no copy", async () => {
+    stock = { "db-from-solo": "mine" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>().mockImplementation(async (_t, _s, choices) => choices[0]);
+    const { it: l } = await ledger({ chooseSettings });
+    await l.click("solo", "mcp", "db");
+    expect(chooseSettings).toHaveBeenCalledWith("solo", "db", [
+      { flag: "--copy", name: "db-from-solo" },
+      { flag: "--from", name: "base" },
+    ]);
+    expect(writes()).toEqual(["edit solo --add mcp:db --copy db-from-solo"]);
+  });
+
+  it("says why a server the library can't read is not added", async () => {
+    stock.db = "x";
+    broken.db = "db.yaml: unknown field";
+    const { it: l, status } = await ledger();
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual([]);
+    expect(status).toEqual([["error", "Can’t add the MCP server “db”: db.yaml: unknown field"]]);
+  });
+
+  it("says so when there is nothing to copy it from", async () => {
+    own.base = [];
+    const { it: l, status } = await ledger();
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual([]);
+    expect(status).toEqual([["error", "No other suit defines the MCP server “db”, so there is nothing to copy it from."]]);
+  });
+
+  it("writes nothing when the library can't be read", async () => {
+    const { it: l, status } = await ledger();
+    failures.set("library", "boom");
+    await l.click("solo", "mcp", "db");
+    expect(writes()).toEqual([]);
+    expect(status).toEqual([["error", "boom"]]);
+  });
+
+  it("writes nothing when the cell changed while the choice was open", async () => {
+    stock = { db: "library", "db-from-solo": "mine" };
+    let answer!: () => void;
+    const { it: l } = await ledger({
+      chooseSettings: (_t, _s, choices) => new Promise((done) => (answer = () => done(choices[0]))),
+    });
+    const asked = l.click("solo", "mcp", "db");
+    await tick();
     own.solo = ["mcp:db"];
-    const confirmForget = vi.fn<Hooks["confirmForget"]>().mockResolvedValue(false);
-    const { it: l } = await ledger({ confirmForget });
-    const gone = l.remove("solo");
+    await l.reload();
+    answer();
+    await asked;
+    expect(writes()).toEqual([]);
+  });
+
+  it("names the copy an untick or a delete was kept as", async () => {
+    stock.db = "library";
+    const { it: l, status } = await ledger();
     await l.click("base", "mcp", "db");
-    expect(confirmForget).toHaveBeenCalledTimes(1);
-    await gone;
+    expect(status).toEqual([["note", "“db” was kept in the library as “db-from-base”"]]);
+    status.length = 0;
+    settings.solo = { db: "solo's" };
+    await l.remove("solo");
+    expect(status).toEqual([["note", "“db” was kept in the library as “db-from-solo”"]]);
   });
 });
 
@@ -430,43 +552,6 @@ describe("a queued rename or delete", () => {
   });
 });
 
-describe("the mcp servers only one suit defines", () => {
-  it("names them, and not the ones another suit keeps", async () => {
-    const { it: l } = await ledger();
-    expect(l.onlyIn("base")).toEqual(["db"]);
-    expect(l.onlyIn("web")).toEqual([]); // inherited, not defined there
-    expect(l.onlyIn("solo")).toEqual([]);
-    own.solo = ["mcp:db"];
-    await l.reload();
-    expect(l.onlyIn("base")).toEqual([]);
-  });
-
-  it("does not count a copy that is not written yet", async () => {
-    const { it: l } = await ledger();
-    held.set("edit", []);
-    const copy = l.click("solo", "mcp", "db");
-    expect(l.onlyIn("base")).toEqual(["db"]);
-    await tick();
-    release("edit");
-    await copy;
-    expect(l.onlyIn("base")).toEqual([]);
-  });
-
-  it("names a server still being copied into the suit once its source is going", async () => {
-    const { it: l } = await ledger();
-    held.set("edit", []);
-    const copy = l.click("solo", "mcp", "db");
-    const untick = l.click("base", "mcp", "db");
-    await tick();
-    expect(l.onlyIn("solo")).toEqual(["db"]);
-    for (let i = 0; i < 2; i++) {
-      release("edit");
-      await tick();
-    }
-    await Promise.all([copy, untick]);
-  });
-});
-
 describe("quitting", () => {
   /** Whether `done` has resolved, and to what. */
   async function answered(done: Promise<boolean>): Promise<boolean | "waiting"> {
@@ -499,13 +584,15 @@ describe("quitting", () => {
   });
 
   it("takes no new edit from then on, not even one a dialog was holding", async () => {
-    let answer!: (yes: boolean) => void;
-    const { it: l } = await ledger({ confirmForget: () => new Promise((done) => (answer = done)) });
+    let answer!: () => void;
+    stock = { db: "library", "db-from-solo": "mine" };
+    const { it: l } = await ledger({ chooseSettings: (_t, _s, choices) => new Promise((done) => (answer = () => done(choices[0]))) });
     held.set("edit", []);
-    const asked = l.click("base", "mcp", "db");
+    const asked = l.click("solo", "mcp", "db");
+    await tick();
     void l.click("solo", "skills", "x");
     const done = l.close();
-    answer(true);
+    answer();
     await asked;
     await l.click("solo", "skills", "y");
     expect(await l.create("fresh")).toBe(false);
@@ -779,7 +866,7 @@ describe("drafts", () => {
 
 describe("delete from library", () => {
   it("drops the unwritten note and takes no new one until a read shows it gone", async () => {
-    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
     await ledger.reload();
     ledger.type(["note", "skills:x"], "text");
     held.set("library", []);

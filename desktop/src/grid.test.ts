@@ -18,7 +18,7 @@ const lib: LibraryJson = {
     { kind: "skills", name: "loose", state: "available", suits: [] },
     { kind: "rules", name: "plain", state: "library", suits: ["child"] },
   ],
-  mcp: [{ name: "github", suits: ["base"] }],
+  mcp: [{ name: "github", suits: ["base"], inLibrary: true, copies: [] }],
 };
 
 const rowOf = (g: Grid, name: string) => g.groups.flatMap((group) => group.rows).find((r) => r.name === name)!;

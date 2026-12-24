@@ -43,7 +43,7 @@ const view: View = { small: false, closed: new Set(), descending: undefined, emp
 async function drawn() {
   const scroller = new FakeNode("MAIN");
   const draw = () => renderGrid(scroller as never, ledger.grid()!, view, undefined);
-  const ledger: Ledger = new Ledger({ changed: draw, status: () => {}, chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+  const ledger: Ledger = new Ledger({ changed: draw, status: () => {}, chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
   await ledger.reload();
   changes.length = 0;
   return { ledger, scroller };
@@ -145,7 +145,7 @@ describe("a redraw keeps what did not change", () => {
 
 describe("what the panel has open", () => {
   const draw = async (picked?: View["picked"]) => {
-    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
     await ledger.reload();
     const scroller = new FakeNode("MAIN");
     renderGrid(scroller as unknown as HTMLElement, ledger.grid()!, { small: false, closed: new Set(), descending: undefined, empty: undefined, picked }, undefined);

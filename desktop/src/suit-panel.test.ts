@@ -91,7 +91,7 @@ interface Open {
 }
 
 async function setup(read?: SuitDeps["sessions"]) {
-  const ledger: Ledger = new Ledger({ changed: () => {}, status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+  const ledger: Ledger = new Ledger({ changed: () => {}, status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
   await ledger.reload();
   const deps: SuitDeps = {
     sessions: read ?? ((name) => ledger.read(["sessions", "--suit", name]) as Promise<SessionsJson>),

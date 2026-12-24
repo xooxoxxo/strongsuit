@@ -6,7 +6,17 @@ export type Kind = FileKind | "mcp";
 /** `suit library --json`. */
 export interface LibraryJson {
   items: { kind: FileKind; name: string; description?: string; state: "library" | "available"; suits: string[] }[];
-  mcp: { name: string; suits: string[] }[];
+  mcp: McpServer[];
+}
+
+export interface McpServer {
+  name: string;
+  suits: string[];
+  inLibrary: boolean;
+  /** Former copies of it kept in the library. */
+  copies: { name: string; suit: string }[];
+  /** Why the library's file can't be read. */
+  error?: string;
 }
 
 /** One row of `suit list --json`. */

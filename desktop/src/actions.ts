@@ -5,7 +5,7 @@
  */
 
 import { suit } from "./api";
-import { buildGrid, type Grid, type Kind, type LibraryJson, type ListRow, type Row } from "./grid";
+import { buildGrid, type Grid, type Kind, type LibraryJson, type ListRow, type McpServer, type Row } from "./grid";
 
 /** Runs ops one at a time, in the order they were pushed. */
 export class EditQueue {
@@ -30,12 +30,44 @@ export function donors(target: string, row: Row): string[] {
   return Object.keys(row.cells).filter((name) => name !== target && row.cells[name] === "own");
 }
 
-/** The `suit edit` args that flip this cell. `from` is the donor of an mcp add. */
-export function toggle(target: string, row: Row, from = donors(target, row)[0]): string[] {
+/** Where an mcp add takes the settings: a library entry, or a suit's own. */
+export interface Source {
+  flag: "--copy" | "--from";
+  name: string;
+}
+
+/** The `suit edit` args that flip this cell. Without a source an mcp add takes the library's copy. */
+export function toggle(target: string, row: Row, source?: Source): string[] {
   const ref = `${row.kind}:${row.name}`;
   if (row.cells[target] === "own") return ["edit", target, "--remove", ref];
-  const args = ["edit", target, "--add", ref];
-  return row.kind === "mcp" && from !== undefined ? [...args, "--from", from] : args;
+  return ["edit", target, "--add", ref, ...(source === undefined ? [] : [source.flag, source.name])];
+}
+
+/**
+ * Whether the library entry `copy` is one of `server` as `target` had it:
+ * `<server>-from-<target>`, maybe numbered. By name, as `suit edit` does: the
+ * list may give a numbered one to a suit of that longer name.
+ */
+function keptFrom(copy: string, server: string, target: string): boolean {
+  const rest = copy.slice(`${server}-from-`.length);
+  return rest === target || (rest.startsWith(`${target}-`) && /^([2-9]|[1-9]\d+)$/.test(rest.slice(target.length + 1)));
+}
+
+/**
+ * The settings a tick can give `target`, its own former ones first. None with a
+ * library copy: there is nothing to choose.
+ */
+function sources(target: string, name: string, server: McpServer | undefined, from: string[]): Source[] {
+  const former: Source[] = (server?.copies ?? []).filter((c) => keptFrom(c.name, name, target)).map((c) => ({ flag: "--copy", name: c.name }));
+  if (!server?.inLibrary) return [...former, ...from.map((donor): Source => ({ flag: "--from", name: donor }))];
+  return former.length === 0 ? [] : [...former, { flag: "--copy", name }];
+}
+
+/** What a write's answer has to say: its notes, and servers kept under another name. */
+function said(answer: unknown): string {
+  const { notes = [], kept = [] } = answer as { notes?: string[]; kept?: { server: string; as: string }[] };
+  const renamed = kept.filter((k) => k.as !== k.server).map((k) => `“${k.server}” was kept in the library as “${k.as}”`);
+  return [...renamed, ...notes].join(" · ");
 }
 
 export type StatusKind = "error" | "note";
@@ -64,8 +96,8 @@ export interface Hooks {
   status(kind: StatusKind, text: string): void;
   /** Resolves to the chosen donor, or `undefined` to leave things as they are. */
   chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined>;
-  /** Asked before a remove that deletes the only definition of an mcp server. */
-  confirmForget(target: string, server: string): Promise<boolean>;
+  /** Asked when the suit had other settings before. `undefined` leaves things as they are. */
+  chooseSettings(target: string, server: string, choices: Source[]): Promise<Source | undefined>;
   /** Whether a write is queued and not yet answered: quitting now would drop it. */
   unsaved(any: boolean): void;
 }
@@ -226,35 +258,29 @@ export class Ledger implements Drafts {
   async click(target: string, kind: Kind, name: string): Promise<void> {
     const cellRow = this.editable(target, kind, name);
     if (cellRow === undefined) return;
-    let from: string | undefined;
+    let source: Source | undefined;
     if (kind === "mcp" && cellRow.cells[target] === "none") {
-      const offered = this.donorsFor(target, cellRow);
-      if (offered.length === 0) {
-        this.hooks.status("error", `No other suit defines the mcp server “${name}”, so there is nothing to copy it from.`);
-        return;
-      }
-      from = offered.length > 1 ? await this.hooks.chooseDonor(target, name, offered) : offered[0];
-      if (from === undefined) return;
-    } else if (kind === "mcp" && this.onlyIn(target).includes(name)) {
-      if (!(await this.hooks.confirmForget(target, name))) return;
+      const chosen = await this.chooseSource(target, name);
+      if (chosen === undefined) return;
+      source = chosen.source;
     }
     // The grid may have changed while a dialog was open.
     const row = this.editable(target, kind, name);
     if (row === undefined || row.cells[target] !== cellRow.cells[target]) return;
 
-    const args = toggle(target, row, from);
+    const args = toggle(target, row, source);
     const edit: Edit = { suit: target, kind, name, own: args[2] === "--add" };
     this.pending.push(edit);
     this.queued();
     const written = this.queue.push(async () => {
       let ok = false;
       try {
-        const done = (await suit(args)) as { notes?: string[] };
+        const done = await suit(args);
         ok = true;
         // Written: it stays shown even if the read below fails.
         if (this.base !== undefined) this.base = apply(this.base, edit);
         // While quitting, the status bar says that it is saving.
-        if (done.notes?.length && !this.closing) this.hooks.status("note", done.notes.join(" · "));
+        this.note(done);
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
@@ -296,26 +322,45 @@ export class Ledger implements Drafts {
     return row === undefined || row.cells[target] === "inherited" ? undefined : row;
   }
 
-  private donorsFor(target: string, row: Row): string[] {
-    return donors(target, row).filter((name) => !this.busy.includes(name));
+  /**
+   * Where a tick of an mcp server takes its settings from (`source` unset: the
+   * library). `undefined`: it is not added. Reads the library in turn with the
+   * writes, so that a copy an untick has just kept is seen.
+   */
+  private async chooseSource(target: string, name: string): Promise<{ source?: Source } | undefined> {
+    let library: LibraryJson;
+    try {
+      library = (await this.read(["library"])) as LibraryJson;
+    } catch (e) {
+      this.hooks.status("error", messageOf(e));
+      return undefined;
+    }
+    const row = this.editable(target, "mcp", name);
+    if (row === undefined || row.cells[target] !== "none") return undefined;
+    const server = library.mcp.find((m) => m.name === name);
+    if (server?.error !== undefined) {
+      this.hooks.status("error", `Can’t add the MCP server “${name}”: ${server.error}`);
+      return undefined;
+    }
+    const from = donors(target, row).filter((donor) => !this.busy.includes(donor));
+    const choices = sources(target, name, server, from);
+    if (choices.length === 0 && !server?.inLibrary) {
+      this.hooks.status("error", `No other suit defines the MCP server “${name}”, so there is nothing to copy it from.`);
+      return undefined;
+    }
+    if (choices.length < 2) return { source: choices[0] };
+    if (choices.every((c) => c.flag === "--from")) {
+      const donor = await this.hooks.chooseDonor(target, name, from);
+      return donor === undefined ? undefined : { source: { flag: "--from", name: donor } };
+    }
+    const source = await this.hooks.chooseSettings(target, name, choices);
+    return source === undefined ? undefined : { source };
   }
 
-  /**
-   * The mcp servers of `target` that no other suit is sure to keep: a copy still
-   * waiting may fail, and a suit queued for rename or delete may not be there after it.
-   */
-  onlyIn(target: string): string[] {
-    const shown = this.grid();
-    if (shown === undefined) return [];
-    const kept = this.pending.filter((edit) => !edit.own).reduce(apply, this.base!);
-    const servers = (grid: Grid): Row[] => grid.groups.flatMap((g) => g.rows).filter((r) => r.kind === "mcp");
-    return servers(shown)
-      .filter((row) => row.cells[target] === "own")
-      .filter((row) => {
-        const written = servers(kept).find((r) => r.name === row.name);
-        return written === undefined || this.donorsFor(target, written).length === 0;
-      })
-      .map((row) => row.name);
+  /** While quitting, the status bar says that it is saving. */
+  private note(answer: unknown): void {
+    const text = said(answer);
+    if (text !== "" && !this.closing) this.hooks.status("note", text);
   }
 
   /** Where the draft of `args` is kept, under the suit's name of now. `undefined`: what it is about is deleted. */
@@ -382,8 +427,9 @@ export class Ledger implements Drafts {
     if (holds !== undefined) this.busy.push(holds);
     const written = this.queue.push(async () => {
       try {
-        await suit(args);
+        const done = await suit(args);
         ok = true;
+        this.note(done);
         const [command, name, to] = args as [string, string, string?];
         if (command === "rename") {
           this.moveDrafts(name, to);

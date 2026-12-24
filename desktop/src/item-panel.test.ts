@@ -66,7 +66,7 @@ let onChange: () => void = () => {};
 let answer = true;
 
 async function setup() {
-  const ledger: Ledger = new Ledger({ changed: () => onChange(), status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+  const ledger: Ledger = new Ledger({ changed: () => onChange(), status: (k, t) => log.push(`${k}: ${t}`), chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
   await ledger.reload();
   const deps: ItemDeps = {
     read: (ref) => ledger.read(["info", ref]) as Promise<InfoJson>,

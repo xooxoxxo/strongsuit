@@ -7,7 +7,7 @@ import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
 import { onQuit, openLink, quit, setUnsaved } from "./api";
-import { askName, chooseDonor, confirmDelete, confirmForget, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
+import { askName, chooseDonor, chooseSettings, confirmDelete, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
 import { type InfoJson, itemContent } from "./item-panel";
@@ -100,7 +100,7 @@ const ledger = new Ledger({
   changed: draw,
   status: (kind, text) => status.show(kind, text),
   chooseDonor: (...args) => answered(chooseDonor(...args)),
-  confirmForget: (...args) => answered(confirmForget(...args)),
+  chooseSettings: (...args) => answered(chooseSettings(...args)),
   unsaved: (any) => void setUnsaved(any),
 });
 
@@ -249,7 +249,7 @@ async function renameSuit(from: string): Promise<void> {
 }
 
 async function deleteSuit(name: string): Promise<void> {
-  if (!(await answered(confirmDelete(name, ledger.onlyIn(name))))) return focusControl("menu", name);
+  if (!(await answered(confirmDelete(name)))) return focusControl("menu", name);
   if (await ledger.remove(name)) focusControl("new");
   else focusControl("menu", name);
 }
