@@ -194,9 +194,14 @@ function serverToAdd(suit: string, name: string, o: { from?: ManifestV2; copy?: 
     const who = by.length === 0 ? "no suit defines it" : `defined by: ${by.join(", ")}`;
     throw new EditError(`mcp:${name} is not in the library; give --from <suit> (${who})`);
   }
-  const other = formerCopies(name).find((c) => c.suit === suit && !sameServer(readLibraryMcp(c.name)!, lib));
-  if (other !== undefined) {
-    throw new EditError(`${suit} used other settings for ${name} before: choose --copy ${other.name} or --copy ${name}`);
+  // By name, not by the parsed suit: `-from-web-2` can be suit `web-2`'s copy or `web`'s second one.
+  const own = `${name}-from-${suit}`;
+  const others = formerCopies(name)
+    .filter((c) => c.name === own || (c.name.startsWith(`${own}-`) && /^([2-9]|[1-9]\d+)$/.test(c.name.slice(own.length + 1))))
+    .filter((c) => !sameServer(readLibraryMcp(c.name)!, lib));
+  if (others.length > 0) {
+    const choices = others.map((c) => `--copy ${c.name}`).join(", ");
+    throw new EditError(`${suit} used other settings for ${name} before: choose ${choices} or --copy ${name}`);
   }
   return lib;
 }

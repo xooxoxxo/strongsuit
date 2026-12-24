@@ -259,6 +259,30 @@ describe("suit edit with the MCP library", () => {
     expect(command("web")).toBe("lib");
   });
 
+  it("a suit ending in -<number> is still asked about its own copy", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    saveLibraryMcp("db-from-web", stdio("web-old"));
+    saveLibraryMcp("db-from-web-2", stdio("two-old"));
+    writeSuit("web-2", "version: 2\nname: web-2\n");
+    const r = await edit(["web-2", "--add", "mcp:db"]);
+    expect(r.code).toBe(1);
+    expect(r.json.message).toBe("web-2 used other settings for db before: choose --copy db-from-web-2 or --copy db");
+    expect(command("web-2")).toBeUndefined();
+  });
+
+  it("the question lists every differing copy of the suit", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    saveLibraryMcp("db-from-web", stdio("older"));
+    saveLibraryMcp("db-from-web-2", stdio("newer"));
+    saveLibraryMcp("db-from-web-3", stdio("lib"));
+    saveLibraryMcp("db-from-website", stdio("theirs"));
+    writeSuit("web", "version: 2\nname: web\n");
+    const r = await edit(["web", "--add", "mcp:db"]);
+    expect(r.json.message).toBe("web used other settings for db before: choose --copy db-from-web, --copy db-from-web-2 or --copy db");
+  });
+
   it("another suit's former copy does not ask", async () => {
     syntheticClaudeHome({});
     saveLibraryMcp("db", stdio("lib"));
