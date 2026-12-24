@@ -42,6 +42,8 @@ export interface Row {
   cells: Record<string, Cell>;
   /** Per inherited cell: the suit whose entry applies. */
   inheritedFrom: Record<string, string>;
+  /** Suits whose tick of it is being decided. */
+  pending?: string[];
 }
 
 export interface Column {

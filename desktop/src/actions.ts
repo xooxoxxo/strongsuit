@@ -119,6 +119,15 @@ export interface Drafts {
   discard(args: string[]): void;
 }
 
+/** An mcp add whose settings are not decided yet. */
+interface Deciding {
+  suit: string;
+  name: string;
+}
+
+/** Where a tick takes its settings from (`source` unset: the library), or how to ask. */
+type Decision = { source?: Source } | { ask: () => Promise<Source | undefined> };
+
 interface Draft {
   args: string[];
   text: string;
@@ -147,12 +156,24 @@ function apply(grid: Grid, edit: Edit): Grid {
   };
 }
 
+/** `grid` with the cell of an mcp server marked as being decided. */
+function mark(grid: Grid, target: string, server: string): Grid {
+  return {
+    columns: grid.columns,
+    groups: grid.groups.map((group) => ({
+      title: group.title,
+      rows: group.rows.map((row) => (row.kind === "mcp" && row.name === server ? { ...row, pending: [...(row.pending ?? []), target] } : row)),
+    })),
+  };
+}
+
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export class Ledger implements Drafts {
   private readonly queue = new EditQueue();
   private base: Grid | undefined;
   private pending: Edit[] = [];
+  private readonly deciding = new Set<Deciding>();
   private waitingRead: Promise<void> | undefined;
   /** Suits with a rename or delete queued. */
   private busy: string[] = [];
@@ -177,7 +198,8 @@ export class Ledger implements Drafts {
 
   grid(): Grid | undefined {
     if (this.base === undefined) return undefined;
-    const shown = this.pending.reduce(apply, this.base);
+    let shown = this.pending.reduce(apply, this.base);
+    for (const { suit: target, name } of this.deciding) shown = mark(shown, target, name);
     return { ...shown, columns: shown.columns.map((c) => (this.busy.includes(c.name) ? { ...c, busy: true } : c)) };
   }
 
@@ -256,19 +278,61 @@ export class Ledger implements Drafts {
 
   /** A click on a cell. Inherited cells and read-only suits are left alone. */
   async click(target: string, kind: Kind, name: string): Promise<void> {
-    const cellRow = this.editable(target, kind, name);
-    if (cellRow === undefined) return;
-    let source: Source | undefined;
-    if (kind === "mcp" && cellRow.cells[target] === "none") {
-      const chosen = await this.chooseSource(target, name);
-      if (chosen === undefined) return;
-      source = chosen.source;
-    }
-    // The grid may have changed while a dialog was open.
     const row = this.editable(target, kind, name);
-    if (row === undefined || row.cells[target] !== cellRow.cells[target]) return;
+    if (row === undefined) return;
+    if (kind === "mcp" && row.cells[target] === "none") return this.addServer(target, name);
+    await this.flip(target, kind, name, toggle(target, row));
+  }
 
-    const args = toggle(target, row, source);
+  /**
+   * Ticks an mcp server once it is known which settings it gets. Until then the
+   * click counts as unsaved, so that a quit waits for it; not while a dialog is
+   * open, and a quit drops a click that needs one.
+   */
+  private async addServer(target: string, name: string): Promise<void> {
+    // A second click while the first is being decided would ask twice.
+    if ([...this.deciding].some((d) => d.suit === target && d.name === name)) return;
+    const deciding: Deciding = { suit: target, name };
+    this.deciding.add(deciding);
+    let held = true;
+    const release = (ok = true): void => {
+      if (!held) return;
+      held = false;
+      this.written(ok);
+    };
+    this.queued();
+    try {
+      this.hooks.changed();
+      const decision = await this.decide(target, name);
+      if (decision === undefined) return release(false);
+      if (decision === "gone") return;
+      let source: Source | undefined;
+      // Taken before a quit, it is written; after a dialog the quit has its say.
+      let taken = true;
+      if ("ask" in decision) {
+        if (this.closing) return;
+        release();
+        source = await decision.ask();
+        if (source === undefined) return;
+        taken = false;
+      } else source = decision.source;
+      // The grid may have changed while the library was read or a dialog was open.
+      const row = this.editable(target, "mcp", name, taken);
+      if (row === undefined || row.cells[target] !== "none") return;
+      this.deciding.delete(deciding);
+      const written = this.flip(target, "mcp", name, toggle(target, row, source), taken);
+      release();
+      await written;
+    } finally {
+      release();
+      if (this.deciding.delete(deciding)) this.hooks.changed();
+    }
+  }
+
+  /** Shows the edit at once and queues its write. */
+  private flip(target: string, kind: Kind, name: string, args: string[], taken = false): Promise<void> {
+    // A click taken before a quit is still written.
+    if (this.closing && !taken) return Promise.resolve();
     const edit: Edit = { suit: target, kind, name, own: args[2] === "--add" };
     this.pending.push(edit);
     this.queued();
@@ -279,7 +343,6 @@ export class Ledger implements Drafts {
         ok = true;
         // Written: it stays shown even if the read below fails.
         if (this.base !== undefined) this.base = apply(this.base, edit);
-        // While quitting, the status bar says that it is saving.
         this.note(done);
       } catch (e) {
         this.hooks.status("error", messageOf(e));
@@ -291,7 +354,7 @@ export class Ledger implements Drafts {
     });
     // After the push: a read asked for by this draw waits for the write.
     this.hooks.changed();
-    await written;
+    return written;
   }
 
   create(name: string): Promise<boolean> {
@@ -312,9 +375,9 @@ export class Ledger implements Drafts {
     return this.write(["library", "remove", ref]);
   }
 
-  /** The row of a cell that may be written, else `undefined`. */
-  private editable(target: string, kind: Kind, name: string): Row | undefined {
-    if (this.closing) return undefined;
+  /** The row of a cell that may be written, else `undefined`. `taken`: clicked before a quit. */
+  private editable(target: string, kind: Kind, name: string, taken = false): Row | undefined {
+    if (this.closing && !taken) return undefined;
     const grid = this.grid();
     const column = grid?.columns.find((c) => c.name === target);
     if (column === undefined || column.readOnly || column.busy) return undefined;
@@ -323,11 +386,12 @@ export class Ledger implements Drafts {
   }
 
   /**
-   * Where a tick of an mcp server takes its settings from (`source` unset: the
-   * library). `undefined`: it is not added. Reads the library in turn with the
-   * writes, so that a copy an untick has just kept is seen.
+   * Which settings a tick of an mcp server gets. `undefined`: it can't be
+   * added, and why was said. `"gone"`: the cell is no longer there to tick.
+   * Reads the library in turn with the writes, so that a copy an untick has just
+   * kept is seen.
    */
-  private async chooseSource(target: string, name: string): Promise<{ source?: Source } | undefined> {
+  private async decide(target: string, name: string): Promise<Decision | "gone" | undefined> {
     let library: LibraryJson;
     try {
       library = (await this.read(["library"])) as LibraryJson;
@@ -335,8 +399,8 @@ export class Ledger implements Drafts {
       this.hooks.status("error", messageOf(e));
       return undefined;
     }
-    const row = this.editable(target, "mcp", name);
-    if (row === undefined || row.cells[target] !== "none") return undefined;
+    const row = this.editable(target, "mcp", name, true);
+    if (row === undefined || row.cells[target] !== "none") return "gone";
     const server = library.mcp.find((m) => m.name === name);
     if (server?.error !== undefined) {
       this.hooks.status("error", `Can’t add the MCP server “${name}”: ${server.error}`);
@@ -344,17 +408,24 @@ export class Ledger implements Drafts {
     }
     const from = donors(target, row).filter((donor) => !this.busy.includes(donor));
     const choices = sources(target, name, server, from);
-    if (choices.length === 0 && !server?.inLibrary) {
+    const [only] = choices;
+    if (only === undefined) {
+      if (server?.inLibrary) return {};
       this.hooks.status("error", `No other suit defines the MCP server “${name}”, so there is nothing to copy it from.`);
       return undefined;
     }
-    if (choices.length < 2) return { source: choices[0] };
+    // A lone kept copy the list gives to another suit's name may not be this suit's.
+    const sure = only.flag === "--from" || server?.copies.find((c) => c.name === only.name)?.suit === target;
+    if (choices.length === 1 && sure) return { source: only };
     if (choices.every((c) => c.flag === "--from")) {
-      const donor = await this.hooks.chooseDonor(target, name, from);
-      return donor === undefined ? undefined : { source: { flag: "--from", name: donor } };
+      return {
+        ask: async () => {
+          const donor = await this.hooks.chooseDonor(target, name, from);
+          return donor === undefined ? undefined : { flag: "--from", name: donor };
+        },
+      };
     }
-    const source = await this.hooks.chooseSettings(target, name, choices);
-    return source === undefined ? undefined : { source };
+    return { ask: () => this.hooks.chooseSettings(target, name, choices) };
   }
 
   /** While quitting, the status bar says that it is saving. */

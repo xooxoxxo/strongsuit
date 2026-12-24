@@ -476,6 +476,65 @@ describe("ticking an mcp server", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("marks the cell while it is being decided", async () => {
+    stock.db = "library";
+    const { it: l } = await ledger();
+    const pending = () => mcpRow(l)?.pending;
+    held.set("library", []);
+    const done = l.click("solo", "mcp", "db");
+    expect(pending()).toEqual(["solo"]);
+    await tick();
+    release("library");
+    held.clear();
+    await done;
+    expect(pending()).toBeUndefined();
+  });
+
+  it.each([
+    ["chooseSettings", { db: "library", "db-from-solo": "mine" }],
+    ["chooseDonor", {}],
+  ] as const)("opens one %s dialog on a double click", async (hook, library) => {
+    stock = { ...library };
+    own.zed = ["mcp:db"];
+    settings.zed = { db: "two" };
+    suits.push(row("zed"));
+    const answers: (() => void)[] = [];
+    const ask = vi.fn(() => new Promise<undefined>((done) => answers.push(() => done(undefined))));
+    const { it: l } = await ledger({ [hook]: ask });
+    const first = l.click("solo", "mcp", "db");
+    const second = l.click("solo", "mcp", "db");
+    await tick();
+    expect(ask).toHaveBeenCalledTimes(1);
+    answers.forEach((go) => go());
+    await Promise.all([first, second]);
+    // Cancelled: the next click asks again.
+    const third = l.click("solo", "mcp", "db");
+    await tick();
+    expect(ask).toHaveBeenCalledTimes(2);
+    answers[1]!();
+    await third;
+  });
+
+  it("asks before taking a lone kept copy that may be another suit's", async () => {
+    own.base = [];
+    stock = { "db-from-solo-2": "whose" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>().mockResolvedValue(undefined);
+    const { it: l } = await ledger({ chooseSettings });
+    await l.click("solo", "mcp", "db");
+    expect(chooseSettings).toHaveBeenCalledWith("solo", "db", [{ flag: "--copy", name: "db-from-solo-2" }]);
+    expect(writes()).toEqual([]);
+  });
+
+  it("takes a lone kept copy of the suit's own without asking", async () => {
+    own.base = [];
+    stock = { "db-from-solo": "mine" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>();
+    const { it: l } = await ledger({ chooseSettings });
+    await l.click("solo", "mcp", "db");
+    expect(chooseSettings).not.toHaveBeenCalled();
+    expect(writes()).toEqual(["edit solo --add mcp:db --copy db-from-solo"]);
+  });
+
   it("names the copy an untick or a delete was kept as", async () => {
     stock.db = "library";
     const { it: l, status } = await ledger();
@@ -581,6 +640,70 @@ describe("quitting", () => {
     release("new");
     expect(await answered(done)).toBe(true);
     expect(log).toEqual(["edit solo --add skills:x", "new fresh"]);
+  });
+
+  it("writes a tick made just before the quit", async () => {
+    stock.db = "library";
+    const said: boolean[] = [];
+    const { it: l } = await ledger({ unsaved: (any) => said.push(any) });
+    held.set("library", []);
+    const ticked = l.click("solo", "mcp", "db");
+    expect(said).toEqual([true]);
+    const done = l.close();
+    expect(await answered(done)).toBe("waiting");
+    const waiting = held.get("library")!;
+    held.delete("library");
+    waiting.forEach((go) => go());
+    expect(await answered(done)).toBe(true);
+    await ticked;
+    expect(writes()).toEqual(["edit solo --add mcp:db"]);
+    expect(said).toEqual([true, false]);
+  });
+
+  it("writes a tick made while another write holds the quit", async () => {
+    stock.db = "library";
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    void l.click("solo", "skills", "x");
+    void l.click("solo", "mcp", "db");
+    const done = l.close();
+    await tick();
+    release("edit");
+    await tick();
+    release("edit");
+    expect(await answered(done)).toBe(true);
+    expect(writes()).toEqual(["edit solo --add skills:x", "edit solo --add mcp:db"]);
+  });
+
+  it("stays open when the library can't be read for a tick", async () => {
+    const { it: l, status } = await ledger();
+    failures.set("library", "boom");
+    void l.click("solo", "mcp", "db");
+    expect(await l.close()).toBe(false);
+    expect(status).toEqual([["error", "boom"]]);
+    failures.clear();
+    expect(await l.create("again")).toBe(true);
+  });
+
+  it("drops a tick that needs a dialog, without opening it", async () => {
+    stock = { db: "library", "db-from-solo": "mine" };
+    const chooseSettings = vi.fn<Hooks["chooseSettings"]>();
+    const { it: l } = await ledger({ chooseSettings });
+    void l.click("solo", "mcp", "db");
+    expect(await l.close()).toBe(true);
+    await tick();
+    expect(chooseSettings).not.toHaveBeenCalled();
+    expect(writes()).toEqual([]);
+  });
+
+  it("is not held by an open dialog", async () => {
+    stock = { db: "library", "db-from-solo": "mine" };
+    const said: boolean[] = [];
+    const { it: l } = await ledger({ chooseSettings: () => new Promise(() => {}), unsaved: (any) => said.push(any) });
+    void l.click("solo", "mcp", "db");
+    await tick();
+    expect(said).toEqual([true, false]);
+    expect(await answered(l.close())).toBe(true);
   });
 
   it("takes no new edit from then on, not even one a dialog was holding", async () => {

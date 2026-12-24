@@ -60,11 +60,11 @@ export async function chooseDonor(target: string, server: string, donors: string
   return (await modal(`Add MCP server “${server}”`, [text, choices], [])) || undefined;
 }
 
-/** The suit had other settings for `server` before. The first choice is its own former one. */
+/** Kept copies of `server` may be the settings `target` had before: they come first. */
 export async function chooseSettings(target: string, server: string, choices: Source[]): Promise<Source | undefined> {
-  const text = el("p", {}, `${target} had its own settings for ${server} before. Add it to ${target} with:`);
+  const text = el("p", {}, `Settings for ${server} were kept in the library. Add it to ${target} with:`);
   const label = ({ flag, name }: Source): string =>
-    flag === "--from" ? `The settings in ${name}` : name === server ? "The library’s copy" : `${target}’s former copy (${name})`;
+    flag === "--from" ? `The settings in ${name}` : name === server ? "The library’s copy" : `The kept copy “${name}”`;
   const buttons = choices.map((choice, i) => submit(label(choice), String(i), "donor"));
   const answer = await modal(`Add MCP server “${server}”`, [text, el("div", { class: "donors" }, ...buttons)], []);
   return answer === "" ? undefined : choices[Number(answer)];

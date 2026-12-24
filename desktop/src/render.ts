@@ -73,7 +73,7 @@ function tick(row: Row, column: Column): HTMLElement {
     "button",
     {
       type: "button",
-      class: `tick ${state}${editable ? " editable" : ""}${column.busy ? " busy" : ""}`,
+      class: `tick ${state}${editable ? " editable" : ""}${column.busy || row.pending?.includes(column.name) ? " busy" : ""}`,
       "data-nav": true,
       tabindex: "-1",
       "data-action": "cell",
