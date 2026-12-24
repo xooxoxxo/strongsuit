@@ -225,8 +225,10 @@ describe("the suit content", () => {
   it("says the review state and leads into the review", async () => {
     const { ledger, open } = await setup();
     const o = await open();
-    expect(text(o.view())).toContain("Approved");
-    expect(find(o.view(), "review")).toBeUndefined();
+    // An approved suit still leads into the review: what was left out can be approved there.
+    expect(text(o.view())).toContain("Approved · Review again");
+    click(o, find(o.view(), "review")!);
+    expect(reviewed.splice(0)).toEqual(["web"]);
     suits[1]!.state = "drifted";
     await ledger.reload();
     expect(text(o.view())).toContain("Needs review");

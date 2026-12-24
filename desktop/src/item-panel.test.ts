@@ -309,6 +309,21 @@ describe("the item content", () => {
     }
   });
 
+  it("says that frontmatter is not shown with the text", async () => {
+    infos["skills:x"] = { text: { path: "SKILL.md", content: "body", truncated: false } };
+    const o = await (await setup()).open("skills", "x");
+    for (const nodes of [o.view("Content"), o.view("Overview", true)]) expect(text(nodes)).toContain("Frontmatter, which can hold tools and hooks, is not shown here.");
+  });
+
+  it("spells out what cannot be seen in a description and in a read error", async () => {
+    infos["skills:x"] = { description: "safe \u202e tools\u{e0041} ❤\ufe0f" };
+    const o = await (await setup()).open("skills", "x");
+    expect(text(o.view())).toContain("safe \\u202e tools\\u{e0041} ❤\ufe0f");
+    failures.set("info", "no \u202e read");
+    const broken = await (await setup()).open("skills", "x");
+    expect(text(broken.view())).toContain("no \\u202e read");
+  });
+
   it("spells out hidden characters in paths, addresses and setting names", async () => {
     const { open } = await setup();
     infos["skills:x"] = { files: [{ path: "a\u202eb", size: 1 }], text: { path: "c\u200bd", content: "t", truncated: false } };
@@ -386,6 +401,14 @@ describe("the usage block", () => {
     expect(text([block(o.view())])).toContain("Not counted yet.");
     used["skills:x"] = { item: undefined, counted: false, counting: "Still counting…" };
     expect(text([block(o.view())])).toContain("Still counting…");
+    // While it is counted, or could not be, no "No uses found."
+    for (const counting of ["Still counting…", "Another count is running", "Could not count"]) {
+      used["skills:x"] = { item: undefined, counted: true, counting };
+      const shown = text([block(o.view())]);
+      expect(shown).toContain(counting);
+      expect(shown).not.toContain("No uses found.");
+      expect(shown).not.toContain("Not counted yet.");
+    }
   });
 
   it("records nothing for a rule", async () => {

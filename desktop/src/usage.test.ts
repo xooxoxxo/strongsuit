@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type JobDone, type JobProgress } from "./api";
 import { lastUsed, trend, Usage, type UsageJson } from "./usage";
 
@@ -96,11 +96,13 @@ describe("the usage refresh", () => {
     saved = async () => answer(4);
     finish({ error: "boom" });
     await settle();
-    expect(usage.of("skills", "x")).toMatchObject({ item: { uses: 4 }, counting: undefined });
+    expect(usage.of("skills", "x")).toMatchObject({ item: { uses: 4 }, counting: "Could not count" });
     now += 10 * 60_000;
     usage.focus();
     await settle();
     expect(starts).toBe(2);
+    finish({ value: answer(5) });
+    expect(usage.of("skills", "x").counting).toBeUndefined();
   });
 
   it("keeps what it has when the start and the reads fail", async () => {
@@ -113,7 +115,7 @@ describe("the usage refresh", () => {
     const usage = make();
     usage.begin();
     await settle();
-    expect(usage.of("skills", "x")).toMatchObject({ item: undefined, counting: undefined, counted: false });
+    expect(usage.of("skills", "x")).toMatchObject({ item: undefined, counting: "Could not count", counted: false });
   });
 
   it("takes a busy answer as it is, without waiting for it to clear", async () => {
@@ -121,7 +123,12 @@ describe("the usage refresh", () => {
     usage.begin();
     await settle();
     finish({ value: answer(9, { busy: true }) });
-    expect(usage.of("skills", "x")).toMatchObject({ item: { uses: 9 }, counting: undefined });
+    expect(usage.of("skills", "x")).toMatchObject({ item: { uses: 9 }, counting: "Another count is running" });
+    now += 10 * 60_000;
+    usage.focus();
+    await settle();
+    finish({ value: answer(9) });
+    expect(usage.of("skills", "x").counting).toBeUndefined();
   });
 
   it("counts a finished refresh that found nothing", async () => {
@@ -156,7 +163,11 @@ describe("the dates", () => {
     expect(days.reduce((a, b) => a + b)).toBe(10);
   });
 
+  // CI runs in UTC, where no clock changes and this would prove nothing.
   it("keeps the calendar across a clock change", () => {
+    vi.stubEnv("TZ", "Europe/London");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    expect(new Date(2026, 2, 28).getTimezoneOffset()).not.toBe(new Date(2026, 3, 1).getTimezoneOffset());
     const days = trend([["2026-03-28", 1]], new Date(2026, 3, 1, 0, 30));
     expect(days[25]).toBe(1);
   });

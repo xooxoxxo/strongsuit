@@ -5,7 +5,7 @@
 
 import { type Kind } from "./grid";
 import { icon } from "./icons";
-import { markdown, plain } from "./markdown";
+import { markdown, plain, readable } from "./markdown";
 import { type OpenContent, type PanelHost, type PanelView } from "./panel";
 import { el, KIND_WORDS } from "./render";
 import { lastUsed, trend, type UsageItem, type UsageNow } from "./usage";
@@ -101,7 +101,8 @@ function numbers(item: UsageItem): Node[] {
 function usageBlock(kind: Kind, now: () => UsageNow): HTMLElement {
   if (kind === "rules") return block("usage", "Usage", [el("p", { class: "dim" }, "Rules are always on; use is not recorded")]);
   const { item, counted, counting } = now();
-  const none = counted ? "No uses found." : counting === undefined ? "Not counted yet." : undefined;
+  // While there is something to say about the count, a lack of uses proves nothing.
+  const none = counting !== undefined ? undefined : counted ? "No uses found." : "Not counted yet.";
   const nodes: Node[] = item !== undefined ? numbers(item) : none === undefined ? [] : [el("p", {}, none)];
   if (counting !== undefined) nodes.unshift(el("p", { class: "dim counting", "data-key": "counting" }, counting));
   nodes.push(el("p", { class: "dim where" }, "Used under this name in any Claude Code session"), el("p", { class: "dim" }, "Claude Code only"));
@@ -185,7 +186,7 @@ export const itemContent =
       host.redraw();
     }
 
-    const heading = (): Node[] => (info?.description === undefined ? [] : [el("p", { class: "lead", "data-key": "lead" }, info.description)]);
+    const heading = (): Node[] => (info?.description === undefined ? [] : [el("p", { class: "lead", "data-key": "lead" }, readable(info.description))]);
 
     function connection(mcp: NonNullable<InfoJson["mcp"]>, more: boolean): Node[] {
       const stdio = mcp.url === undefined;
@@ -230,6 +231,8 @@ export const itemContent =
       if (info!.text === undefined) return [el("p", { class: "dim", "data-key": "none" }, "There is no text to show.")];
       const nodes: Node[] = [
         el("p", { class: "file-top", "data-key": "file" }, icon("doc", 16), plain(info!.text.path)),
+        // Above the text, so it is seen before the end of a long one.
+        el("p", { class: "dim", "data-key": "front" }, "Frontmatter, which can hold tools and hooks, is not shown here."),
         article(where),
       ];
       if (info!.text.truncated) nodes.push(el("p", { class: "dim", "data-key": "cut" }, "Shortened: only the first 256 KiB is shown."));
@@ -295,7 +298,7 @@ export const itemContent =
 
     /** Why the last read failed; what an earlier one answered stays under it. */
     const warning = (): Node[] =>
-      failed === undefined ? [] : [el("p", { class: "warned", "data-key": "failed" }, `Could not read this item. ${failed}`)];
+      failed === undefined ? [] : [el("p", { class: "warned", "data-key": "failed" }, `Could not read this item. ${readable(failed)}`)];
 
     /** What stands in for everything while there is no answer. */
     function waiting(): Node[] | undefined {

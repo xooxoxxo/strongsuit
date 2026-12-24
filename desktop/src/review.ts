@@ -24,12 +24,16 @@ export interface ReviewDeps {
   cancel(id: number): Promise<void>;
   /** `suit review <suit> --answer`, with `input` as the answers. */
   send(suit: string, input: string): Promise<unknown>;
-  /** The suit's state in the library as last read. */
+  /** The suit's state in the library; `undefined` when the last read failed. */
   stateOf(suit: string): ListRow["state"] | undefined;
   opened(): void;
   closed(suit: string): void;
   /** Answers were sent: what else is on screen reads again. */
   sent(): void;
+  /** Milliseconds, only ever going up. */
+  now(): number;
+  /** Asks before answers are thrown away. */
+  confirmLeave(): Promise<boolean>;
 }
 
 const OPENING = "Skills and MCP servers can run commands on your Mac. Strongsuit only starts this suit after you approve what is in it.";
@@ -40,6 +44,10 @@ function entryIcon(e: PlanEntry): IconName {
   if (e.type === "file") return KIND_ICONS[e.key.slice(0, e.key.indexOf(":")) as keyof typeof KIND_ICONS] ?? "doc";
   return e.type === "mcp" ? "MCP servers" : e.type === "permissions" ? "lock" : "Commands";
 }
+
+/** Sooner than this after an entry appears, a click was aimed at what was there before. */
+const SETTLE_MS = 400;
+const ANSWERS = new Set(["approve", "leave-out", "finish"]);
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const count = (n: number): string => (n === 1 ? "1 entry still needs an answer" : `${n} entries still need an answer`);
@@ -55,6 +63,9 @@ export class ReviewScreen {
   private job: number | undefined;
   /** What was last drawn, so that focus moves only when the screen turns. */
   private drawn = "";
+  /** The entry on screen, and when it was first drawn. */
+  private entryShown = { key: "", at: 0 };
+  private asking = false;
 
   constructor(
     private readonly host: HTMLElement,
@@ -69,6 +80,7 @@ export class ReviewScreen {
     if (this.state !== undefined) return;
     this.state = new ReviewState(suit);
     this.drawn = "";
+    this.entryShown = { key: "", at: 0 };
     this.deps.opened();
     void this.plan();
   }
@@ -81,6 +93,18 @@ export class ReviewScreen {
     this.state = undefined;
     patchChildren(this.host, []);
     this.deps.closed(state.target);
+  }
+
+  /** Esc: as `leave`, but answers already given are not thrown away unasked. */
+  escape(): void {
+    const state = this.state;
+    if (state === undefined || this.asking) return;
+    if (state.phase.name !== "ready" || state.phase.answers.size === 0) return this.leave();
+    this.asking = true;
+    void this.deps.confirmLeave().then((yes) => {
+      this.asking = false;
+      if (yes && this.state === state) this.leave();
+    });
   }
 
   private cancel(): void {
@@ -147,6 +171,9 @@ export class ReviewScreen {
   /** Clicks and keys of the screen. Esc is the window's: it calls `leave`. */
   on(event: Event): void {
     const state = this.state;
+    // A held Enter or Space must not press what appears under the focus.
+    const key = event as KeyboardEvent;
+    if (event.type === "keydown" && key.repeat && (key.key === "Enter" || key.key === " ")) return event.preventDefault();
     const node = (event.target as Element).closest<HTMLElement>("[data-action]");
     if (state === undefined || node === null) return;
     const { action: what, name = "" } = node.dataset;
@@ -155,6 +182,8 @@ export class ReviewScreen {
     // WebKit does not focus a button on click.
     node.focus({ preventScroll: true });
     if (state.busy) return;
+    // Nor may the second click of a double click, or one that was on its way.
+    if (ANSWERS.has(what!) && ((event as MouseEvent).detail > 1 || this.deps.now() - this.entryShown.at < SETTLE_MS)) return;
     if (what === "leave") return this.leave();
     if (what === "finish") return this.finish();
     if (what === "retry") return void this.plan();
@@ -191,6 +220,8 @@ export class ReviewScreen {
     const turn = `${suit} ${phase.name === "sending" ? "ready" : phase.name} ${state.ready?.plan.fingerprint ?? ""}`;
     const turned = turn !== this.drawn;
     this.drawn = turn;
+    const entry = state.ready === undefined ? "" : `${state.ready.plan.fingerprint} ${state.ready.selected ?? ""}`;
+    if (entry !== this.entryShown.key) this.entryShown = { key: entry, at: this.deps.now() };
 
     const bar = el(
       "div",
@@ -239,7 +270,9 @@ export class ReviewScreen {
         return this.entries(state, phase);
       case "done": {
         const now = this.deps.stateOf(suit);
-        const ready = now === undefined || now === "current";
+        // Neither is claimed when the state could not be read.
+        const title =
+          now === "current" ? `${name} is ready.` : now === undefined ? `Your answers for ${name} were saved.` : `${name} is still blocked: ${STATE_WORDS[now]}.`;
         const named = (title: string, entries: PlanEntry[]) =>
           entries.length === 0
             ? []
@@ -247,7 +280,8 @@ export class ReviewScreen {
         const next = state.upcoming;
         return [
           page(
-            el("h2", { role: "status" }, ready ? `${name} is ready.` : `${name} is still blocked: ${STATE_WORDS[now]}.`),
+            el("h2", { role: "status" }, title),
+            ...(now === undefined ? [el("p", { "data-key": "unread" }, "Strongsuit could not read whether it is ready now.")] : []),
             ...named("Approved", phase.approved),
             ...named("Approved automatically", phase.automatic),
             ...this.reasons("Left out", phase.leftOut),

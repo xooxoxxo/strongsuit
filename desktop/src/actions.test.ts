@@ -788,6 +788,47 @@ describe("quitting", () => {
   });
 });
 
+describe("after a quit that did not go through", () => {
+  it("reads again, so no write's answer is left unread", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    void l.click("solo", "skills", "x");
+    l.type(["note", "skills:x"], "words");
+    failures.set("note", new Error("no room") as unknown as string);
+    const quit = l.close();
+    await tick();
+    release("edit");
+    expect(await quit).toBe(false);
+    await l.idle();
+    expect(log.slice(-2)).toEqual(["library", "list"]);
+  });
+
+  it("does not take a tick that threw for a written one", async () => {
+    const { it: l, status } = await ledger();
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (args, text) => (args[0] === "library" ? {} : usual(args, text)));
+    const ticked = l.click("solo", "mcp", "db");
+    const quit = l.close();
+    await ticked;
+    expect(await quit).toBe(false);
+    expect(status.at(-1)?.[0]).toBe("error");
+  });
+});
+
+describe("the state of a suit", () => {
+  it("is not known when the last read failed", async () => {
+    const { it: l } = await ledger();
+    expect(l.stateOf("web")).toBe("current");
+    expect(l.stateOf("nosuch")).toBeUndefined();
+    failures.set("list", "no");
+    await l.reload();
+    expect(l.stateOf("web")).toBeUndefined();
+    failures.delete("list");
+    await l.reload();
+    expect(l.stateOf("web")).toBe("current");
+  });
+});
+
 describe("drafts", () => {
   const NOTE = ["note", "skills:x"];
   const sent = () => log.filter((line) => line.startsWith("note") || line.startsWith("describe") || line.startsWith("rename"));

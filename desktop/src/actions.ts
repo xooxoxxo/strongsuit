@@ -184,6 +184,8 @@ export class Ledger implements Drafts {
   private sending = 0;
   /** What `hooks.unsaved` was last told. */
   private dirty = false;
+  /** The last read of the library failed, so `base` may be out of date. */
+  private stale = false;
   /**
    * Suits renamed (to the new name) or deleted (`null`) by a write that no read
    * has shown yet: until one does, the grid and the panel say the old name.
@@ -201,6 +203,11 @@ export class Ledger implements Drafts {
     let shown = this.pending.reduce(apply, this.base);
     for (const { suit: target, name } of this.deciding) shown = mark(shown, target, name);
     return { ...shown, columns: shown.columns.map((c) => (this.busy.includes(c.name) ? { ...c, busy: true } : c)) };
+  }
+
+  /** A suit's state in the library; `undefined` when the last read failed. */
+  stateOf(suitName: string): ListRow["state"] | undefined {
+    return this.stale ? undefined : this.base?.columns.find((c) => c.name === suitName)?.state;
   }
 
   /** Reads again. Calls made while a read still waits its turn share it. */
@@ -357,6 +364,9 @@ export class Ledger implements Drafts {
       const written = this.flip(target, "mcp", name, toggle(target, row, source), taken);
       release();
       await written;
+    } catch (e) {
+      this.hooks.status("error", messageOf(e));
+      release(false);
     } finally {
       release();
       if (this.deciding.delete(deciding)) this.hooks.changed();
@@ -590,7 +600,11 @@ export class Ledger implements Drafts {
     // Typed since the quit came: written too, before it goes through.
     if (!failed && this.drafts.size > 0) return this.saveDrafts();
     // After a failure the app stays open: edits are taken and reads run again.
-    if (failed) this.closing = undefined;
+    if (failed) {
+      this.closing = undefined;
+      // Writes answered during the quit were not read back.
+      void this.reload();
+    }
     settle(!failed);
   }
 
@@ -604,6 +618,7 @@ export class Ledger implements Drafts {
     } catch (e) {
       this.hooks.status("error", messageOf(e));
     }
+    this.stale = !fresh;
     this.hooks.changed();
     // Shown now, so the panel has followed: the old names are done with.
     if (fresh) {

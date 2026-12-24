@@ -49,6 +49,11 @@ export async function confirmDelete(name: string): Promise<boolean> {
   return (await modal(`Delete suit “${name}”?`, body, [submit("Delete", "ok", "danger")])) === "ok";
 }
 
+export async function confirmLeaveReview(): Promise<boolean> {
+  const body = [el("p", {}, "Your answers are not saved until you finish the review.")];
+  return (await modal("Leave this review?", body, [submit("Leave review", "ok", "danger")], undefined, "Keep reviewing")) === "ok";
+}
+
 export async function confirmRemoveItem(word: string, name: string): Promise<boolean> {
   const text = "This deletes the library’s copy and can’t be undone from the app. If it is a link, only the link goes. Your note on it is kept.";
   return (await modal(`Delete “${name}” from the library?`, [el("p", {}, `${word}. ${text}`)], [submit("Delete from library", "ok", "danger")])) === "ok";

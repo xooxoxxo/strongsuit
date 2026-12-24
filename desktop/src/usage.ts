@@ -36,7 +36,7 @@ export interface UsageNow {
   item: UsageItem | undefined;
   /** The logs have been read at some time: no `item` means no use. */
   counted: boolean;
-  /** While a refresh of ours runs: the words that say so. */
+  /** What to say about the count itself: ours runs or failed, or another one runs. */
   counting: string | undefined;
 }
 
@@ -58,6 +58,10 @@ export class Usage {
   private data: UsageJson | undefined;
   private refreshed = false;
   private running: string | undefined;
+  /** Our last refresh failed, or did not start. */
+  private failed = false;
+  /** The last answer said that another count holds the lock. */
+  private busy = false;
   private started: number | undefined;
 
   constructor(private readonly deps: UsageDeps) {}
@@ -77,7 +81,8 @@ export class Usage {
   of(kind: string, name: string): UsageNow {
     const item = this.data?.items.find((i) => i.kind === kind && i.name === name);
     const counted = this.refreshed || (this.data !== undefined && (this.data.updatedAt !== null || this.data.items.length > 0));
-    return { item, counted, counting: this.running };
+    const said = this.failed ? "Could not count" : this.busy ? "Another count is running" : undefined;
+    return { item, counted, counting: this.running ?? said };
   }
 
   private async read(): Promise<void> {
@@ -92,6 +97,7 @@ export class Usage {
     const usage = answer as UsageJson | undefined;
     if (usage?.state !== "ok") return;
     this.data = usage;
+    this.busy = usage.busy;
     this.deps.changed();
   }
 
@@ -111,6 +117,7 @@ export class Usage {
       this.deps.done(id, ({ value }) => {
         this.running = undefined;
         const usage = value as UsageJson | undefined;
+        this.failed = usage?.state !== "ok";
         if (usage?.state === "ok") {
           this.refreshed ||= !usage.busy;
           this.take(usage);
@@ -121,6 +128,7 @@ export class Usage {
       });
     } catch {
       this.running = undefined;
+      this.failed = true;
       this.deps.changed();
     }
   }

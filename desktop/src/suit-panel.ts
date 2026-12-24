@@ -137,7 +137,8 @@ export const suitContent =
       });
       const review =
         column.state === "current"
-          ? el("span", { "data-key": "state" }, icon("check", 15), "Approved")
+          ? // A way in all the same: what was left out can be approved there.
+            el("button", { type: "button", class: "link", "data-key": "state", "data-action": "review" }, icon("check", 15), "Approved · Review again")
           : column.state === "unavailable"
             ? el("span", { class: "warned", "data-key": "state" }, icon("warn", 15), "Could not load")
             : el(

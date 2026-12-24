@@ -41,6 +41,10 @@ let sent: [string, string][];
 let reply: { resolve(value: unknown): void; reject(error: Error): void };
 let closed: string[];
 let startGate: Promise<void>;
+let now: number;
+let state: ReturnType<ReviewDeps["stateOf"]>;
+let asked: number;
+let leaving: (yes: boolean) => void;
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
 
@@ -51,6 +55,7 @@ beforeEach(() => {
   jobs = new Map();
   progress = new Map();
   startGate = Promise.resolve();
+  [now, asked, state] = [1000, 0, "current"];
   const deps: ReviewDeps = {
     settled: async () => {},
     start: async (suit) => {
@@ -66,7 +71,12 @@ beforeEach(() => {
       sent.push([suit, input]);
       return new Promise((resolve, reject) => (reply = { resolve, reject }));
     },
-    stateOf: () => "current",
+    stateOf: () => state,
+    now: () => now,
+    confirmLeave: () => {
+      asked++;
+      return new Promise((resolve) => (leaving = resolve));
+    },
     opened: () => {},
     closed: (suit) => void closed.push(suit),
     sent: () => {},
@@ -95,7 +105,9 @@ const fire = (type: string, target: FakeNode, more: object = {}) =>
   screen.on({ type, target, preventDefault: () => {}, ...more } as unknown as Event);
 /** As a browser: a disabled button gets no click. */
 const click = (node: FakeNode) => {
-  if (!node.hasAttribute("disabled")) fire("click", node);
+  // Longer than a double click after whatever was drawn last.
+  now += 1000;
+  if (!node.hasAttribute("disabled")) fire("click", node, { detail: 1 });
 };
 const press = (words: string) => click(button(words)!);
 const texts = () => host.all().filter((n) => n.nodeName === "PRE").map(textOf);
@@ -227,7 +239,7 @@ describe("finishing", () => {
     await open();
     answerAll();
     const finish = button("Finish review")!;
-    fire("click", finish);
+    click(finish);
     fire("click", finish);
     expect(sent).toEqual([["web", '{"fingerprint":"f1","answers":{"mcp:one":true,"permissions":true}}']]);
     expect(buttons().filter((n) => !n.hasAttribute("disabled"))).toEqual([]);
@@ -308,5 +320,105 @@ describe("finishing", () => {
     press("Continue to review web");
     await tick();
     expect(started).toEqual(["web", "base", "web"]);
+  });
+});
+
+describe("clicks that are not meant for what is on screen", () => {
+  const pressed = () => buttons().filter((n) => n.getAttribute("aria-pressed") === "true");
+
+  it("takes no answer from the second click of a double click", async () => {
+    await open();
+    now += 1000;
+    fire("click", button("Approve")!, { detail: 2 });
+    fire("click", button("Leave out")!, { detail: 3 });
+    expect(pressed()).toEqual([]);
+  });
+
+  it("takes no answer right after an entry is first drawn", async () => {
+    await open();
+    now += 399;
+    fire("click", button("Approve")!, { detail: 1 });
+    expect(pressed()).toEqual([]);
+    now += 1;
+    fire("click", button("Approve")!, { detail: 1 });
+    expect(pressed()).toHaveLength(1);
+    click(row("permissions"));
+    fire("click", button("Don't approve")!, { detail: 1 });
+    expect(shown()).not.toContain("was not approved");
+  });
+
+  it("does not finish from a double click or right after an entry is drawn", async () => {
+    await open();
+    answerAll();
+    now += 1000;
+    fire("click", button("Finish review")!, { detail: 2 });
+    click(row("mcp:one"));
+    fire("click", button("Finish review")!, { detail: 1 });
+    expect(sent).toEqual([]);
+    press("Finish review");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("stops a held Enter or Space from pressing again", async () => {
+    await open();
+    const stopped = (key: string, repeat: boolean) => {
+      const preventDefault = vi.fn();
+      fire("keydown", button("Approve")!, { key, repeat, preventDefault });
+      return preventDefault.mock.calls.length;
+    };
+    expect([stopped("Enter", true), stopped(" ", true), stopped("Enter", false), stopped(" ", false)]).toEqual([1, 1, 0, 0]);
+  });
+});
+
+describe("Esc", () => {
+  it("leaves at once with no answer given", async () => {
+    await open();
+    screen.escape();
+    expect(asked).toBe(0);
+    expect(screen.isOpen).toBe(false);
+  });
+
+  it("asks first with an answer given, once, and stays unless told to leave", async () => {
+    await open();
+    press("Approve");
+    screen.escape();
+    screen.escape();
+    expect(asked).toBe(1);
+    leaving(false);
+    await tick();
+    expect(screen.isOpen).toBe(true);
+    expect(shown()).toContain("1 entry still needs an answer");
+    screen.escape();
+    expect(asked).toBe(2);
+    leaving(true);
+    await tick();
+    expect(screen.isOpen).toBe(false);
+    expect(closed).toEqual(["web"]);
+  });
+});
+
+describe("the result", () => {
+  async function finished(): Promise<void> {
+    await open();
+    answerAll();
+    press("Finish review");
+    reply.resolve({ state: "updated", approved: [], inactive: [], warnings: [] });
+    await tick();
+  }
+
+  it("claims neither ready nor blocked when the state is not known", async () => {
+    state = undefined;
+    await finished();
+    expect(shown()).toContain("Your answers for web were saved.");
+    expect(shown()).toContain("could not read whether it is ready");
+    expect(shown()).not.toContain("is ready.");
+    expect(shown()).not.toContain("still blocked");
+  });
+
+  it("says that a suit is still blocked, and why", async () => {
+    state = "drifted";
+    await finished();
+    expect(shown()).toContain("web is still blocked: changed since review.");
+    expect(shown()).not.toContain("is ready.");
   });
 });

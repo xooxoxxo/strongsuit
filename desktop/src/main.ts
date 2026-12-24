@@ -7,7 +7,7 @@ import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
 import { cancelJob, onJobDone, onJobProgress, onQuit, openLink, quit, setUnsaved, startJob, suit as run } from "./api";
-import { askName, chooseDonor, chooseSettings, confirmDelete, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
+import { askName, chooseDonor, chooseSettings, confirmDelete, confirmLeaveReview, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
 import { type InfoJson, itemContent } from "./item-panel";
@@ -144,7 +144,9 @@ const review = new ReviewScreen(reviewHost, {
   done: onJobDone,
   cancel: cancelJob,
   send: (suit, input) => ledger.answerReview(suit, input),
-  stateOf: (suit) => ledger.grid()?.columns.find((c) => c.name === suit)?.state,
+  stateOf: (suit) => ledger.stateOf(suit),
+  now: () => performance.now(),
+  confirmLeave: () => answered(confirmLeaveReview()),
   opened: () => showReview(true),
   closed: () => {
     showReview(false);
@@ -315,6 +317,10 @@ function showSuit(name: string, back: () => void): void {
 function suitMenu(button: HTMLButtonElement, name: string): void {
   const column = ledger.grid()?.columns.find((c) => c.name === name);
   const items = [{ label: "Details…", run: () => showSuit(name, () => focusControl("menu", name)) }];
+  // The only way back to what was left out of an approved suit, besides its panel.
+  if (column !== undefined && column.state !== "unavailable") {
+    items.push({ label: "Review…", run: () => openReview(name, () => focusControl("menu", name)) });
+  }
   if (column !== undefined && !column.readOnly) {
     items.push(
       { label: "Rename…", run: () => (status.clear(), void renameSuit(name)) },
@@ -485,7 +491,9 @@ kindSelect.addEventListener("change", () => {
 document.addEventListener("keydown", (event) => {
   // The review screen has the window: the grid and panel keys are not for it.
   if (review.isOpen) {
-    if (event.key === "Escape" && !event.defaultPrevented) review.leave();
+    // Its own dialog has its own use for Esc.
+    const inDialog = (event.target as Element).closest("dialog") !== null;
+    if (event.key === "Escape" && !event.defaultPrevented && !event.repeat && !inDialog) review.escape();
     return;
   }
   if (event.key === "Escape" && !event.defaultPrevented) {

@@ -130,6 +130,28 @@ describe("renderMarkdown", () => {
     expect(text(deep)).toContain("x (http://deep.example/)");
   });
 
+  it("spells out what cannot be seen everywhere in an article", () => {
+    const out = text(render("ok \u202e now\u{e0041}\n\n`a\u2066b`\n\n```\nx\u200by\r\n```\n\n![\u202eq](i.png)"));
+    for (const spelled of ["ok \\u202e now\\u{e0041}", "a\\u2066b", "x\\u200by", "\\u202eq"]) expect(out).toContain(spelled);
+    expect(out).not.toMatch(/[\u202e\u2066\u200b\u{e0041}\r]/u);
+  });
+
+  it("leaves what emoji and joined scripts need", () => {
+    const input = "👩\u200d💻 ❤\ufe0f ✌\ufe0e می\u200cخواهم";
+    expect(text(render(input))).toBe(input);
+    expect(text(render(`\`${input}\``))).toBe(input);
+  });
+
+  it("cannot reorder a link's address with a mark before the link", () => {
+    expect(text(render("see \u202e [x](http://e.com/a)"))).toBe("see \\u202e x (http://e.com/a)");
+  });
+
+  it("spells out the text shown unformatted too", () => {
+    const out = render(`${"- x\n".repeat(30_000)}\u202e`);
+    expect(textOf(out[1]!)).toContain("\\u202e");
+    expect(textOf(out[1]!)).not.toContain("\u202e");
+  });
+
   const depth = (node: FakeNode): number => 1 + Math.max(0, ...node.childNodes.map(depth));
   const hostile: [string, string][] = [
     ["quotes", ">".repeat(200_000)],

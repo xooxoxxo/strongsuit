@@ -424,11 +424,14 @@ fn execute(
                 limit.unwrap_or(GRACE).as_secs_f32()
             ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        // A job with no limit can run for minutes: it is looked at less often.
+        std::thread::sleep(Duration::from_millis(if limit.is_none() { 50 } else { 10 }));
     };
 
     signal_group(pgid, "TERM");
-    // The child is not reaped before the SIGKILL, so its group id stays its own.
+    // `try_wait` may have reaped `suit` already. Its group id is not handed out
+    // again while a member of the group is alive, which is when a signal has
+    // anyone to reach.
     let kill_at = Instant::now() + GRACE;
     while (out.is_none() || err.is_none()) && Instant::now() < kill_at {
         out = out.or_else(|| stdout.try_recv().ok());

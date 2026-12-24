@@ -57,6 +57,13 @@ export const plain = (s: string): string => s.replace(HIDDEN, spelled);
 /** The same for running text, whose line breaks and tabs stay. */
 export const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" || c === "\t" ? c : spelled(c)));
 
+/**
+ * For text to be read, such as an article: as `plainText`, but the joiners and
+ * variation selectors that emoji and joined scripts need stay.
+ */
+export const readable = (s: string): string =>
+  s.replace(/\r\n?/g, "\n").replace(HIDDEN, (c) => ("\n\t\u200c\u200d\ufe0e\ufe0f".includes(c) ? c : spelled(c)));
+
 /** Nothing in it that a reader would see. */
 const unseen = (label: string): boolean => label.replace(HIDDEN, "").trim() === "";
 /** The address after a label that is there, seen or not. */
@@ -103,7 +110,7 @@ function build(tokens: Token[]): Node[] {
   // The links that are open, each with the text seen in it so far.
   const links: { token: Token; label: string; opens: string | undefined }[] = [];
   const say = (text: string) => {
-    add(links.length > 0 ? plainText(text) : text);
+    add(readable(text));
     for (const link of links) link.label += text;
   };
   const one = (token: Token): void => {
@@ -134,9 +141,9 @@ function build(tokens: Token[]): Node[] {
     else if (token.type === "fence" || token.type === "code_block") {
       const info = token.info.trim();
       if (info !== "") add(el("div", { class: "md-info" }, plain(info)));
-      add(el("pre", {}, el("code", {}, token.content)));
+      add(el("pre", {}, el("code", {}, readable(token.content))));
     } else if (token.type === "code_inline") {
-      add(el("code", {}, links.length > 0 ? plain(token.content) : token.content));
+      add(el("code", {}, readable(token.content)));
       for (const link of links) link.label += token.content;
     } else if (token.type === "softbreak") say("\n");
     else if (token.type === "hardbreak") add(el("br"));
@@ -193,7 +200,7 @@ export function markdown(text: string): () => Node[] {
   }
   return () =>
     tokens === undefined
-      ? [el("p", { class: "dim" }, "Too large or too deeply nested to format, so it is shown as plain text."), el("pre", {}, text)]
+      ? [el("p", { class: "dim" }, "Too large or too deeply nested to format, so it is shown as plain text."), el("pre", {}, readable(text))]
       : build(tokens);
 }
 

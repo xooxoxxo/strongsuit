@@ -309,6 +309,8 @@ dialog .wrong { color: var(--ss-error); }
 .member:hover { text-decoration: underline; text-underline-offset: 4px; }
 .box { display: block; max-height: 180px; overflow: auto; padding: 11px 10px; font: 400 13px/1.5 var(--ss-font-mono); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--tint); border-radius: 6px; }
 .note-text { white-space: pre-wrap; }
+/* What would run is shown in the order it is written: right-to-left letters can't move it around. */
+#review pre, .box { direction: ltr; unicode-bidi: bidi-override; }
 .block .note-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .section-head .link { gap: 6px; font-weight: 600; }
 textarea { display: block; width: 100%; min-height: 120px; margin-bottom: 8px; padding: 10px; resize: vertical; font: 400 15px/1.48 var(--ss-font-body); color: var(--ss-text); background: var(--tint); border: 1px solid var(--rule); border-radius: var(--ss-radius-control); }
