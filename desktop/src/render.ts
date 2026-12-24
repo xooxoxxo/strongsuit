@@ -5,6 +5,7 @@
 
 import { type Column, type Grid, type Kind, type Row } from "./grid";
 import { icon, type IconName } from "./icons";
+import { type Selection } from "./panel-state";
 import { patchChildren } from "./patch";
 
 type Attrs = Record<string, string | boolean | undefined>;
@@ -28,16 +29,22 @@ export interface View {
   descending: boolean | undefined;
   /** What to say when there is no row. */
   empty: "library" | "matches" | undefined;
+  /** What the panel has open, marked in the grid. */
+  picked?: Selection | undefined;
 }
 
-const KIND_WORDS: Record<Kind, string> = { skills: "Skill", commands: "Command", agents: "Agent", rules: "Rule", mcp: "MCP server" };
-const KIND_ICONS: Record<Kind, IconName> = { skills: "Skills", commands: "Commands", agents: "Agents", rules: "Rules", mcp: "MCP servers" };
+export const KIND_WORDS: Record<Kind, string> = { skills: "Skill", commands: "Command", agents: "Agent", rules: "Rule", mcp: "MCP server" };
+export const KIND_ICONS: Record<Kind, IconName> = { skills: "Skills", commands: "Commands", agents: "Agents", rules: "Rules", mcp: "MCP servers" };
 
 const cellRole = (role: string, cls: string, ...children: (Node | string)[]) => el("div", { role, class: cls }, ...children);
 
-function header(column: Column): HTMLElement {
-  const name = el("span", { class: "sn", title: column.name }, column.name);
-  const cell = cellRole("columnheader", column.readOnly ? "col locked" : "col");
+function header(column: Column, picked: boolean): HTMLElement {
+  const name = el(
+    "button",
+    { type: "button", class: "sn", title: column.name, "data-action": "suit", "data-suit": column.name, "aria-current": picked ? "true" : undefined },
+    column.name,
+  );
+  const cell = cellRole("columnheader", `col${column.readOnly ? " locked" : ""}${picked ? " picked" : ""}`);
   cell.setAttribute("data-key", column.name);
   if (column.readOnly) cell.append(icon("lock", 13), el("span", { class: "sr" }, "read-only"));
   if (column.state === "unavailable") cell.append(icon("warn", 13), el("span", { class: "sr" }, "could not load"));
@@ -87,7 +94,8 @@ function tick(row: Row, column: Column): HTMLElement {
   return cell;
 }
 
-function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
+function itemRow(row: Row, columns: Column[], small: boolean, picked: Selection | undefined): HTMLElement {
+  const open = picked?.type === "item" && picked.kind === row.kind && picked.name === row.name;
   const shown = row.kind === "commands" ? `/${row.name}` : row.name;
   const name = el("span", { class: row.kind === "commands" ? "nm mono" : "nm" }, shown);
   const button = el("button", {
@@ -98,6 +106,7 @@ function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
     "data-action": "item",
     "data-kind": row.kind,
     "data-name": row.name,
+    "aria-current": open ? "true" : undefined,
     "data-tip": row.description === undefined ? undefined : `${shown}\n${row.description}`,
     title: row.description === undefined ? row.name : undefined,
     "aria-label": [shown, KIND_WORDS[row.kind], row.available ? "not in the library yet" : "", row.description ?? ""].filter(Boolean).join(", "),
@@ -111,13 +120,21 @@ function itemRow(row: Row, columns: Column[], small: boolean): HTMLElement {
   } else {
     button.append(name);
   }
-  return el("div", { role: "row", class: "line data", "data-row": true, "data-key": `${row.kind}:${row.name}` }, cellRole("rowheader", "first", button), ...columns.map((c) => tick(row, c)));
+  return el("div", { role: "row", class: open ? "line data picked" : "line data", "data-row": true, "data-key": `${row.kind}:${row.name}` }, cellRole("rowheader", "first", button), ...columns.map((c) => tick(row, c)));
 }
 
-function headRow(columns: Column[], descending: boolean | undefined): HTMLElement {
+/** Arrows to the suit columns out of view. Hidden until the grid is wider than its frame. */
+function pan(): HTMLElement {
+  const arrow = (side: "left" | "right") =>
+    el("button", { type: "button", "data-action": "pan", "data-name": side, "aria-label": `Show suits to the ${side}` }, icon(side, 15));
+  return el("span", { class: "pan", hidden: true }, arrow("left"), arrow("right"));
+}
+
+function headRow(columns: Column[], view: View): HTMLElement {
+  const { descending, picked } = view;
   const said = descending === undefined ? "library order" : descending ? "name, Z to A" : "name, A to Z";
   const sort = el("button", { type: "button", class: "sort", "data-action": "sort", "aria-label": `Item, sorted by ${said}. Change order` }, "Item", icon("sort", 13));
-  return el("div", { role: "row", class: "line heads", "data-key": "heads" }, cellRole("columnheader", "first", sort), ...columns.map(header));
+  return el("div", { role: "row", class: "line heads", "data-key": "heads" }, cellRole("columnheader", "first", sort, pan()), ...columns.map((c) => header(c, picked?.type === "suit" && picked.name === c.name)));
 }
 
 function note(view: View, columns: Column[]): HTMLElement | undefined {
@@ -133,12 +150,12 @@ function note(view: View, columns: Column[]): HTMLElement | undefined {
 
 function sheet(grid: Grid, view: View): HTMLElement {
   const { columns } = grid;
-  const node = el("div", { role: "grid", "data-key": "sheet", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view.descending));
+  const node = el("div", { role: "grid", "data-key": "sheet", class: view.small ? "sheet small" : "sheet", "aria-label": "Items in each suit" }, headRow(columns, view));
   const extra = note(view, columns);
   if (extra !== undefined) node.append(el("div", { role: "row", "data-key": "note" }, cellRole("gridcell", "", extra)));
   // Without headings every row shares one group, so the shading still alternates.
   if (view.small) {
-    node.append(el("div", { role: "rowgroup", "data-key": "all" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true)))));
+    node.append(el("div", { role: "rowgroup", "data-key": "all" }, ...grid.groups.flatMap((g) => g.rows.map((row) => itemRow(row, columns, true, view.picked)))));
   }
   for (const group of view.small ? [] : grid.groups) {
     const body = el("div", { role: "rowgroup", class: "group", "data-key": group.title });
@@ -152,7 +169,7 @@ function sheet(grid: Grid, view: View): HTMLElement {
       icon(closed ? "right" : "down", 14),
     );
     body.append(el("div", { role: "row", class: "heading", "data-key": "heading" }, cellRole("gridcell", "", toggle)));
-    if (!closed) body.append(...group.rows.map((row) => itemRow(row, columns, false)));
+    if (!closed) body.append(...group.rows.map((row) => itemRow(row, columns, false, view.picked)));
     node.append(body);
   }
   node.style.setProperty("--suits", String(columns.length));

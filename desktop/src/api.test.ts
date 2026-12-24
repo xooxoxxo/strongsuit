@@ -96,3 +96,14 @@ describe("jobs", () => {
     expect(progress).not.toHaveBeenCalled();
   });
 });
+
+describe("a failed listen", () => {
+  it("is tried again by the next job", async () => {
+    invoke.mockResolvedValue(1);
+    listen.mockRejectedValueOnce(new Error("no events"));
+    await expect(api.startJob(["usage", "--refresh"])).rejects.toThrow("no events");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await api.startJob(["usage", "--refresh"])).toBe(1);
+    expect([...listeners.keys()].sort()).toEqual(["job-done", "job-progress"]);
+  });
+});

@@ -15,6 +15,13 @@ const PATHS = {
   warn: "M10.4 4.1a1.85 1.85 0 0 1 3.2 0l8.4 14.5A1.6 1.6 0 0 1 20.6 21H3.4A1.6 1.6 0 0 1 2 18.6Z M12 9v5 M12 17.5v.1",
   more: "M4.6 12h.2 M12 12h.2 M19.4 12h.2",
   sort: "M8 5v14 M4 9l4-4 4 4 M16 19V5 M12 15l4 4 4-4",
+  up: "M6 15l6-6 6 6",
+  left: "M15 5l-7 7 7 7",
+  back: "M20 12H4 M10 6l-6 6 6 6",
+  close: "M6 6l12 12 M18 6 6 18",
+  expand: "M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5 M4 4l6 6 M20 20l-6-6",
+  dock: "M3 4h18v16H3z M14 4v16",
+  suit: "M4 5l5-3 3 4 3-4 5 3-1 16H5z M8 3l4 10 4-10",
 } as const;
 
 export type IconName = keyof typeof PATHS;

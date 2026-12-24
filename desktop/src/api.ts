@@ -37,6 +37,10 @@ function jobEvent<T extends { id: number }>(name: string) {
         const run = handlers.get(payload.id);
         if (run) run(payload);
         else missed.set(payload.id, payload);
+      }).catch((e: unknown) => {
+        // A failure is not kept: the next job listens again.
+        listening = undefined;
+        throw e;
       })),
     on(id: number, run: (event: T) => void): void {
       handlers.set(id, run);

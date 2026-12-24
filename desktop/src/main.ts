@@ -10,6 +10,8 @@ import { onQuit, quit, setUnsaved } from "./api";
 import { askName, chooseDonor, confirmDelete, confirmForget, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
+import { nameAndKind, Panel } from "./panel";
+import { itemOrder, type Selection, suitOrder } from "./panel-state";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
 const $ = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
@@ -25,6 +27,8 @@ const newButton = $<HTMLButtonElement>("#new");
 const quitButton = $<HTMLButtonElement>("#quit");
 const inheritedKey = $<HTMLElement>("#from");
 const tip = $<HTMLElement>("#tip");
+const aside = $<HTMLElement>("#panel");
+const divider = $<HTMLElement>("#divider");
 
 const query: Query = { text: "", kind: "all", hideUnused: false };
 const closed = new Set<string>();
@@ -44,6 +48,65 @@ const status = new StatusLine((kind, text) => {
   statusArea.title = text;
   if (kind === "error") failure = text;
 });
+
+const panel = new Panel({
+  aside,
+  divider,
+  content: nameAndKind,
+  order: (type) => {
+    const grid = ledger.grid()!;
+    if (type === "suit") return { shown: suitOrder(grid), all: suitOrder(grid) };
+    const sorted = (g: Grid) => rowsByName(g, descending);
+    const small = isSmall(countItems(grid));
+    return {
+      shown: itemOrder(sorted(filterGrid(grid, query)), shownClosed(), small),
+      all: itemOrder(sorted(grid), new Set(), small),
+    };
+  },
+  changed: () => {
+    hideTip();
+    draw();
+  },
+  acted: () => status.clear(),
+  stepped: (to) => nameOf(to)?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+  leave: (from) => focusGrid(from),
+});
+
+/** The name in the grid that opens `at`, when it is drawn. */
+function nameOf(at: Selection): HTMLElement | undefined {
+  return [...scroller.querySelectorAll<HTMLElement>(`[data-action="${at.type}"]`)].find((n) =>
+    at.type === "suit" ? n.dataset.suit === at.name : n.dataset.kind === at.kind && n.dataset.name === at.name,
+  );
+}
+
+/** Focus on the name of `at`, or else on the grid's tab stop. */
+function focusGrid(at?: Selection): void {
+  const node = (at && nameOf(at)) ?? scroller.querySelector<HTMLElement>(`[data-nav][tabindex="0"]`) ?? newButton;
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function openPanel(at: Selection): void {
+  panel.open(at);
+  hideTip();
+  if (panel.covers) panel.focusBack();
+}
+
+/** A search shows its hits even in a group that was closed. */
+function shownClosed(): Set<string> {
+  return new Set(query.text.trim() === "" ? closed : []);
+}
+
+/** The arrows beside "Item" show while suit columns are out of view. */
+function drawPan(): void {
+  const pan = scroller.querySelector<HTMLElement>(".pan");
+  if (pan === null) return;
+  const most = scroller.scrollWidth - scroller.clientWidth;
+  pan.hidden = most <= 0;
+  const [left, right] = pan.querySelectorAll("button");
+  left?.setAttribute("aria-disabled", String(scroller.scrollLeft <= 1));
+  right?.setAttribute("aria-disabled", String(scroller.scrollLeft >= most - 1));
+}
 
 /** A dialog answered with more than a cancel is a user action too. */
 async function answered<T>(dialog: Promise<T>): Promise<T> {
@@ -66,6 +129,7 @@ const SLOW_SAVE_MS = 5000;
 /** A close or quit that came while edits were unsaved: save them, then quit. */
 async function saveAndQuit(): Promise<void> {
   if (saving) return;
+  panel.flush();
   status.clear();
   status.show("note", "Saving…");
   saving = newButton.disabled = true;
@@ -99,25 +163,30 @@ function drawHeader(grid: Grid, total: number, shown: number): void {
 function draw(): void {
   const grid = ledger.grid();
   if (grid === undefined) return drawFailure();
+  const inPanel = panel.holdsFocus();
+  const gone = panel.sync(grid) === "closed";
   const filtered = filterGrid(grid, query);
   const total = countItems(grid);
   const shown = countItems(filtered);
   drawHeader(grid, total, shown);
   const view = {
     small: isSmall(total),
-    // A search shows its hits even in a group that was closed.
-    closed: new Set(query.text.trim() === "" ? closed : []),
+    closed: shownClosed(),
+    picked: panel.selection,
     descending,
     empty: total === 0 ? ("library" as const) : shown === 0 ? ("matches" as const) : undefined,
   };
   const sorted = rowsByName(filtered, descending);
   // A read that changed nothing leaves the grid alone, so a click in progress is not lost.
-  const next = JSON.stringify([sorted, view.small, [...view.closed], descending, view.empty]);
-  if (next === drawn) return;
-  drawn = next;
-  renderGrid(scroller, sorted, view, stop);
-  tipAfterRedraw();
-  menuAfterRedraw(scroller);
+  const next = JSON.stringify([sorted, view.small, [...view.closed], descending, view.empty, view.picked]);
+  if (next !== drawn) {
+    drawn = next;
+    renderGrid(scroller, sorted, view, stop);
+    tipAfterRedraw();
+    menuAfterRedraw(scroller);
+  }
+  drawPan();
+  if (gone && inPanel) focusGrid();
 }
 
 /** Puts focus back on a button after a dialog. */
@@ -136,7 +205,12 @@ async function newSuit(): Promise<void> {
 async function renameSuit(from: string): Promise<void> {
   const to = await answered(askName(`Rename suit “${from}”`, "Rename", from));
   if (to === undefined) return focusControl("menu", from);
-  focusControl("menu", (await ledger.rename(from, to)) ? to : from);
+  // Saved under the old name first; an open panel then follows the new one.
+  panel.flush({ type: "suit", name: from });
+  panel.renaming(from, to);
+  const renamed = await ledger.rename(from, to);
+  if (!renamed) panel.renameFailed();
+  focusControl("menu", renamed ? to : from);
 }
 
 async function deleteSuit(name: string): Promise<void> {
@@ -208,7 +282,10 @@ scroller.addEventListener("focusin", (event) => {
   showTip(target);
 });
 scroller.addEventListener("focusout", hideTip);
-scroller.addEventListener("scroll", hideTip);
+scroller.addEventListener("scroll", () => {
+  hideTip();
+  drawPan();
+});
 
 // ---- input
 
@@ -225,6 +302,9 @@ scroller.addEventListener("keydown", (event) => {
   const next = lines[to.row]![to.col]!;
   next.focus({ preventScroll: true });
   next.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // An open panel follows up and down the names.
+  const { action, kind, name = "" } = next.dataset;
+  if (panel.selection && to.row !== row && action === "item") openPanel({ type: "item", kind: kind as Kind, name });
 });
 
 function onClick(event: Event): void {
@@ -237,7 +317,12 @@ function onClick(event: Event): void {
   if (action === "cell") {
     showTip(button);
     void ledger.click(suit, kind as Kind, name);
-  } else if (action === "item") showTip(button);
+  } else if (action === "item") openPanel({ type: "item", kind: kind as Kind, name });
+  else if (action === "suit") openPanel({ type: "suit", name: suit });
+  else if (action === "pan") {
+    const column = scroller.querySelector<HTMLElement>(".col")?.offsetWidth ?? 100;
+    scroller.scrollBy({ left: name === "left" ? -column : column });
+  }
   else if (action === "new") void newSuit();
   else if (action === "menu") suitMenu(button, suit);
   else if (action === "retry") void ledger.reload();
@@ -266,6 +351,13 @@ notice.addEventListener("click", () => {
 
 window.addEventListener("focus", () => void ledger.reload());
 
+window.addEventListener("resize", () => {
+  const before = scroller.contains(document.activeElement);
+  panel.render();
+  if (before && panel.covers) panel.focusBack();
+  drawPan();
+});
+
 function clearFilters(): void {
   search.value = query.text = "";
   hideUnused.checked = query.hideUnused = false;
@@ -291,6 +383,13 @@ kindSelect.addEventListener("change", () => {
 });
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.defaultPrevented) {
+    // A field, a dialog and the menu have their own use for it.
+    const own = (event.target as Element).closest(`textarea, select, input:not([type="checkbox"]), dialog, [role="menu"]`);
+    if (own === null) panel.escape();
+    return;
+  }
+  if (panel.covers) return;
   const typing = (event.target as Element).closest("input, select, textarea, dialog") !== null;
   if (event.key !== "/" || typing || event.metaKey || event.ctrlKey) return;
   event.preventDefault();
