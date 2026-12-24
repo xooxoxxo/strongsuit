@@ -17,6 +17,7 @@ export interface ListRow {
   state: "current" | "drifted" | "unreviewed" | "unavailable";
   extends: string[];
   readOnly: boolean;
+  description?: string;
 }
 
 export type Cell = "own" | "inherited" | "none";
@@ -42,6 +43,7 @@ export interface Column {
   busy?: boolean;
   /** The suits it extends, as its manifest lists them. */
   parents: string[];
+  description?: string;
 }
 
 export interface Group {
@@ -129,6 +131,7 @@ export function buildGrid(lib: LibraryJson, suits: ListRow[]): Grid {
       origin: s.origin,
       readOnly: s.readOnly,
       parents: s.extends,
+      ...(s.description === undefined ? {} : { description: s.description }),
     })),
     groups: GROUP_TITLES.map((title) => ({ title, rows: rows.get(title)! })).filter((g) => g.rows.length > 0),
   };

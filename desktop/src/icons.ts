@@ -24,6 +24,7 @@ const PATHS = {
   doc: "M6 3h8l5 5v13H6z M14 3v5h5 M9 13h7 M9 17h7",
   edit: "M4 20l4-1L19 8l-3-3L5 16z M14 7l3 3",
   trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5",
+  folder: "M3 6h6l2 2h10v11H3z",
   suit: "M4 5l5-3 3 4 3-4 5 3-1 16H5z M8 3l4 10 4-10",
 } as const;
 

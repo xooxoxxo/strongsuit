@@ -184,9 +184,7 @@ footer:has(#status:not(:empty)) #hint { display: none; }
 dialog { margin: auto; width: min(390px, calc(100vw - 32px)); max-height: 90vh; padding: 24px; color: var(--ss-text); background: var(--ss-panel-high); border: 1px solid #514832; border-radius: var(--ss-radius-panel); }
 dialog::backdrop { background: rgba(0, 0, 0, 0.66); }
 dialog h2 { margin-bottom: 12px; font-size: 22px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
-dialog p, dialog dl { margin: 10px 0; font: 400 15px/1.5 var(--ss-font-body); color: var(--ss-text-body); overflow-wrap: anywhere; }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; }
-dd { color: var(--ss-text); }
+dialog p { margin: 10px 0; font: 400 15px/1.5 var(--ss-font-body); color: var(--ss-text-body); overflow-wrap: anywhere; }
 dialog input { width: 100%; height: 36px; margin-top: 4px; padding: 0 10px; background: var(--ss-panel); border: 1px solid var(--line); border-radius: var(--ss-radius-control); }
 .wrong:empty { display: none; }
 dialog .wrong { color: var(--ss-error); }
@@ -349,3 +347,22 @@ textarea { display: block; width: 100%; min-height: 120px; margin-bottom: 8px; p
 .full .reader .md { font-size: 17px; }
 .full .reader .lead { font-size: 18px; }
 .md-info { margin: 10px 0 -6px; font: 400 12px var(--ss-font-mono); color: var(--muted); }
+
+/* ---- a suit in the panel ---- */
+
+.suit-state { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 9px; font-size: 13px; color: var(--muted); }
+.suit-state > * { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; }
+.suit-state .link { text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.suit-state .review { margin-left: auto; }
+.section-head h3 .n { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.block .user-text { white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.link.wide { width: 100%; min-height: 26px; }
+.entries { display: flex; flex-direction: column; }
+.entry { justify-content: space-between; gap: 10px; }
+.entry-name { min-width: 0; overflow-wrap: anywhere; }
+.sessions { list-style: none; }
+.session { padding: 3px 0 6px; }
+.session-top { display: flex; align-items: center; gap: 9px; }
+.session .folder { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.session p { margin-left: 25px; }
+.full .reader .entry { font-size: 16px; }

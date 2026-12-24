@@ -3,9 +3,7 @@
  * `alert`. Names from the CLI only reach the page as text.
  */
 
-import { type Column } from "./grid";
 import { el } from "./render";
-import { STATE_WORDS } from "./view";
 
 /** Shows a modal and resolves to the value of the button that closed it, `""` for none. */
 function modal(title: string, body: Node[], actions: HTMLButtonElement[], check?: () => boolean, dismiss = "Cancel"): Promise<string> {
@@ -69,18 +67,6 @@ export async function chooseDonor(target: string, server: string, donors: string
   const text = el("p", {}, `These suits define ${server}. Copy the entry into ${target} from:`);
   const choices = el("div", { class: "donors" }, ...donors.map((donor) => submit(donor, donor, "donor")));
   return (await modal(`Add MCP server “${server}”`, [text, choices], [])) || undefined;
-}
-
-export async function showDetails(column: Column, included: number): Promise<void> {
-  const facts: [string, string][] = [
-    ["Items", String(included)],
-    ["Extends", column.parents.join(", ") || "nothing"],
-    ["Came from", column.origin],
-    ["Review", STATE_WORDS[column.state]],
-    ["Editing", column.readOnly ? "read-only" : "allowed"],
-  ];
-  const list = el("dl", {}, ...facts.flatMap(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
-  await modal(column.name, [list], [], undefined, "Close");
 }
 
 interface OpenMenu {

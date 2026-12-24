@@ -339,7 +339,8 @@ export class Ledger implements Drafts {
       if (this.drafts.get(key) === draft) {
         const text = draft.text;
         try {
-          await suit(draft.args, text);
+          const answer = await suit(draft.args, text);
+          if (draft.args[0] === "describe") this.described(draft.args[1]!, (answer as { description?: string }).description);
           // Not one typed after this was discarded, and nothing newer than what was sent.
           if (this.drafts.get(key) === draft && draft.text === text) this.drafts.delete(key);
         } catch (e) {
@@ -354,6 +355,13 @@ export class Ledger implements Drafts {
       this.hooks.changed();
     });
     return ok;
+  }
+
+  /** A written description is shown at once: a save reads nothing again. */
+  private described(suitName: string, description: string | undefined): void {
+    if (this.base === undefined || description === undefined) return;
+    const columns = this.base.columns.map((c) => (c.name === suitName ? { ...c, description: description || undefined } : c));
+    this.base = { ...this.base, columns };
   }
 
   /** The drafts of a suit that was renamed (`to`) or deleted. */

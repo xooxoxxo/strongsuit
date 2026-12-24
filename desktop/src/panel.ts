@@ -61,6 +61,8 @@ export interface PanelContent {
   onLeave?(): void;
   /** The open suit has a new name. The content and what was typed in it stay. */
   onRename?(to: string): void;
+  /** The window has focus again: what changes outside the app is read again. */
+  refresh?(): void;
 }
 
 export type OpenContent = (host: PanelHost) => PanelContent;
@@ -73,12 +75,6 @@ function kindOf(grid: Grid, at: Selection): { word: string; icon: IconName } {
   if (rowOf(grid, at)?.available) return { word: "New skill", icon: "New skills" };
   return { word: KIND_WORDS[at.kind], icon: KIND_ICONS[at.kind] };
 }
-
-/** The content until there is one for the kind: nothing under the name but the kind. */
-export const nameAndKind: OpenContent = (host) => ({
-  lead: ({ grid }) => [el("p", { class: "lead" }, kindOf(grid, host.selection).word)],
-  body: () => [],
-});
 
 const WIDTH_KEY = "strongsuit.panelWidth";
 /** How far one arrow key moves the divider. */
@@ -178,6 +174,10 @@ export class Panel {
   flush(only?: Selection): void {
     if (only !== undefined && (only.type !== this.selection?.type || only.name !== this.selection.name)) return;
     this.content?.of.onLeave?.();
+  }
+
+  refresh(): void {
+    this.content?.of.refresh?.();
   }
 
   /** Draws the panel for this grid, following a rename and closing on a delete. */

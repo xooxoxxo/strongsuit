@@ -7,12 +7,13 @@ import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
 import { onQuit, openLink, quit, setUnsaved } from "./api";
-import { askName, chooseDonor, confirmDelete, confirmForget, confirmRemoveItem, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
+import { askName, chooseDonor, confirmDelete, confirmForget, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
 import { type InfoJson, itemContent } from "./item-panel";
-import { nameAndKind, Panel } from "./panel";
+import { Panel } from "./panel";
 import { itemOrder, type Selection, suitOrder } from "./panel-state";
+import { type SessionsJson, suitContent } from "./suit-panel";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
 const $ = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
@@ -113,10 +114,21 @@ const openItem = itemContent({
   },
 });
 
+/** The review screen is to come; until then this says where to review. */
+function openReview(suit: string): void {
+  status.clear();
+  status.show("note", `To review “${suit}”, run in a terminal: suit review ${suit}`);
+}
+
+const openSuit = suitContent({
+  sessions: (suit) => ledger.read(["sessions", "--suit", suit]) as Promise<SessionsJson>,
+  openReview,
+});
+
 const panel = new Panel({
   aside,
   divider,
-  content: (host) => (host.selection.type === "item" ? openItem(host) : nameAndKind(host)),
+  content: (host) => (host.selection.type === "item" ? openItem(host) : openSuit(host)),
   drafts: ledger,
   renamedTo: (name) => ledger.renamedTo(name),
   order: (type) => {
@@ -242,18 +254,15 @@ async function deleteSuit(name: string): Promise<void> {
   else focusControl("menu", name);
 }
 
-async function details(name: string): Promise<void> {
-  const grid = ledger.grid();
-  const column = grid?.columns.find((c) => c.name === name);
-  if (grid === undefined || column === undefined) return;
-  const included = grid.groups.reduce((sum, g) => sum + g.rows.filter((r) => r.cells[name] !== "none").length, 0);
-  await showDetails(column, included);
-  focusControl("menu", name);
+/** From a menu, which is gone: focus goes back to its button unless the panel covers it. */
+function showSuit(name: string, back: () => void): void {
+  openPanel({ type: "suit", name });
+  if (!panel.covers) back();
 }
 
 function suitMenu(button: HTMLButtonElement, name: string): void {
   const column = ledger.grid()?.columns.find((c) => c.name === name);
-  const items = [{ label: "Details…", run: () => void details(name) }];
+  const items = [{ label: "Details…", run: () => showSuit(name, () => focusControl("menu", name)) }];
   if (column !== undefined && !column.readOnly) {
     items.push(
       { label: "Rename…", run: () => (status.clear(), void renameSuit(name)) },
@@ -372,11 +381,14 @@ notice.addEventListener("click", () => {
   if (review === undefined) return;
   openMenu(
     notice,
-    review.suits.map((s) => ({ label: `${s.name}: ${s.why}`, run: () => void details(s.name) })),
+    review.suits.map((s) => ({ label: `${s.name}: ${s.why}`, run: () => showSuit(s.name, () => notice.focus()) })),
   );
 });
 
-window.addEventListener("focus", () => void ledger.reload());
+window.addEventListener("focus", () => {
+  void ledger.reload();
+  panel.refresh();
+});
 
 window.addEventListener("resize", () => {
   const before = scroller.contains(document.activeElement);
