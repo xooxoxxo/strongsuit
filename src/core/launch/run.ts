@@ -25,7 +25,7 @@ import { prepare, type PrepareResult } from "../prepare.js";
 import { escapeText } from "../review/plan.js";
 import { TomlSyntaxError } from "../toml.js";
 import { InsecureUrlError, resolveSecretEnv, sweepStaleSecretFiles, systemSecretReader, writeSecretFile } from "./secret-file.js";
-import { recordSession, removeSessionRecord, sessionById, sessionHome, type SessionRecord } from "./sessions.js";
+import { processStart, recordSession, removeSessionRecord, sessionById, sessionHome, type SessionRecord } from "./sessions.js";
 
 export interface LaunchOptions {
   spec: string;
@@ -285,7 +285,7 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
     const suitRevision = prior?.suitRevision ?? r.input.suit.hash;
     record = { id, suit: o.spec, harness: adapter.harness, cwd, launchedAt, artifactKey: r.compiled.key, suitRevision };
     if (adapter.nativeIdIn !== undefined && nativeId !== "") record.nativeId = nativeId;
-    recordSession({ ...record, pid: process.pid });
+    recordSession(withPid(record, process.pid));
     for (const l of bannerLines(r)) o.print(l);
     if (suitRevision !== r.input.suit.hash && adapter.changedSuitNote !== undefined) o.print(adapter.changedSuitNote(r.input.suit.resolved.id));
 
@@ -300,7 +300,7 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
     try {
       const code = await runChild(spawnInv, spawnImpl, guard, (pid) => {
         spawned = true;
-        recordSession({ ...record!, pid });
+        recordSession(withPid(record!, pid));
       });
       return { kind: "exited", code };
     } catch (err) {
@@ -320,9 +320,15 @@ export async function launchSuit(o: LaunchOptions, spawnImpl: typeof spawn = spa
       if (bound !== undefined) record.nativeId = bound;
       for (const l of adapter.afterExit?.(ctx) ?? []) o.print(l);
     }
-    // The pid is cleared once claude is gone.
-    if (record !== undefined) recordSession(record);
+    // The pid is cleared once claude is gone. A `suit rename` during the run stays.
+    if (record !== undefined) recordSession({ ...record, suit: sessionById(id)?.suit ?? record.suit });
   }
+}
+
+/** `record` naming process `pid` and when it started (left out when `ps` can't say). */
+function withPid(record: SessionRecord, pid: number): SessionRecord {
+  const pidStartedAt = processStart(pid);
+  return pidStartedAt === undefined ? { ...record, pid } : { ...record, pid, pidStartedAt };
 }
 
 /** Removes a new session's record and home: it never ran. */

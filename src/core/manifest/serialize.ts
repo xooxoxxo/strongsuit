@@ -22,7 +22,8 @@ function plainMap(m: Record<string, string>): Record<string, string> {
   return out;
 }
 
-function serializeMcp(entry: McpServerV2): Record<string, unknown> {
+/** The YAML-ready form of one MCP server, as in a suit's `mcp` map. */
+export function serializeMcp(entry: McpServerV2): Record<string, unknown> {
   if (entry.transport === "stdio") {
     const out: Record<string, unknown> = { type: "stdio", command: entry.command };
     if (entry.args.length > 0) out.args = [...entry.args];

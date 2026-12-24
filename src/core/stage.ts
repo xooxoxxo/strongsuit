@@ -253,7 +253,7 @@ class TokenInComponent extends Error {
 const TOKEN_GLOBAL = new RegExp(TOKEN_PATTERN.source, `${TOKEN_PATTERN.flags.replace("g", "")}g`);
 
 /** `text` with every token replaced by `<token>`: a path that names a token never reaches a message or the lock. */
-function redactTokens(text: string): string {
+export function redactTokens(text: string): string {
   return text.replace(TOKEN_GLOBAL, "<token>");
 }
 

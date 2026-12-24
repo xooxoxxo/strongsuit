@@ -16,6 +16,11 @@ export function userHome(): string {
   return os.homedir();
 }
 
+/** Claude Code's config dir: `CLAUDE_CONFIG_DIR` if set, else `~/.claude`. */
+export function claudeConfigDir(): string {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(userHome(), ".claude");
+}
+
 /** `p` as `~/…` when it is under the user's home; else unchanged. */
 export function homeShown(p: string): string {
   if (p === "~" || p.startsWith("~/")) return p;
