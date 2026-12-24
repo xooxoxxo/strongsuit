@@ -11,10 +11,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { stagingDir, strongsuitHome } from "../../src/core/home.js";
-import { recordLocalOrigin, recordRemoteOrigin } from "../../src/core/lock.js";
+import { commitSuitLock, readLockV2, recordLocalOrigin, recordRemoteOrigin } from "../../src/core/lock.js";
 import type { ReviewPlanJson } from "../../src/core/review/plan-json.js";
+import { planOfSnapshot } from "../../src/core/review/plan.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
-import { FIXTURE_SERVER_MJS, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
+import { loadSnapshot, publishSnapshot } from "../../src/core/snapshot.js";
+import { stageSuit } from "../../src/core/stage.js";
+import { treeHash, walkTree } from "../../src/core/tree.js";
+import { fakeResolver, FIXTURE_SERVER_MJS, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 useTempHome();
 beforeEach(() => {
@@ -151,6 +155,66 @@ describe("suit review --plan", () => {
     const p = await plan();
     expect(keys(p.leftOut)).toEqual(["mcp:one", "mcp:web"]);
     expect(p.raw).not.toContain(token);
+  });
+
+  /**
+   * Publishes and pins, for `s`, a snapshot holding `token` in an MCP server,
+   * an x-block and a skill file: one approved when less was recognised.
+   */
+  async function approvedWithToken(token: string): Promise<void> {
+    await reviewedLocal("s", "", {});
+    writeLibraryFile("skills", "a", { "SKILL.md": "body" });
+    writeSuit(
+      "s",
+      `version: 2\nname: s\nskills: [a]\nmcp:\n${server("one", ", env: {PLAIN: kept}")}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: kept}}\n` +
+        `x-codex:\n  shell_environment_policy: {set: {K: kept}}\n`,
+    );
+    const stage = await stageSuit("s", { kind: "library" }, "local", fakeResolver);
+    const manifest = JSON.parse(JSON.stringify(stage.manifest).replaceAll('"kept"', JSON.stringify(token))) as typeof stage.manifest;
+    const tree = stage.trees["skills:a"];
+    fs.writeFileSync(path.join(tree.root, "SKILL.md"), `use ${token} here`);
+    tree.entries = walkTree(tree.root);
+    tree.hash = treeHash(tree.entries);
+    const { hookIds, xHookIds, deps, inactive, sourceManifestHash } = stage;
+    const ref = publishSnapshot(stage, { manifest, hookIds, xHookIds, deps, inactive, sourceManifestHash }, ["skills:a"]);
+    const items = Object.fromEntries(
+      planOfSnapshot(loadSnapshot(ref)).map((i) => [i.key, { hash: i.hash, restriction: i.restriction, approvedAt: "2026-01-01T00:00:00Z", via: "prompt" as const }]),
+    );
+    const read = readLockV2();
+    if (read.state !== "ok") throw new Error("no lock");
+    const { revision, ...entry } = read.lock.suits.s;
+    commitSuitLock("s", revision, { ...entry, items, snapshot: ref });
+  }
+  const OLD = `ghp_${"z9Y8".repeat(9)}`;
+  const HOLDING = ["mcp:one", "mcp:web", "x:codex", "skills:a"];
+
+  it("redacts a literal secret in the previousText of a changed item", async () => {
+    await approvedWithToken(OLD);
+    writeLibraryFile("skills", "a", { "SKILL.md": "new body" });
+    writeSuit(
+      "s",
+      `version: 2\nname: s\nskills: [a]\nmcp:\n${server("one", ", env: {PLAIN: now}")}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: now}}\n` +
+        `x-codex:\n  shell_environment_policy: {set: {K: now}}\n`,
+    );
+    const p = await plan();
+    for (const key of HOLDING) {
+      expect(find(p, key)).toMatchObject({ change: "changed" });
+      expect(find(p, key).previousText, key).toMatch(/<redacted>|<token>/);
+    }
+    expect(p.raw).not.toContain(OLD);
+    expect(p.raw).not.toContain("z9Y8");
+  });
+
+  it("redacts a literal secret in the text of a removed item", async () => {
+    await approvedWithToken(OLD);
+    writeSuit("s", "version: 2\nname: s\n");
+    const p = await plan();
+    for (const key of HOLDING) {
+      expect(find(p, key)).toMatchObject({ change: "removed" });
+      expect(find(p, key).text, key).toMatch(/<redacted>|<token>/);
+    }
+    expect(p.raw).not.toContain(OLD);
+    expect(p.raw).not.toContain("z9Y8");
   });
 
   it("lists a removed item with what was approved, values shown", async () => {

@@ -7,8 +7,10 @@
  * `planStaged` is the one place the plan and its fingerprint are built, so an
  * answer can be checked against exactly what was listed.
  *
- * The texts are the terminal review's: env and header values are shown, and a
- * literal secret is already redacted in the stage.
+ * The texts are the terminal review's: env and header values are shown. A
+ * literal secret is already redacted in the stage; one in the approved
+ * snapshot (approved when less was recognised) is redacted here, in the text
+ * only. Hashes and the pending comparison stay on the real details.
  */
 
 import fs from "node:fs";
@@ -16,12 +18,13 @@ import path from "node:path";
 import { defaultResolver } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { lockFilePath } from "../home.js";
+import { findLiteralSecrets, redact, TOKEN_PATTERN } from "../manifest/secrets.js";
 import { LockUnreadableError, readLockV2, type LockRead, type SuitLock } from "../lock.js";
 import { discardStage, type Stage, type StagedTree } from "../stage.js";
 import { loadSuitDoc } from "../suits.js";
 import { isContent, type ItemState, type Pending } from "./decide.js";
-import { escapeText, type ItemType, type RiskClass } from "./plan.js";
-import { blockersOf, planAgainst, stageForReview, type ReviewSuitOptions } from "./review-suit.js";
+import { escapeText, planOfSnapshot, type ItemType, type RiskClass } from "./plan.js";
+import { blockersOf, planAgainst, stageForReview, type Previous, type ReviewSuitOptions } from "./review-suit.js";
 import { reviewState } from "./state.js";
 
 export interface PlanEntry {
@@ -70,8 +73,28 @@ function holdsScripts(t: StagedTree): boolean {
   });
 }
 
+/**
+ * What was approved, by key, with recognised literal secrets redacted: in the
+ * manifest as staging does it, and, for what a component file holds, by the
+ * token pattern staging refuses files with.
+ */
+function approvedDetails(previous: Previous): Map<string, string> {
+  const snap = previous.snap;
+  if (snap === undefined) return new Map();
+  const manifest = redact(snap.body.manifest, findLiteralSecrets(snap.body.manifest));
+  const tokens = new RegExp(TOKEN_PATTERN.source, `${TOKEN_PATTERN.flags.replace("g", "")}g`);
+  return new Map(planOfSnapshot({ ...snap, body: { ...snap.body, manifest } }).map((i) => [i.key, i.detail.replace(tokens, "<token>")]));
+}
+
 /** The entry for each pending item. */
-function entriesOf(stage: Stage, pending: Pending[]): PlanEntry[] {
+function entriesOf(stage: Stage, pending: Pending[], previous: Previous): PlanEntry[] {
+  const redacted = approvedDetails(previous);
+  /** The approved detail of `key` as it may be shown; never the unredacted one. */
+  const approved = (key: string): string => {
+    const found = redacted.get(key);
+    if (found === undefined) throw new Error(`${key}: the previous snapshot's detail can't be shown`);
+    return found;
+  };
   const lines = (s: string): string => s.split("\n").map(escapeText).join("\n");
   return pending.map((p) => {
     const { item, state } = p;
@@ -81,10 +104,11 @@ function entriesOf(stage: Stage, pending: Pending[]): PlanEntry[] {
       change: state,
       risk: item.risk,
       reason: item.reason,
-      text: lines(item.detail),
+      // A removed item's detail is what was approved, or `pendingFrom`'s "unknown" line.
+      text: lines(state === "removed" && previous.plan.get(item.key)?.detail === item.detail ? approved(item.key) : item.detail),
       optional: !(item.restriction || item.type === "manifest"),
     };
-    if (p.previousDetail !== undefined) e.previousText = lines(p.previousDetail);
+    if (p.previousDetail !== undefined) e.previousText = lines(approved(item.key));
     if (p.refusedBefore === true) e.refusedBefore = true;
     if (item.type === "file" && state !== "removed" && holdsScripts(stage.trees[item.key])) e.hasScripts = true;
     return e;
@@ -103,7 +127,7 @@ export function planStaged(stage: Stage, entry: SuitLock | undefined): Omit<Revi
   const leftOut = stage.inactive.filter((i) => !blocked.has(i.key)).map((i) => ({ key: i.key, reason: i.reason }));
   const auto = pending.map((p) => isContent(p, stage.origin));
 
-  const entries = entriesOf(stage, pending);
+  const entries = entriesOf(stage, pending, previous);
 
   // Everything listed, by hash: no warnings, no times.
   const fingerprint = sha256Hex(
