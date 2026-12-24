@@ -12,9 +12,11 @@
     "@fontsource/space-grotesk": "5.3.1",
     "@fontsource/space-mono": "5.3.1",
     "@fontsource/ubuntu-sans": "5.3.1",
-    "@tauri-apps/api": "2.13.0"
+    "@tauri-apps/api": "2.13.0",
+    "markdown-it": "14.3.4"
   },
   "devDependencies": {
+    "@types/markdown-it": "14.2.0",
     "typescript": "7.0.2",
     "vite": "8.4.4",
     "vitest": "4.1.12"

@@ -16,6 +16,25 @@ export class FakeNode {
     setProperty: (name: string, value: string) => this.setAttribute("style", `${name}: ${value};`),
   };
 
+  hidden = false;
+  readonly classList = {
+    toggle: (name: string, on: boolean) => {
+      const names = new Set((this.getAttribute("class") ?? "").split(" ").filter((n) => n !== ""));
+      if (on) names.add(name);
+      else names.delete(name);
+      this.setAttribute("class", [...names].join(" "));
+    },
+  };
+  get parentElement(): FakeNode | null {
+    return this.parent ?? null;
+  }
+  addEventListener(): void {}
+  /** Only the `[attribute="value"]` selector. */
+  querySelector(selector: string): FakeNode | null {
+    const [, name = "", value] = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector) ?? [];
+    return this.all().find((n) => n.getAttribute(name) === value) ?? null;
+  }
+
   constructor(readonly nodeName: string, data = "") {
     this.text = data;
   }
@@ -46,6 +65,21 @@ export class FakeNode {
   }
   removeAttribute(name: string): void {
     if (this.attrs.delete(name)) changes.push(this);
+  }
+
+  get dataset(): Record<string, string> {
+    const camel = (name: string) => name.slice(5).replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+    return Object.fromEntries([...this.attrs].filter(([n]) => n.startsWith("data-")).map(([n, v]) => [camel(n), v]));
+  }
+  /** Only the `[attribute]` selector. */
+  closest(selector: string): FakeNode | null {
+    return this.hasAttribute(selector.slice(1, -1)) ? this : (this.parent?.closest(selector) ?? null);
+  }
+
+  /** Set on the node that stands for the document. */
+  root = false;
+  get isConnected(): boolean {
+    return this.root || (this.parent?.isConnected ?? false);
   }
 
   get tabIndex(): number {

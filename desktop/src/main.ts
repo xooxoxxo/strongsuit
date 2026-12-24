@@ -6,10 +6,16 @@ import "@fontsource/space-mono/400.css";
 import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
-import { onQuit, quit, setUnsaved } from "./api";
-import { askName, chooseDonor, confirmDelete, confirmForget, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
+import { cancelJob, onJobDone, onJobProgress, onQuit, openLink, quit, setUnsaved, startJob, suit as run } from "./api";
+import { askName, chooseDonor, chooseSettings, confirmDelete, confirmLeaveReview, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
+import { type InfoJson, itemContent } from "./item-panel";
+import { Panel } from "./panel";
+import { itemOrder, type Selection, suitOrder } from "./panel-state";
+import { ReviewScreen } from "./review";
+import { type SessionsJson, suitContent } from "./suit-panel";
+import { Usage } from "./usage";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
 const $ = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
@@ -25,6 +31,11 @@ const newButton = $<HTMLButtonElement>("#new");
 const quitButton = $<HTMLButtonElement>("#quit");
 const inheritedKey = $<HTMLElement>("#from");
 const tip = $<HTMLElement>("#tip");
+const footer = $<HTMLElement>("footer");
+const strip = $<HTMLElement>("#strip");
+const aside = $<HTMLElement>("#panel");
+const divider = $<HTMLElement>("#divider");
+const reviewHost = $<HTMLElement>("#review");
 
 const query: Query = { text: "", kind: "all", hideUnused: false };
 const closed = new Set<string>();
@@ -45,6 +56,42 @@ const status = new StatusLine((kind, text) => {
   if (kind === "error") failure = text;
 });
 
+/** The name in the grid that opens `at`, when it is drawn. */
+function nameOf(at: Selection): HTMLElement | undefined {
+  return [...scroller.querySelectorAll<HTMLElement>(`[data-action="${at.type}"]`)].find((n) =>
+    at.type === "suit" ? n.dataset.suit === at.name : n.dataset.kind === at.kind && n.dataset.name === at.name,
+  );
+}
+
+/** Focus on the name of `at`, or else on the grid's tab stop. */
+function focusGrid(at?: Selection): void {
+  const node = (at && nameOf(at)) ?? scroller.querySelector<HTMLElement>(`[data-nav][tabindex="0"]`) ?? newButton;
+  node.focus({ preventScroll: true });
+  node.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function openPanel(at: Selection): void {
+  panel.open(at);
+  hideTip();
+  if (panel.covers) panel.focusBack();
+}
+
+/** A search shows its hits even in a group that was closed. */
+function shownClosed(): Set<string> {
+  return new Set(query.text.trim() === "" ? closed : []);
+}
+
+/** The arrows beside "Item" show while suit columns are out of view. */
+function drawPan(): void {
+  const pan = scroller.querySelector<HTMLElement>(".pan");
+  if (pan === null) return;
+  const most = scroller.scrollWidth - scroller.clientWidth;
+  pan.hidden = most <= 0;
+  const [left, right] = pan.querySelectorAll("button");
+  left?.setAttribute("aria-disabled", String(scroller.scrollLeft <= 1));
+  right?.setAttribute("aria-disabled", String(scroller.scrollLeft >= most - 1));
+}
+
 /** A dialog answered with more than a cancel is a user action too. */
 async function answered<T>(dialog: Promise<T>): Promise<T> {
   const answer = await dialog;
@@ -56,8 +103,102 @@ const ledger = new Ledger({
   changed: draw,
   status: (kind, text) => status.show(kind, text),
   chooseDonor: (...args) => answered(chooseDonor(...args)),
-  confirmForget: (...args) => answered(confirmForget(...args)),
+  chooseSettings: (...args) => answered(chooseSettings(...args)),
   unsaved: (any) => void setUnsaved(any),
+});
+
+const usage = new Usage({
+  // Not through the ledger: it must not wait for a write, or hold one up.
+  saved: () => run(["usage"]),
+  start: () => startJob(["usage", "--refresh"]),
+  progress: onJobProgress,
+  done: onJobDone,
+  changed: () => panel.render(),
+  now: () => Date.now(),
+});
+
+const openItem = itemContent({
+  read: (ref) => ledger.read(["info", ref]) as Promise<InfoJson>,
+  remove: (ref) => ledger.removeItem(ref),
+  confirmRemove: (word, name) => answered(confirmRemoveItem(word, name)),
+  openLink: (url) => {
+    status.clear();
+    openLink(url).catch((e: unknown) => status.show("error", String(e)));
+  },
+  usage: (kind, name) => usage.of(kind, name),
+});
+
+/** Where focus goes when the review screen is left. */
+let reviewBack: (() => void) | undefined;
+
+function showReview(open: boolean): void {
+  document.body.classList.toggle("reviewing", open);
+  reviewHost.hidden = !open;
+  placeStatus();
+}
+
+const review = new ReviewScreen(reviewHost, {
+  settled: () => ledger.idle(),
+  start: (suit) => startJob(["review", suit, "--plan"]),
+  progress: onJobProgress,
+  done: onJobDone,
+  cancel: cancelJob,
+  send: (suit, input) => ledger.answerReview(suit, input),
+  stateOf: (suit) => ledger.stateOf(suit),
+  now: () => performance.now(),
+  confirmLeave: () => answered(confirmLeaveReview()),
+  opened: () => showReview(true),
+  closed: () => {
+    showReview(false);
+    draw();
+    reviewBack?.();
+  },
+  sent: () => panel.refresh(),
+});
+for (const type of ["click", "keydown"]) reviewHost.addEventListener(type, (event) => review.on(event));
+
+function openReview(suit: string, back?: () => void): void {
+  const from = document.activeElement as HTMLElement | null;
+  reviewBack =
+    back ??
+    (() => {
+      if (from !== null && from !== document.body && from.isConnected) from.focus();
+      else if (panel.covers) panel.focusBack();
+      else focusGrid({ type: "suit", name: suit });
+    });
+  status.clear();
+  hideTip();
+  review.open(suit);
+}
+
+const openSuit = suitContent({
+  sessions: (suit) => ledger.read(["sessions", "--suit", suit]) as Promise<SessionsJson>,
+  openReview,
+});
+
+const panel = new Panel({
+  aside,
+  divider,
+  content: (host) => (host.selection.type === "item" ? openItem(host) : openSuit(host)),
+  drafts: ledger,
+  renamedTo: (name) => ledger.renamedTo(name),
+  order: (type) => {
+    const grid = ledger.grid()!;
+    if (type === "suit") return { shown: suitOrder(grid), all: suitOrder(grid) };
+    const sorted = (g: Grid) => rowsByName(g, descending);
+    const small = isSmall(countItems(grid));
+    return {
+      shown: itemOrder(sorted(filterGrid(grid, query)), shownClosed(), small),
+      all: itemOrder(sorted(grid), new Set(), small),
+    };
+  },
+  changed: () => {
+    hideTip();
+    draw();
+  },
+  acted: () => status.clear(),
+  stepped: (to) => nameOf(to)?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+  leave: (from) => focusGrid(from),
 });
 
 /** How long "Saving…" shows before it offers to quit without waiting. */
@@ -66,6 +207,7 @@ const SLOW_SAVE_MS = 5000;
 /** A close or quit that came while edits were unsaved: save them, then quit. */
 async function saveAndQuit(): Promise<void> {
   if (saving) return;
+  panel.flush();
   status.clear();
   status.show("note", "Saving…");
   saving = newButton.disabled = true;
@@ -96,28 +238,46 @@ function drawHeader(grid: Grid, total: number, shown: number): void {
   inheritedKey.textContent = inheritedLabel(grid);
 }
 
+/** In the full page and in a review the footer is out of sight: what it must say moves to a strip below. */
+function placeStatus(): void {
+  const to = review.isOpen || panel.covers ? strip : footer;
+  if (statusArea.parentElement === to) return;
+  const before = to === footer ? footer.querySelector(".key") : null;
+  to.insertBefore(statusArea, before);
+  to.insertBefore(quitButton, before);
+}
+
 function draw(): void {
   const grid = ledger.grid();
   if (grid === undefined) return drawFailure();
+  const inPanel = panel.holdsFocus();
+  const gone = panel.sync(grid) === "closed";
   const filtered = filterGrid(grid, query);
   const total = countItems(grid);
   const shown = countItems(filtered);
   drawHeader(grid, total, shown);
   const view = {
     small: isSmall(total),
-    // A search shows its hits even in a group that was closed.
-    closed: new Set(query.text.trim() === "" ? closed : []),
+    closed: shownClosed(),
+    picked: panel.selection,
     descending,
     empty: total === 0 ? ("library" as const) : shown === 0 ? ("matches" as const) : undefined,
   };
   const sorted = rowsByName(filtered, descending);
   // A read that changed nothing leaves the grid alone, so a click in progress is not lost.
-  const next = JSON.stringify([sorted, view.small, [...view.closed], descending, view.empty]);
-  if (next === drawn) return;
-  drawn = next;
-  renderGrid(scroller, sorted, view, stop);
-  tipAfterRedraw();
-  menuAfterRedraw(scroller);
+  const next = JSON.stringify([sorted, view.small, [...view.closed], descending, view.empty, view.picked]);
+  if (next !== drawn) {
+    drawn = next;
+    renderGrid(scroller, sorted, view, stop);
+    tipAfterRedraw();
+    menuAfterRedraw(scroller);
+    // After the first grid, so the count never holds it up.
+    usage.begin();
+  }
+  placeStatus();
+  drawPan();
+  review.render();
+  if (gone && inPanel && !review.isOpen) focusGrid();
 }
 
 /** Puts focus back on a button after a dialog. */
@@ -136,27 +296,31 @@ async function newSuit(): Promise<void> {
 async function renameSuit(from: string): Promise<void> {
   const to = await answered(askName(`Rename suit “${from}”`, "Rename", from));
   if (to === undefined) return focusControl("menu", from);
-  focusControl("menu", (await ledger.rename(from, to)) ? to : from);
+  // Saved under the old name first; an open panel then follows the new one.
+  panel.flush({ type: "suit", name: from });
+  const renamed = await ledger.rename(from, to);
+  focusControl("menu", renamed ? to : from);
 }
 
 async function deleteSuit(name: string): Promise<void> {
-  if (!(await answered(confirmDelete(name, ledger.onlyIn(name))))) return focusControl("menu", name);
+  if (!(await answered(confirmDelete(name)))) return focusControl("menu", name);
   if (await ledger.remove(name)) focusControl("new");
   else focusControl("menu", name);
 }
 
-async function details(name: string): Promise<void> {
-  const grid = ledger.grid();
-  const column = grid?.columns.find((c) => c.name === name);
-  if (grid === undefined || column === undefined) return;
-  const included = grid.groups.reduce((sum, g) => sum + g.rows.filter((r) => r.cells[name] !== "none").length, 0);
-  await showDetails(column, included);
-  focusControl("menu", name);
+/** From a menu, which is gone: focus goes back to its button unless the panel covers it. */
+function showSuit(name: string, back: () => void): void {
+  openPanel({ type: "suit", name });
+  if (!panel.covers) back();
 }
 
 function suitMenu(button: HTMLButtonElement, name: string): void {
   const column = ledger.grid()?.columns.find((c) => c.name === name);
-  const items = [{ label: "Details…", run: () => void details(name) }];
+  const items = [{ label: "Details…", run: () => showSuit(name, () => focusControl("menu", name)) }];
+  // The only way back to what was left out of an approved suit, besides its panel.
+  if (column !== undefined && column.state !== "unavailable") {
+    items.push({ label: "Review…", run: () => openReview(name, () => focusControl("menu", name)) });
+  }
   if (column !== undefined && !column.readOnly) {
     items.push(
       { label: "Rename…", run: () => (status.clear(), void renameSuit(name)) },
@@ -208,12 +372,19 @@ scroller.addEventListener("focusin", (event) => {
   showTip(target);
 });
 scroller.addEventListener("focusout", hideTip);
-scroller.addEventListener("scroll", hideTip);
+scroller.addEventListener("scroll", () => {
+  hideTip();
+  drawPan();
+});
 
 // ---- input
 
 scroller.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") return hideTip();
+  if (event.key === "Escape") {
+    // With a tooltip showing, Esc is spent on it.
+    if (!tip.hidden) event.preventDefault();
+    return hideTip();
+  }
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const from = (event.target as Element).closest<HTMLElement>("[data-nav]");
   if (from === null) return;
@@ -225,6 +396,9 @@ scroller.addEventListener("keydown", (event) => {
   const next = lines[to.row]![to.col]!;
   next.focus({ preventScroll: true });
   next.scrollIntoView({ block: "nearest", inline: "nearest" });
+  // An open panel follows up and down the names.
+  const { action, kind, name = "" } = next.dataset;
+  if (panel.selection && to.row !== row && action === "item") openPanel({ type: "item", kind: kind as Kind, name });
 });
 
 function onClick(event: Event): void {
@@ -237,7 +411,12 @@ function onClick(event: Event): void {
   if (action === "cell") {
     showTip(button);
     void ledger.click(suit, kind as Kind, name);
-  } else if (action === "item") showTip(button);
+  } else if (action === "item") openPanel({ type: "item", kind: kind as Kind, name });
+  else if (action === "suit") openPanel({ type: "suit", name: suit });
+  else if (action === "pan") {
+    const column = scroller.querySelector<HTMLElement>(".col")?.offsetWidth ?? 100;
+    scroller.scrollBy({ left: name === "left" ? -column : column });
+  }
   else if (action === "new") void newSuit();
   else if (action === "menu") suitMenu(button, suit);
   else if (action === "retry") void ledger.reload();
@@ -256,15 +435,34 @@ newButton.addEventListener("click", onClick);
 
 notice.addEventListener("click", () => {
   const grid = ledger.grid();
-  const review = grid === undefined ? undefined : reviewNotice(grid.columns);
-  if (review === undefined) return;
+  const pending = grid === undefined ? undefined : reviewNotice(grid.columns);
+  if (pending === undefined) return;
   openMenu(
     notice,
-    review.suits.map((s) => ({ label: `${s.name}: ${s.why}`, run: () => void details(s.name) })),
+    pending.suits.map((s) => ({
+      label: `${s.name}: ${s.why}`,
+      // A suit that could not load has nothing to review: its panel says what there is.
+      run: () =>
+        grid!.columns.find((c) => c.name === s.name)?.state === "unavailable"
+          ? showSuit(s.name, () => notice.focus())
+          : openReview(s.name, () => (notice.hidden ? focusGrid({ type: "suit", name: s.name }) : notice.focus())),
+    })),
   );
 });
 
-window.addEventListener("focus", () => void ledger.reload());
+window.addEventListener("focus", () => {
+  void ledger.reload();
+  panel.refresh();
+  usage.focus();
+});
+
+window.addEventListener("resize", () => {
+  const before = scroller.contains(document.activeElement);
+  panel.render();
+  placeStatus();
+  if (before && panel.covers) panel.focusBack();
+  drawPan();
+});
 
 function clearFilters(): void {
   search.value = query.text = "";
@@ -291,6 +489,18 @@ kindSelect.addEventListener("change", () => {
 });
 
 document.addEventListener("keydown", (event) => {
+  // The review screen has the window: the grid and panel keys are not for it.
+  if (review.isOpen) {
+    review.escapeKey(event);
+    return;
+  }
+  if (event.key === "Escape" && !event.defaultPrevented) {
+    // A field, a dialog and the menu have their own use for it.
+    const own = (event.target as Element).closest(`textarea, select, input:not([type="checkbox"]), dialog, [role="menu"]`);
+    if (own === null) panel.escape();
+    return;
+  }
+  if (panel.covers) return;
   const typing = (event.target as Element).closest("input, select, textarea, dialog") !== null;
   if (event.key !== "/" || typing || event.metaKey || event.ctrlKey) return;
   event.preventDefault();

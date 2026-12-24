@@ -43,7 +43,7 @@ const view: View = { small: false, closed: new Set(), descending: undefined, emp
 async function drawn() {
   const scroller = new FakeNode("MAIN");
   const draw = () => renderGrid(scroller as never, ledger.grid()!, view, undefined);
-  const ledger: Ledger = new Ledger({ changed: draw, status: () => {}, chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+  const ledger: Ledger = new Ledger({ changed: draw, status: () => {}, chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
   await ledger.reload();
   changes.length = 0;
   return { ledger, scroller };
@@ -140,5 +140,27 @@ describe("a redraw keeps what did not change", () => {
     await ledger.click("solo", "skills", "a");
     expect(fakeDocument.activeElement).toBe(button);
     expect(cell(scroller, "solo", "a")).toBe(button);
+  });
+});
+
+describe("what the panel has open", () => {
+  const draw = async (picked?: View["picked"]) => {
+    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, chooseSettings: async () => undefined, unsaved: () => {} });
+    await ledger.reload();
+    const scroller = new FakeNode("MAIN");
+    renderGrid(scroller as unknown as HTMLElement, ledger.grid()!, { small: false, closed: new Set(), descending: undefined, empty: undefined, picked }, undefined);
+    return scroller;
+  };
+  const marked = (root: FakeNode) => root.querySelectorAll("[aria-current]").map((n) => n.getAttribute("data-name") ?? n.getAttribute("data-suit"));
+
+  it("makes a suit's name a button of its own", async () => {
+    const names = (await draw()).querySelectorAll("[data-action]").filter((n) => n.getAttribute("data-action") === "suit");
+    expect(names.map((n) => [n.nodeName, n.getAttribute("data-suit")])).toEqual([["BUTTON", "base"], ["BUTTON", "solo"], ["BUTTON", "web"]]);
+  });
+
+  it("marks the item or the suit that is open, and no other", async () => {
+    expect(marked(await draw())).toEqual([]);
+    expect(marked(await draw({ type: "item", kind: "skills", name: "b" }))).toEqual(["b"]);
+    expect(marked(await draw({ type: "suit", name: "web" }))).toEqual(["web"]);
   });
 });

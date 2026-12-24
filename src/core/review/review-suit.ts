@@ -146,12 +146,15 @@ export function inactiveLines(list: { key: string; reason: string }[]): string[]
 export class RejectedRestrictionError extends Error {
   readonly keys: string[];
   readonly lines: string[];
+  /** Each refused key with why, both raw. */
+  readonly refused: { key: string; reason: string }[];
   constructor(refused: { key: string; reason: string }[]) {
     const lines = inactiveLines(refused);
     super(`suit refused; the lock and the previous snapshot are unchanged:\n  ${lines.join("\n  ")}`);
     this.name = "RejectedRestrictionError";
     this.keys = refused.map((r) => r.key);
     this.lines = lines;
+    this.refused = refused;
   }
 }
 
@@ -415,13 +418,13 @@ export interface Planned {
  * Plans `stage` and lists what is pending against `entry` (`pendingFrom`),
  * with the previous snapshot's details, and its permissions on a live
  * permissions change (D6). Shared by `reviewSuit` and `inspectSuit`.
- * `reconsiderRefused`: see `ReviewSuitOptions`.
+ * `reconsiderRefused`: see `ReviewSuitOptions`. `listLeftOut`: see `pendingFrom`.
  */
-export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconsiderRefused = false): Planned {
+export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconsiderRefused = false, listLeftOut = false): Planned {
   const items = buildPlan(stage);
   const held = stage.inactive.map((i) => i.key);
   const previous = previousOf(entry);
-  const pending = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused });
+  const pending = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused, listLeftOut });
   const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
   if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
   return { items, held, pending, previous };
@@ -636,7 +639,8 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
 
     // 3. Plan, and what is pending against the lock. Owners the stage holds
     // inactive are still listed: their pins are not removed.
-    const { items, held, pending, previous } = planAgainst(stage, entry, reconsider);
+    // An answered review asks for what it would publish again, as `--plan` lists it.
+    const { items, held, pending, previous } = planAgainst(stage, entry, reconsider, answer !== undefined);
     if (previous.warning !== undefined) warnings.push(previous.warning);
 
     // C10, and a refused restriction: refused before anything is decided.

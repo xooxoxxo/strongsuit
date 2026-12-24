@@ -3,9 +3,8 @@
  * `alert`. Names from the CLI only reach the page as text.
  */
 
-import { type Column } from "./grid";
+import type { Source } from "./actions";
 import { el } from "./render";
-import { STATE_WORDS } from "./view";
 
 /** Shows a modal and resolves to the value of the button that closed it, `""` for none. */
 function modal(title: string, body: Node[], actions: HTMLButtonElement[], check?: () => boolean, dismiss = "Cancel"): Promise<string> {
@@ -45,19 +44,19 @@ export async function askName(title: string, action: string, initial = ""): Prom
   return (await done) === "ok" ? input.value.trim() : undefined;
 }
 
-/** `servers` are the mcp servers whose only definition is in this suit. */
-export async function confirmDelete(name: string, servers: string[]): Promise<boolean> {
-  const body = [el("p", {}, "This removes the suit only. The library is not touched.")];
-  if (servers.length > 0) {
-    const lost = `No other suit defines these MCP servers, so their settings are deleted with it and can't be restored from the app: ${servers.join(", ")}.`;
-    body.push(el("p", {}, lost));
-  }
+export async function confirmDelete(name: string): Promise<boolean> {
+  const body = [el("p", {}, "This removes the suit only. Nothing is deleted from the library, and the suit’s MCP server settings are kept there.")];
   return (await modal(`Delete suit “${name}”?`, body, [submit("Delete", "ok", "danger")])) === "ok";
 }
 
-export async function confirmForget(target: string, server: string): Promise<boolean> {
-  const text = el("p", {}, `No other suit defines ${server}. Its server settings in ${target} will be deleted and can't be restored from the app.`);
-  return (await modal(`Delete the MCP server “${server}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";
+export async function confirmLeaveReview(): Promise<boolean> {
+  const body = [el("p", {}, "Your answers are not saved until you finish the review.")];
+  return (await modal("Leave this review?", body, [submit("Leave review", "ok", "danger")], undefined, "Keep reviewing")) === "ok";
+}
+
+export async function confirmRemoveItem(word: string, name: string): Promise<boolean> {
+  const text = "This deletes the library’s copy and can’t be undone from the app. If it is a link, only the link goes. Your note on it is kept.";
+  return (await modal(`Delete “${name}” from the library?`, [el("p", {}, `${word}. ${text}`)], [submit("Delete from library", "ok", "danger")])) === "ok";
 }
 
 export async function chooseDonor(target: string, server: string, donors: string[]): Promise<string | undefined> {
@@ -66,16 +65,14 @@ export async function chooseDonor(target: string, server: string, donors: string
   return (await modal(`Add MCP server “${server}”`, [text, choices], [])) || undefined;
 }
 
-export async function showDetails(column: Column, included: number): Promise<void> {
-  const facts: [string, string][] = [
-    ["Items", String(included)],
-    ["Extends", column.parents.join(", ") || "nothing"],
-    ["Came from", column.origin],
-    ["Review", STATE_WORDS[column.state]],
-    ["Editing", column.readOnly ? "read-only" : "allowed"],
-  ];
-  const list = el("dl", {}, ...facts.flatMap(([term, value]) => [el("dt", {}, term), el("dd", {}, value)]));
-  await modal(column.name, [list], [], undefined, "Close");
+/** Kept copies of `server` may be the settings `target` had before: they come first. */
+export async function chooseSettings(target: string, server: string, choices: Source[]): Promise<Source | undefined> {
+  const text = el("p", {}, `Settings for ${server} were kept in the library. Add it to ${target} with:`);
+  const label = ({ flag, name }: Source): string =>
+    flag === "--from" ? `The settings in ${name}` : name === server ? "The library’s copy" : `The kept copy “${name}”`;
+  const buttons = choices.map((choice, i) => submit(label(choice), String(i), "donor"));
+  const answer = await modal(`Add MCP server “${server}”`, [text, el("div", { class: "donors" }, ...buttons)], []);
+  return answer === "" ? undefined : choices[Number(answer)];
 }
 
 interface OpenMenu {

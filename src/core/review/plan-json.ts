@@ -40,6 +40,8 @@ export interface PlanEntry {
   /** False: a no ends the review (a restriction, or type `manifest`). */
   optional: boolean;
   refusedBefore?: true;
+  /** `new`: approved earlier, unchanged, but left out of what is published now. */
+  leftOutBefore?: true;
   /** A file item holding something that can run as a program. */
   hasScripts?: true;
 }
@@ -110,6 +112,7 @@ function entriesOf(stage: Stage, pending: Pending[], previous: Previous): PlanEn
     };
     if (p.previousDetail !== undefined) e.previousText = lines(approved(item.key));
     if (p.refusedBefore === true) e.refusedBefore = true;
+    if (p.leftOutBefore === true) e.leftOutBefore = true;
     if (item.type === "file" && state !== "removed" && holdsScripts(stage.trees[item.key])) e.hasScripts = true;
     return e;
   });
@@ -121,7 +124,7 @@ function entriesOf(stage: Stage, pending: Pending[], previous: Previous): PlanEn
  * caller: it is about other suits, and the fingerprint doesn't cover it.
  */
 export function planStaged(stage: Stage, entry: SuitLock | undefined): Omit<ReviewPlanJson, "parentsFirst"> {
-  const { items, pending, previous } = planAgainst(stage, entry, true);
+  const { items, pending, previous } = planAgainst(stage, entry, true, true);
   const blockers = blockersOf(stage, items, entry, true);
   const blocked = new Set(blockers.map((b) => b.key));
   const leftOut = stage.inactive.filter((i) => !blocked.has(i.key)).map((i) => ({ key: i.key, reason: i.reason }));

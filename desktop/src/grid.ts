@@ -6,7 +6,17 @@ export type Kind = FileKind | "mcp";
 /** `suit library --json`. */
 export interface LibraryJson {
   items: { kind: FileKind; name: string; description?: string; state: "library" | "available"; suits: string[] }[];
-  mcp: { name: string; suits: string[] }[];
+  mcp: McpServer[];
+}
+
+export interface McpServer {
+  name: string;
+  suits: string[];
+  inLibrary: boolean;
+  /** Former copies of it kept in the library. */
+  copies: { name: string; suit: string }[];
+  /** Why the library's file can't be read. */
+  error?: string;
 }
 
 /** One row of `suit list --json`. */
@@ -17,6 +27,7 @@ export interface ListRow {
   state: "current" | "drifted" | "unreviewed" | "unavailable";
   extends: string[];
   readOnly: boolean;
+  description?: string;
 }
 
 export type Cell = "own" | "inherited" | "none";
@@ -31,6 +42,8 @@ export interface Row {
   cells: Record<string, Cell>;
   /** Per inherited cell: the suit whose entry applies. */
   inheritedFrom: Record<string, string>;
+  /** Suits whose tick of it is being decided. */
+  pending?: string[];
 }
 
 export interface Column {
@@ -42,6 +55,7 @@ export interface Column {
   busy?: boolean;
   /** The suits it extends, as its manifest lists them. */
   parents: string[];
+  description?: string;
 }
 
 export interface Group {
@@ -129,6 +143,7 @@ export function buildGrid(lib: LibraryJson, suits: ListRow[]): Grid {
       origin: s.origin,
       readOnly: s.readOnly,
       parents: s.extends,
+      ...(s.description === undefined ? {} : { description: s.description }),
     })),
     groups: GROUP_TITLES.map((title) => ({ title, rows: rows.get(title)! })).filter((g) => g.rows.length > 0),
   };

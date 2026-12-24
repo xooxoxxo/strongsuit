@@ -124,13 +124,16 @@ const UNKNOWN_DETAIL = "(previous detail unknown)";
  * removal to approve: it was never part of the approved suit.
  * `reconsiderRefused` (`suit review`, ruling R29) lists an unchanged
  * refused item as `new` with `refusedBefore`, so a mistaken no can be undone.
+ * `listLeftOut` (`--plan` and `--answer`) lists an unchanged approved item the
+ * lock holds inactive as `new` with `leftOutBefore`: publishing it again is
+ * something the owner has to see.
  */
 export function pendingFrom(
   items: ReviewItemV2[],
   lock: SuitLock | undefined,
   held: Iterable<string> = [],
   previous: Map<string, ReviewItemV2> = new Map(),
-  opts: { reconsiderRefused?: boolean } = {},
+  opts: { reconsiderRefused?: boolean; listLeftOut?: boolean } = {},
 ): Pending[] {
   const pinned = lock?.items ?? {};
   const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(pinned, k);
@@ -139,6 +142,7 @@ export function pendingFrom(
     const p = previous.get(key);
     return p !== undefined && p.hash === pinned[key].hash ? p.detail : undefined;
   };
+  const leftOut = new Set(opts.listLeftOut === true ? lock?.inactive.map((i) => i.key) : []);
   const out: Pending[] = [];
   for (const item of items) {
     if (!has(item.key)) out.push({ item, state: "new" });
@@ -147,6 +151,8 @@ export function pendingFrom(
     } else if (pinned[item.key].hash !== item.hash) {
       const before = approved(item.key);
       out.push(before === undefined ? { item, state: "changed" } : { item, state: "changed", previousDetail: before });
+    } else if (leftOut.has(item.key) && pinned[item.key].via !== "refused") {
+      out.push({ item, state: "new", leftOutBefore: true });
     }
   }
   const live = new Set([...items.map((i) => i.key), ...held]);

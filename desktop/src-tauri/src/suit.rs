@@ -2,29 +2,102 @@
 //! strongsuit rules; everything it knows comes from the JSON `suit` prints.
 
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tauri::Manager;
 
-/// The only commands the frontend may run. `run`, `review` and `install` are
-/// not here: they start code or approve it, which stays in a terminal.
-const ALLOWED: [&str; 6] = ["library", "list", "edit", "new", "rename", "delete"];
-
 /// Set to a `suit` binary to use it instead of any other.
 const ENV_BIN: &str = "STRONGSUIT_SUIT_BIN";
 
-/// Commands that write. An old `suit` reads `new` as its legacy edit command,
-/// so these run only after [`check_compatible`].
-const MUTATING: [&str; 4] = ["edit", "new", "rename", "delete"];
-
 /// How long one `suit` call may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a review may take: it may fetch packages.
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Between SIGTERM and SIGKILL.
+pub const GRACE: Duration = Duration::from_secs(2);
+
+/// The most the frontend may pipe to `suit`.
+const MAX_INPUT: usize = 1024 * 1024;
+
+/// What one allowed command is.
+pub struct Shape {
+    /// Runs through `start_job`; every other command runs through `suit`.
+    pub job: bool,
+    /// Reads stdin, which is then required.
+    input: bool,
+    /// Writes. An old `suit` reads `new` as its legacy edit command, so these
+    /// run only after [`check_compatible`].
+    mutating: bool,
+    /// Its `changed` and `refused` documents are answers, not errors.
+    answer: bool,
+    pub limit: Option<Duration>,
+}
+
+/// The commands the frontend may run, by their whole shape: anything more or
+/// less than these words is refused. `run`, `install` and a review that asks or
+/// approves on its own are not here: they stay in a terminal.
+pub fn classify(args: &[String]) -> Result<Shape, SuitError> {
+    // A value that starts with '-' would be read as a flag.
+    let value = |v: &str| !v.is_empty() && !v.starts_with('-');
+    let item = |r: &str| {
+        r.split_once(':').is_some_and(|(kind, name)| {
+            ["skills", "commands", "agents", "rules", "mcp"].contains(&kind) && !name.is_empty()
+        })
+    };
+    let read = Shape {
+        job: false,
+        input: false,
+        mutating: false,
+        answer: false,
+        limit: Some(TIMEOUT),
+    };
+    let write = Shape {
+        mutating: true,
+        ..read
+    };
+    let text = Shape {
+        input: true,
+        ..write
+    };
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    Ok(match words.as_slice() {
+        ["library"] | ["list"] | ["usage"] | ["sessions"] => read,
+        ["sessions", "--suit", s] if value(s) => read,
+        ["info", r] if item(r) => read,
+        ["new" | "delete", s] if value(s) => write,
+        ["rename", a, b] if value(a) && value(b) => write,
+        ["library", "remove", r] if item(r) => write,
+        ["edit", s, "--add" | "--remove", r] if value(s) && item(r) => write,
+        ["edit", s, "--add", r, "--from" | "--copy", v] if value(s) && item(r) && value(v) => write,
+        ["note", r] if item(r) => text,
+        ["describe", s] if value(s) => text,
+        ["review", s, "--answer"] if value(s) => Shape {
+            answer: true,
+            limit: Some(REVIEW_TIMEOUT),
+            ..text
+        },
+        ["review", s, "--plan"] if value(s) => Shape {
+            job: true,
+            limit: Some(REVIEW_TIMEOUT),
+            ..read
+        },
+        ["usage", "--refresh"] => Shape {
+            job: true,
+            limit: None,
+            ..read
+        },
+        _ => return Err(SuitError::NotAllowed(format!("'suit {}'", words.join(" ")))),
+    })
+}
 
 #[derive(Debug)]
 pub enum SuitError {
@@ -35,6 +108,8 @@ pub enum SuitError {
     /// The installed `suit` is too old for this app; holds what it said.
     Outdated(String),
     Failed(String),
+    /// The user, or quitting, stopped it.
+    Cancelled,
 }
 
 impl std::fmt::Display for SuitError {
@@ -46,6 +121,7 @@ impl std::fmt::Display for SuitError {
                 "suit was not found{at}. Install strongsuit, or set \"suit\" to its path in the app's settings.json"
             ),
             SuitError::Cli(message) | SuitError::Failed(message) => f.write_str(message),
+            SuitError::Cancelled => f.write_str("cancelled"),
             SuitError::Outdated(said) => write!(
                 f,
                 "this suit is too old for the app; update strongsuit (suit said: {said})"
@@ -195,8 +271,82 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
     receive
 }
 
-/// Runs `bin args... --json` without a shell, and kills it after `timeout`.
-fn execute(bin: &Path, args: &[String], timeout: Duration) -> Result<Finished, SuitError> {
+/// Lets another thread stop a run. The run's process group is in `pgid` while
+/// there is one.
+#[derive(Default)]
+pub struct Control(Mutex<State>);
+
+#[derive(Default)]
+pub struct State {
+    pub cancelled: bool,
+    pub pgid: Option<u32>,
+}
+
+impl Control {
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Signals a whole process group: `suit` and what it started. A group that is
+/// already gone is not an error.
+pub fn signal_group(pgid: u32, signal: &str) {
+    let _ = Command::new("/bin/kill")
+        .args(["-s", signal, "--", &format!("-{pgid}")])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// `progress <read> <total>`, as `suit usage --refresh` prints it.
+fn progress_line(line: &[u8]) -> Option<(u64, u64)> {
+    let mut words = std::str::from_utf8(line).ok()?.split_whitespace();
+    if words.next()? != "progress" {
+        return None;
+    }
+    let read = words.next()?.parse().ok()?;
+    let total = words.next()?.parse().ok()?;
+    words.next().is_none().then_some((read, total))
+}
+
+/// [`drain`] for stderr: progress lines are sent as they come, and are not part
+/// of what is kept.
+fn drain_lines(
+    pipe: Option<impl Read + Send + 'static>,
+    progress: mpsc::Sender<(u64, u64)>,
+) -> mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        if let Some(pipe) = pipe {
+            let mut pipe = BufReader::new(pipe);
+            let mut line = Vec::new();
+            while pipe.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                match progress_line(&line) {
+                    Some(at) => drop(progress.send(at)),
+                    None => kept.extend_from_slice(&line),
+                }
+                line.clear();
+            }
+            // What was read before an error is still worth showing.
+            kept.extend_from_slice(&line);
+        }
+        let _ = send.send(kept);
+    });
+    receive
+}
+
+/// Runs `bin args... --json` without a shell, in a process group of its own.
+/// Past `limit`, or once `control` is cancelled, the group gets SIGTERM and
+/// after [`GRACE`] SIGKILL.
+fn execute(
+    bin: &Path,
+    args: &[String],
+    input: Option<&str>,
+    limit: Option<Duration>,
+    control: &Control,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<Finished, SuitError> {
     let failed = |e: std::io::Error| {
         if bin.exists() {
             SuitError::Failed(format!("could not run {}: {e}", bin.display()))
@@ -204,48 +354,95 @@ fn execute(bin: &Path, args: &[String], timeout: Duration) -> Result<Finished, S
             SuitError::NotFound(format!(" at {}", bin.display()))
         }
     };
-    let mut child = Command::new(bin)
-        .args(args)
-        .arg("--json")
-        .env("PATH", child_path(bin))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(failed)?;
+    let mut child = {
+        // Held over the spawn, so a cancel never misses the new group.
+        let mut state = control.state();
+        if state.cancelled {
+            return Err(SuitError::Cancelled);
+        }
+        let child = Command::new(bin)
+            .args(args)
+            .arg("--json")
+            .env("PATH", child_path(bin))
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(failed)?;
+        state.pgid = Some(child.id());
+        child
+    };
+    let pgid = child.id();
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
+        let input = input.as_bytes().to_vec();
+        // On a thread: `suit` may not read it all, or at all. Dropping the
+        // pipe ends its input.
+        std::thread::spawn(move || drop(pipe.write_all(&input)));
+    }
+    let (progress_send, progress) = mpsc::channel();
     let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stderr = drain_lines(child.stderr.take(), progress_send);
 
-    let deadline = Instant::now() + timeout;
-    let left = || deadline.saturating_duration_since(Instant::now());
+    let mut deadline = limit.map(|limit| Instant::now() + limit);
+    let (mut status, mut out, mut err) = (None, None, None);
     // A process that `suit` started can hold a pipe open after `suit` is gone,
     // so the reads have the same deadline, and are not joined.
-    let finished = loop {
-        if let Some(status) = child.try_wait().map_err(failed)? {
-            break stdout.recv_timeout(left()).ok().and_then(|stdout| {
-                let stderr = stderr.recv_timeout(left()).ok()?;
-                Some(Finished {
-                    status,
-                    stdout,
-                    stderr,
-                })
+    let stopped = loop {
+        if control.state().cancelled {
+            break SuitError::Cancelled;
+        }
+        if status.is_none() {
+            status = child.try_wait().map_err(failed)?;
+            // With no limit, the pipes still get one once `suit` has exited.
+            if status.is_some() && deadline.is_none() {
+                deadline = Some(Instant::now() + GRACE);
+            }
+        }
+        out = out.or_else(|| stdout.try_recv().ok());
+        err = err.or_else(|| stderr.try_recv().ok());
+        // After `err`: every progress line was sent before it.
+        for (read, total) in progress.try_iter() {
+            on_progress(read, total);
+        }
+        if let (Some(status), Some(_), Some(_)) = (status, &out, &err) {
+            control.state().pgid = None;
+            return Ok(Finished {
+                status,
+                stdout: out.unwrap_or_default(),
+                stderr: err.unwrap_or_default(),
             });
         }
-        if left().is_zero() {
-            break None;
+        if deadline.is_some_and(|at| Instant::now() >= at) {
+            break SuitError::Failed(format!(
+                "suit {} did not answer within {} seconds and was stopped",
+                args[0],
+                limit.unwrap_or(GRACE).as_secs_f32()
+            ));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        // A job with no limit can run for minutes: it is looked at less often.
+        std::thread::sleep(Duration::from_millis(if limit.is_none() { 50 } else { 10 }));
     };
-    finished.ok_or_else(|| {
-        // Both fail only when the child has already exited.
-        let _ = child.kill();
-        let _ = child.wait();
-        SuitError::Failed(format!(
-            "suit {} did not answer within {} seconds and was stopped",
-            args[0],
-            timeout.as_secs_f32()
-        ))
-    })
+
+    signal_group(pgid, "TERM");
+    // `try_wait` may have reaped `suit` already. Its group id is not handed out
+    // again while a member of the group is alive, which is when a signal has
+    // anyone to reach.
+    let kill_at = Instant::now() + GRACE;
+    while (out.is_none() || err.is_none()) && Instant::now() < kill_at {
+        out = out.or_else(|| stdout.try_recv().ok());
+        err = err.or_else(|| stderr.try_recv().ok());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    signal_group(pgid, "KILL");
+    control.state().pgid = None;
+    // Fails only when the child has already been waited for.
+    let _ = child.wait();
+    Err(stopped)
 }
 
 /// The start of what `suit` printed, for an error message.
@@ -253,10 +450,9 @@ fn snippet(text: &str) -> String {
     text.trim().chars().take(200).collect()
 }
 
-/// The one JSON value `suit` printed, or why there is none.
-fn call(bin: &Path, args: &[String], timeout: Duration) -> Result<Value, SuitError> {
-    let command = &args[0];
-    let output = execute(bin, args, timeout)?;
+/// The one JSON value `suit` printed, or why there is none. With `answer`,
+/// `changed` and `refused` are returned whatever the exit code.
+fn read_json(command: &str, output: Finished, answer: bool) -> Result<Value, SuitError> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let failed = || {
@@ -284,16 +480,31 @@ fn call(bin: &Path, args: &[String], timeout: Duration) -> Result<Value, SuitErr
         let message = value["message"].as_str().unwrap_or(&stderr);
         return Err(SuitError::Cli(message.to_string()));
     }
-    if !output.status.success() {
+    let answered = answer && (value["state"] == "changed" || value["state"] == "refused");
+    if !output.status.success() && !answered {
         return Err(failed());
     }
     Ok(value)
 }
 
+fn call(
+    bin: &Path,
+    args: &[String],
+    input: Option<&str>,
+    timeout: Duration,
+    answer: bool,
+) -> Result<Value, SuitError> {
+    let control = Control::default();
+    let output = execute(bin, args, input, Some(timeout), &control, &mut |_, _| {})?;
+    read_json(&args[0], output, answer)
+}
+
 /// `library --json` changes nothing and only a `suit` new enough for this app
 /// answers it.
-fn check_compatible(bin: &Path, timeout: Duration) -> Result<(), SuitError> {
-    let library = call(bin, &["library".to_string()], timeout)?;
+fn check_compatible(bin: &Path, control: &Control) -> Result<(), SuitError> {
+    let args = ["library".to_string()];
+    let output = execute(bin, &args, None, Some(TIMEOUT), control, &mut |_, _| {})?;
+    let library = read_json(&args[0], output, false)?;
     if library["items"].is_array() {
         Ok(())
     } else {
@@ -301,37 +512,77 @@ fn check_compatible(bin: &Path, timeout: Duration) -> Result<(), SuitError> {
     }
 }
 
-/// Runs an allowlisted command and returns the one JSON value it prints.
-pub fn run_suit(bin: &Path, args: &[String]) -> Result<Value, SuitError> {
-    run_suit_within(bin, args, TIMEOUT)
+/// Runs an allowlisted command that is not a job, with `input` on its stdin,
+/// and returns the one JSON value it prints.
+pub fn run_suit(bin: &Path, args: &[String], input: Option<&str>) -> Result<Value, SuitError> {
+    let shape = classify(args)?;
+    let command = &args[0];
+    if shape.job {
+        return Err(SuitError::NotAllowed(format!(
+            "'suit {}' outside a job",
+            args.join(" ")
+        )));
+    }
+    match input {
+        None if shape.input => {
+            return Err(SuitError::NotAllowed(format!(
+                "'suit {command}' without input"
+            )))
+        }
+        Some(_) if !shape.input => {
+            return Err(SuitError::NotAllowed(format!(
+                "'suit {command}' with input"
+            )))
+        }
+        Some(input) if input.len() > MAX_INPUT => {
+            return Err(SuitError::Failed("the input is over 1 MiB".to_string()))
+        }
+        _ => {}
+    }
+    if shape.mutating {
+        check_compatible(bin, &Control::default())?;
+    }
+    call(
+        bin,
+        args,
+        input,
+        shape.limit.unwrap_or(TIMEOUT),
+        shape.answer,
+    )
 }
 
-/// [`run_suit`] with its own limit for each `suit` process.
-pub fn run_suit_within(bin: &Path, args: &[String], timeout: Duration) -> Result<Value, SuitError> {
-    let command = args.first().map(String::as_str).unwrap_or_default();
-    if !ALLOWED.contains(&command) {
-        return Err(SuitError::NotAllowed(format!("'suit {command}'")));
-    }
-    // After `--`, suit would not read the `--json` added to the arguments.
-    if args.iter().any(|a| a == "--") {
-        return Err(SuitError::NotAllowed("a '--' argument".to_string()));
-    }
-    if MUTATING.contains(&command) {
-        check_compatible(bin, timeout)?;
-    }
-    call(bin, args, timeout)
+/// Runs a job's command: [`classify`] has already said it is one.
+pub fn run_job(
+    bin: &Path,
+    args: &[String],
+    limit: Option<Duration>,
+    control: &Control,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<Value, SuitError> {
+    check_compatible(bin, control)?;
+    let output = execute(bin, args, None, limit, control, on_progress)?;
+    read_json(&args[0], output, false)
+}
+
+/// The `suit` chosen by the settings in `config_dir`, or else found.
+pub fn resolve(config_dir: Option<&Path>) -> Result<PathBuf, SuitError> {
+    let setting = match config_dir {
+        Some(dir) => setting_from(dir)?,
+        None => None,
+    };
+    find_suit(setting.as_deref())
 }
 
 #[tauri::command]
-pub async fn suit(app: tauri::AppHandle, args: Vec<String>) -> Result<Value, String> {
+pub async fn suit(
+    app: tauri::AppHandle,
+    args: Vec<String>,
+    input: Option<String>,
+) -> Result<Value, String> {
     let config_dir = app.path().app_config_dir().ok();
     // The child process blocks: keep it off the async runtime's threads.
     tauri::async_runtime::spawn_blocking(move || {
-        let setting = match config_dir.as_deref() {
-            Some(dir) => setting_from(dir)?,
-            None => None,
-        };
-        run_suit(&find_suit(setting.as_deref())?, &args)
+        run_suit(&resolve(config_dir.as_deref())?, &args, input.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -349,9 +600,17 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-suit.sh")
     }
 
+    fn words(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
     fn run(args: &[&str]) -> Result<serde_json::Value, SuitError> {
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        run_suit(&fake(), &args)
+        run_suit(&fake(), &words(args), None)
+    }
+
+    /// Past the allowlist: for what the fake only does when asked by a flag.
+    fn raw(args: &[&str], timeout: Duration) -> Result<Value, SuitError> {
+        call(&fake(), &words(args), None, timeout, false)
     }
 
     /// A fresh directory under the system temp dir, removed on drop.
@@ -380,8 +639,95 @@ mod tests {
     }
 
     #[test]
-    fn refuses_commands_outside_the_allowlist() {
-        for args in [&["run"][..], &["install"], &[]] {
+    fn allows_every_shape_the_app_uses() {
+        for args in [
+            "library",
+            "list",
+            "edit s --add skills:a",
+            "edit s --remove mcp:a",
+            "edit s --add mcp:a --from other",
+            "edit s --add mcp:a --copy a-from-s",
+            "new s",
+            "rename a b",
+            "delete s",
+            "library remove commands:a",
+            "info agents:a",
+            "note rules:a",
+            "describe s",
+            "sessions",
+            "sessions --suit s",
+            "usage",
+            "usage --refresh",
+            "review s --plan",
+            "review s --answer",
+        ] {
+            let args: Vec<&str> = args.split(' ').collect();
+            assert!(classify(&words(&args)).is_ok(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_every_other_shape() {
+        for args in [
+            "",
+            "run s",
+            "install x",
+            "review",
+            "review s",
+            "review --plan",
+            "review s --yes",
+            "review s --update",
+            "review s --plan --yes",
+            "review s --answer --yes",
+            "review s --plan --allow-young-deps",
+            "review s --allow-young-deps",
+            "usage --refresh --x",
+            "usage x",
+            "library x",
+            "library remove",
+            "library remove skills:a skills:b",
+            "list --project",
+            "info a",
+            "info hooks:a",
+            "info skills:",
+            "note skills:a x",
+            "describe s x",
+            "describe -s",
+            "new --skills",
+            "new s --skills a",
+            "rename a -b",
+            "delete s --yes",
+            "delete -h",
+            "sessions --suit",
+            "sessions --suit -x",
+            "sessions s",
+            "edit s",
+            "edit s --add -x",
+            "edit s --add a",
+            "edit s --add skills:a --add skills:b",
+            "edit s --add skills:a --yes",
+            "edit s --remove mcp:a --from x",
+            "edit s --remove mcp:a --copy x",
+            "edit s --add mcp:a --from -x",
+            "edit s --add mcp:a --from x --copy y",
+            "edit s --from x --add mcp:a",
+            "--version",
+        ] {
+            let args: Vec<&str> = args.split(' ').filter(|a| !a.is_empty()).collect();
+            assert!(
+                matches!(run(&args), Err(SuitError::NotAllowed(_))),
+                "{args:?}"
+            );
+        }
+        assert!(matches!(
+            run(&["delete", ""]),
+            Err(SuitError::NotAllowed(_))
+        ));
+    }
+
+    #[test]
+    fn jobs_and_calls_do_not_cross() {
+        for args in [&["usage", "--refresh"][..], &["review", "s", "--plan"]] {
             assert!(
                 matches!(run(args), Err(SuitError::NotAllowed(_))),
                 "{args:?}"
@@ -390,11 +736,68 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_double_dash_argument() {
-        assert!(matches!(
-            run(&["list", "--"]),
-            Err(SuitError::NotAllowed(_))
-        ));
+    fn input_reaches_stdin_of_the_commands_that_take_it() {
+        for args in [
+            &["note", "skills:a"][..],
+            &["describe", "s"],
+            &["review", "s", "--answer"],
+        ] {
+            let value = run_suit(&fake(), &words(args), Some("two\nlines")).unwrap();
+            assert_eq!(value["stdin"], "two lines", "{args:?}");
+        }
+        // Empty is how a note is removed.
+        let value = run_suit(&fake(), &words(&["describe", "s"]), Some("")).unwrap();
+        assert_eq!(value["stdin"], "");
+    }
+
+    #[test]
+    fn input_is_required_there_and_refused_elsewhere() {
+        for args in [
+            &["note", "skills:a"][..],
+            &["describe", "s"],
+            &["review", "s", "--answer"],
+        ] {
+            let err = run_suit(&fake(), &words(args), None).unwrap_err();
+            assert!(matches!(err, SuitError::NotAllowed(_)), "{args:?}: {err:?}");
+        }
+        let err = run_suit(&fake(), &words(&["list"]), Some("x")).unwrap_err();
+        assert!(matches!(err, SuitError::NotAllowed(_)), "{err:?}");
+    }
+
+    #[test]
+    fn input_over_the_cap_is_refused_before_anything_runs() {
+        let current = Logged::new("fake-suit.sh", "cap");
+        let big = "a".repeat(1024 * 1024 + 1);
+        let err = run_suit(&current.bin, &words(&["describe", "s"]), Some(&big)).unwrap_err();
+        assert!(err.to_string().contains("1 MiB"), "{err}");
+        assert!(current.calls().is_empty());
+    }
+
+    #[test]
+    fn input_larger_than_a_pipe_does_not_block_a_command_that_ignores_it() {
+        let big = "a".repeat(1024 * 1024);
+        let args = words(&["note", "skills:ignores"]);
+        let value = run_suit(&fake(), &args, Some(&big)).unwrap();
+        assert_eq!(value["state"], "ok");
+    }
+
+    #[test]
+    fn changed_and_refused_answers_are_values() {
+        for (suit, state) in [("changed", "changed"), ("refused", "refused")] {
+            let args = words(&["review", suit, "--answer"]);
+            let value = run_suit(&fake(), &args, Some("{}")).unwrap();
+            assert_eq!(value["state"], state);
+        }
+        let args = words(&["review", "broken", "--answer"]);
+        let err = run_suit(&fake(), &args, Some("{}")).unwrap_err();
+        assert!(matches!(err, SuitError::Cli(_)), "{err:?}");
+    }
+
+    #[test]
+    fn the_session_id_is_passed_through() {
+        std::env::set_var("STRONGSUIT_SESSION_ID", "abc");
+        let value = raw(&["list", "--session"], Duration::from_secs(20)).unwrap();
+        assert_eq!(value["session"], "abc");
     }
 
     #[test]
@@ -420,7 +823,9 @@ mod tests {
 
     #[test]
     fn other_failures_carry_stderr() {
-        let message = run(&["edit", "x"]).unwrap_err().to_string();
+        let message = run(&["edit", "x", "--add", "skills:a"])
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("node: No such file"), "{message}");
         assert!(!message.contains("update strongsuit"), "{message}");
     }
@@ -428,7 +833,7 @@ mod tests {
     #[test]
     fn missing_binary_is_a_clear_error() {
         let gone = Path::new("/nonexistent/suit");
-        let run_err = run_suit(gone, &["list".to_string()])
+        let run_err = run_suit(gone, &words(&["list"]), None)
             .unwrap_err()
             .to_string();
         assert!(run_err.contains("suit was not found"), "{run_err}");
@@ -438,7 +843,7 @@ mod tests {
 
     #[test]
     fn child_path_holds_the_binary_dir_and_the_search_dirs() {
-        let path = run(&["list", "--show-path"]).unwrap()["path"]
+        let path = raw(&["list", "--show-path"], Duration::from_secs(20)).unwrap()["path"]
             .as_str()
             .unwrap()
             .to_string();
@@ -565,8 +970,8 @@ mod tests {
         }
 
         fn run(&self, args: &[&str]) -> Result<Value, SuitError> {
-            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-            run_suit(&self.bin, &args)
+            let takes_input = ["note", "describe"].contains(&args[0]) || args.contains(&"--answer");
+            run_suit(&self.bin, &words(args), takes_input.then_some(""))
         }
 
         fn calls(&self) -> Vec<String> {
@@ -593,14 +998,18 @@ mod tests {
         let old = Logged::new("fake-old-suit.sh", "old-write");
         for args in [
             &["new", "x"][..],
-            &["edit", "x"],
+            &["edit", "x", "--add", "skills:a"],
             &["rename", "a", "b"],
             &["delete", "x"],
+            &["library", "remove", "skills:a"],
+            &["note", "skills:a"],
+            &["describe", "x"],
+            &["review", "x", "--answer"],
         ] {
             let err = old.run(args).unwrap_err();
             assert!(matches!(err, SuitError::Outdated(_)), "{args:?}: {err:?}");
         }
-        assert_eq!(old.calls(), vec!["library --json"; 4]);
+        assert_eq!(old.calls(), vec!["library --json"; 8]);
     }
 
     #[test]
@@ -628,8 +1037,7 @@ mod tests {
     #[test]
     fn a_hung_suit_is_killed() {
         let started = std::time::Instant::now();
-        let args = ["list".to_string(), "--hang".to_string()];
-        let message = run_suit_within(&fake(), &args, Duration::from_millis(300))
+        let message = raw(&["list", "--hang"], Duration::from_millis(300))
             .unwrap_err()
             .to_string();
         assert!(message.contains("did not answer"), "{message}");
@@ -638,8 +1046,7 @@ mod tests {
 
     #[test]
     fn output_larger_than_a_pipe_does_not_deadlock() {
-        let args = ["list".to_string(), "--big".to_string()];
-        let value = run_suit_within(&fake(), &args, Duration::from_secs(20)).unwrap();
+        let value = raw(&["list", "--big"], Duration::from_secs(20)).unwrap();
         assert_eq!(value["big"].as_str().unwrap().len(), 300000);
     }
 }

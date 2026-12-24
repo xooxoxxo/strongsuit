@@ -18,7 +18,7 @@ const lib: LibraryJson = {
     { kind: "skills", name: "Atlas", state: "library", suits: ["other"] },
     { kind: "skills", name: "loose", state: "available", suits: [] },
   ],
-  mcp: [{ name: "db", suits: [] }],
+  mcp: [{ name: "db", suits: [], inLibrary: true, copies: [] }],
 };
 const suits = [suit("base"), suit("other"), suit("web", { extends: ["base"] })];
 
