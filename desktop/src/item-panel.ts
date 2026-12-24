@@ -8,6 +8,7 @@ import { icon } from "./icons";
 import { markdown, plain } from "./markdown";
 import { type OpenContent, type PanelHost, type PanelView } from "./panel";
 import { el, KIND_WORDS } from "./render";
+import { lastUsed, trend, type UsageItem, type UsageNow } from "./usage";
 
 /** `suit info <kind:name> --json`, as far as the panel reads it. */
 export interface InfoJson {
@@ -42,6 +43,8 @@ export interface ItemDeps {
   remove(ref: string): Promise<boolean>;
   confirmRemove(word: string, name: string): Promise<boolean>;
   openLink(url: string): void;
+  /** What is counted now; a change redraws the panel. */
+  usage(kind: Kind, name: string): UsageNow;
 }
 
 /** How long after the last key a note is written. */
@@ -55,6 +58,54 @@ const size = (bytes: number): string =>
 function block(key: string, title: string, children: (Node | string)[], action?: Node): HTMLElement {
   const head = el("div", { class: "section-head" }, el("h3", {}, title), ...(action === undefined ? [] : [action]));
   return el("section", { class: "block", "data-key": key }, head, ...children);
+}
+
+const number = (n: number): string => n.toLocaleString("en-US");
+
+/** One bar for each of the last 30 days, the busiest one full height. */
+function chart(days: [string, number][], today: Date): SVGSVGElement {
+  const uses = trend(days, today);
+  const most = Math.max(1, ...uses);
+  const make = (tag: string, attrs: Record<string, string | number>) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+    return node;
+  };
+  const svg = make("svg", {
+    class: "chart",
+    viewBox: "0 0 296 55",
+    preserveAspectRatio: "none",
+    role: "img",
+    "aria-label": `Uses on each of the last 30 days, oldest first: ${uses.join(", ")}`,
+  }) as SVGSVGElement;
+  uses.forEach((n, i) => {
+    const height = n === 0 ? 2 : Math.max(4, Math.round((n / most) * 52));
+    svg.append(make("rect", { x: i * 10, y: 54 - height, width: 6, height, rx: 1.5, fill: "currentColor", opacity: n === 0 ? 0.24 : 0.92 }));
+  });
+  return svg;
+}
+
+function numbers(item: UsageItem): Node[] {
+  const today = new Date();
+  const stat = (value: string, label: string) => el("span", { "data-key": label }, el("strong", {}, value), label);
+  const stats = [stat(number(item.uses), "Times used"), stat(lastUsed(item.lastUsed, today), "Last used")];
+  if (item.outputTokens !== undefined) stats.push(stat(number(item.outputTokens), "Output tokens"));
+  return [
+    el("div", { class: "stats" }, ...stats),
+    el("p", { class: "dim" }, `${number(item.usesInSuits)} of ${number(item.uses)} in suits`),
+    chart(item.days, today),
+    el("div", { class: "axis" }, el("span", {}, "30 days ago"), el("span", {}, "Today")),
+  ];
+}
+
+function usageBlock(kind: Kind, now: () => UsageNow): HTMLElement {
+  if (kind === "rules") return block("usage", "Usage", [el("p", { class: "dim" }, "Rules are always on; use is not recorded")]);
+  const { item, counted, counting } = now();
+  const none = counted ? "No uses found." : counting === undefined ? "Not counted yet." : undefined;
+  const nodes: Node[] = item !== undefined ? numbers(item) : none === undefined ? [] : [el("p", {}, none)];
+  if (counting !== undefined) nodes.unshift(el("p", { class: "dim counting", "data-key": "counting" }, counting));
+  nodes.push(el("p", { class: "dim where" }, "Used under this name in any Claude Code session"), el("p", { class: "dim" }, "Claude Code only"));
+  return block("usage", "Usage", nodes);
 }
 
 /** What the grid shows of the item: when it changes, the answer is out of date. */
@@ -223,6 +274,8 @@ export const itemContent =
       return block("preview", "My notes", [el("p", { class: "note-text" }, note || "No notes yet.")], edit);
     }
 
+    const usage = (): Node => usageBlock(kind, () => deps.usage(kind, name));
+
     function danger(): Node {
       const held = info!.suits.map((s) => s.name).join(", ");
       const why =
@@ -254,7 +307,9 @@ export const itemContent =
       if (tab === "Notes") return [noteField()];
       if (tab === "Connection") return server(true);
       if (tab === "Content") return [...content("docked"), ...files()];
-      return [...(kind === "mcp" ? server(false) : []), suits(view), preview(), danger()];
+      // A server says what it starts before how often it was used.
+      const first = kind === "mcp" ? [...server(false), suits(view), preview(), usage()] : [usage(), suits(view), preview()];
+      return [...first, danger()];
     }
 
     function act(node: HTMLElement): void {
@@ -282,7 +337,7 @@ export const itemContent =
         const title = el("div", { class: "headline", "data-key": "head" }, el("h2", {}, kind === "commands" ? `/${name}` : name), ...heading());
         const stand = waiting();
         const reader = el("div", { class: "reader", "data-key": "reader" }, title, ...(stand ?? [...warning(), ...(kind === "mcp" ? server(true) : content("full"))]));
-        const context = stand === undefined ? [...files(), noteField(), suits(view), danger()] : [];
+        const context = stand === undefined ? [...files(), noteField(), usage(), suits(view), danger()] : [];
         return [el("div", { class: "split" }, reader, el("div", { class: "context", "data-key": "context" }, ...context))];
       },
       on(event) {

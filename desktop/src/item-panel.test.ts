@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Ledger } from "./actions";
 import { suit } from "./api";
 import { FakeNode, fakeDocument } from "./dom.fake";
-import { buildGrid, type Grid } from "./grid";
+import { buildGrid, type Grid, type Kind } from "./grid";
 import { itemContent, type InfoJson, type ItemDeps } from "./item-panel";
 import { patchChildren } from "./patch";
 import { type PanelContent, type PanelHost, type PanelView } from "./panel";
 import { type Selection } from "./panel-state";
+import { type UsageNow } from "./usage";
 
 vi.mock("./api", () => ({ suit: vi.fn() }));
 vi.stubGlobal("document", fakeDocument);
@@ -25,6 +26,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   onChange = () => {};
   links.length = 0;
+  used = {};
   log = [];
   infos = {};
   failures = new Map();
@@ -61,6 +63,7 @@ interface Open {
 }
 
 const links: string[] = [];
+let used: Record<string, UsageNow>;
 /** Draws as the panel would, when a test wants the order of a real draw. */
 let onChange: () => void = () => {};
 let answer = true;
@@ -73,8 +76,9 @@ async function setup() {
     remove: (ref) => ledger.removeItem(ref),
     confirmRemove: async () => answer,
     openLink: (url) => links.push(url),
+    usage: (kind, name) => used[`${kind}:${name}`] ?? { item: undefined, counted: true, counting: undefined },
   };
-  const open = async (kind: "skills" | "mcp", name: string, stillWanted = true): Promise<Open> => {
+  const open = async (kind: Kind, name: string, stillWanted = true): Promise<Open> => {
     let wanted = stillWanted;
     const tabs: string[] = [];
     const opened: Selection[] = [];
@@ -333,5 +337,67 @@ describe("the item content", () => {
     expect(article()).toBe(first);
     expect(article().childNodes[0]).toBe(words);
     expect(textOf(article())).toBe("some words");
+  });
+});
+
+describe("the usage block", () => {
+  const item = (extra: object = {}) => ({ kind: "skills" as const, name: "x", uses: 1234, usesInSuits: 9, lastUsed: "2026-12-23", outputTokens: 13140, days: [["2026-12-23", 4]] as [string, number][], ...extra });
+  const block = (nodes: FakeNode[]) => all(nodes).find((n) => n.getAttribute("data-key") === "usage")!;
+
+  beforeEach(() => vi.setSystemTime(new Date(2026, 11, 24, 12)));
+
+  it("shows times used, the share in suits, last use, tokens and the trend", async () => {
+    const { open } = await setup();
+    used["skills:x"] = { item: item(), counted: true, counting: undefined };
+    const o = await open("skills", "x");
+    for (const full of [false, true]) {
+      const shown = text([block(o.view("Overview", full))]);
+      for (const part of ["1,234", "Times used", "9 of 1,234 in suits", "Yesterday", "Last used", "13,140", "Output tokens", "Used under this name in any Claude Code session", "Claude Code only"])
+        expect(shown).toContain(part);
+      expect(shown).not.toContain("Still counting");
+      expect(shown).not.toMatch(/\$|USD|cost/i);
+      const bars = all([block(o.view("Overview", full))]).filter((n) => n.nodeName === "rect");
+      expect(bars).toHaveLength(30);
+      expect(bars[28]!.getAttribute("height")).not.toBe(bars[29]!.getAttribute("height"));
+    }
+  });
+
+  it("has no tokens for a command", async () => {
+    const { open } = await setup();
+    used["commands:x"] = { item: item({ kind: "commands", outputTokens: undefined }), counted: true, counting: undefined };
+    const shown = text([block((await open("commands", "x")).view())]);
+    expect(shown).toContain("Times used");
+    expect(shown).not.toContain("tokens");
+  });
+
+  it("marks numbers as still counting", async () => {
+    const { open } = await setup();
+    used["skills:x"] = { item: item(), counted: false, counting: "Still counting…" };
+    const shown = text([block((await open("skills", "x")).view())]);
+    expect(shown).toContain("Still counting…");
+    expect(shown).toContain("1,234");
+  });
+
+  it("says why there is no number", async () => {
+    const { open } = await setup();
+    const o = await open("skills", "x");
+    expect(text([block(o.view())])).toContain("No uses found.");
+    used["skills:x"] = { item: undefined, counted: false, counting: undefined };
+    expect(text([block(o.view())])).toContain("Not counted yet.");
+    used["skills:x"] = { item: undefined, counted: false, counting: "Still counting…" };
+    expect(text([block(o.view())])).toContain("Still counting…");
+  });
+
+  it("records nothing for a rule", async () => {
+    const { open } = await setup();
+    const shown = text([block((await open("rules", "x")).view())]);
+    expect(shown).toContain("Rules are always on; use is not recorded");
+    expect(shown).not.toContain("Claude Code");
+  });
+
+  it("is on a server's overview too", async () => {
+    const { open } = await setup();
+    used["mcp:db"] = { item: item({ kind: "mcp", name: "db" }), counted: true, counting: undefined };
+    expect(text([block((await open("mcp", "db")).view())])).toContain("Output tokens");
   });
 });

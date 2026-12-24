@@ -6,7 +6,7 @@ import "@fontsource/space-mono/400.css";
 import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
-import { cancelJob, onJobDone, onJobProgress, onQuit, openLink, quit, setUnsaved, startJob } from "./api";
+import { cancelJob, onJobDone, onJobProgress, onQuit, openLink, quit, setUnsaved, startJob, suit as run } from "./api";
 import { askName, chooseDonor, chooseSettings, confirmDelete, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
@@ -15,6 +15,7 @@ import { Panel } from "./panel";
 import { itemOrder, type Selection, suitOrder } from "./panel-state";
 import { ReviewScreen } from "./review";
 import { type SessionsJson, suitContent } from "./suit-panel";
+import { Usage } from "./usage";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
 const $ = <T extends Element>(selector: string): T => document.querySelector<T>(selector)!;
@@ -106,6 +107,16 @@ const ledger = new Ledger({
   unsaved: (any) => void setUnsaved(any),
 });
 
+const usage = new Usage({
+  // Not through the ledger: it must not wait for a write, or hold one up.
+  saved: () => run(["usage"]),
+  start: () => startJob(["usage", "--refresh"]),
+  progress: onJobProgress,
+  done: onJobDone,
+  changed: () => panel.render(),
+  now: () => Date.now(),
+});
+
 const openItem = itemContent({
   read: (ref) => ledger.read(["info", ref]) as Promise<InfoJson>,
   remove: (ref) => ledger.removeItem(ref),
@@ -114,6 +125,7 @@ const openItem = itemContent({
     status.clear();
     openLink(url).catch((e: unknown) => status.show("error", String(e)));
   },
+  usage: (kind, name) => usage.of(kind, name),
 });
 
 /** Where focus goes when the review screen is left. */
@@ -257,6 +269,8 @@ function draw(): void {
     renderGrid(scroller, sorted, view, stop);
     tipAfterRedraw();
     menuAfterRedraw(scroller);
+    // After the first grid, so the count never holds it up.
+    usage.begin();
   }
   placeStatus();
   drawPan();
@@ -433,6 +447,7 @@ notice.addEventListener("click", () => {
 window.addEventListener("focus", () => {
   void ledger.reload();
   panel.refresh();
+  usage.focus();
 });
 
 window.addEventListener("resize", () => {
