@@ -22,9 +22,14 @@ import { cmdReview } from "./commands/core/review.js";
 import { cmdNew } from "./commands/core/new.js";
 import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
+import { cmdSessions } from "./commands/core/sessions.js";
 import { cmdEdit } from "./commands/core/edit.js";
 import { cmdDelete, cmdRename } from "./commands/core/rename-delete.js";
 import { cmdLibrary } from "./commands/core/library.js";
+import { cmdLibraryRemove } from "./commands/core/library-remove.js";
+import { cmdInfo } from "./commands/core/info.js";
+import { cmdNote } from "./commands/core/note.js";
+import { cmdDescribe } from "./commands/core/describe.js";
 import { cmdList } from "./commands/core/list.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
 import { cmdPrune } from "./commands/core/prune.js";
@@ -55,13 +60,18 @@ const HELP = `
   ${chalk.bold("Suits")}
     new <suit> [--skills a,b] [--json]   Create a suit (a skill only in ~/.claude/skills is copied into the library)
     rename <from> <to> [--json]   Rename a suit; refused when another suit extends it
-    delete <suit> [--json]      Remove a suit (not the library); refused when another suit extends it
+    delete <suit> [--json]      Remove a suit, keeping its MCP servers in the library; refused when another suit extends it
     import <path> [--as name] [--kind k]   Copy a skill dir (or a commands/agents/rules .md) into the library
     show <suit> [--json]        Components, review state, pins and what was left out
     list [--json]               Every suit with its origin and review state
-    library [--json]            Every library item, skills only in ~/.claude/skills, and MCP server names, with the suits naming them
-    edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--json]   Add or remove skills, commands, agents, rules or mcp servers
+    library [--json]            Every library item, skills only in ~/.claude/skills, and MCP servers, with the suits naming them
+    library remove <kind:name> [--json]   Delete from the library; refused while a suit has it
+    info <kind:name> [--json]   One item: files, main text, suits and notes; never a server's env or header values
+    note <kind:name> [--json]   Set your note on an item from stdin; empty removes it
+    describe <suit> [--json]    Set a suit's description from stdin; empty removes it
+    edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--copy name] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
+    sessions [--suit <s>] [--json]   Every launched session, newest first, and whether it is running
     review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
@@ -88,11 +98,12 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/edit/new/rename/delete/status: print one JSON document
+    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status/sessions: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
     --as <name>               import: the name in the library
+    --suit <suit>             sessions: only those wearing this suit
     --kind <kind>             import: skills (default), commands, agents or rules
     --continue                run: resume the latest suit-launched session here
     --strict                  run: a convenience warning is an error
@@ -103,7 +114,8 @@ const HELP = `
     --yes                     Approve reviewed components except code-executing ones
     --approve-code-execution  Legacy: also approve hooks and other code-executing components
     --add a,b / --remove c    tailor: merge changes into the skill list; edit: repeat the flag, one kind:name each
-    --from <suit>             edit: the suit an --add mcp:<name> copies the server from
+    --from <suit>             edit: the suit an --add mcp:<name> copies the server from (default: the library)
+    --copy <name>             edit: the library copy an --add mcp:<name> takes (<name>-from-<suit>)
     --project                 Legacy: operate on ./.claude/* instead of ~/.claude/*
 
   ${chalk.bold("Examples")}
@@ -143,6 +155,7 @@ export async function main(argv: string[]): Promise<number> {
         json: { type: "boolean", default: false },
         project: { type: "boolean", default: false },
         as: { type: "string" },
+        suit: { type: "string" },
         kind: { type: "string" },
         yes: { type: "boolean", default: false },
         approveCodeExecution: { type: "boolean", default: false },
@@ -151,6 +164,7 @@ export async function main(argv: string[]): Promise<number> {
         add: { type: "string", isMultiple: true },
         remove: { type: "string", isMultiple: true },
         from: { type: "string" },
+        copy: { type: "string" },
         to: { type: "string" },
         short: { type: "boolean", default: false },
         dryRun: { type: "boolean", default: false },
@@ -197,13 +211,29 @@ export async function main(argv: string[]): Promise<number> {
       case "list":
         return await cmdList({ json: cli.flags.json });
       case "library":
-        return await cmdLibrary({ json: cli.flags.json });
+        if (args[0] === undefined) return await cmdLibrary({ json: cli.flags.json });
+        if (args[0] !== "remove") {
+          err(`unknown command 'library ${escapeText(args[0])}'; see 'suit --help'`);
+          return EXIT.usage;
+        }
+        requireArg(args[1], "kind:name");
+        return await cmdLibraryRemove(args[1], { json: cli.flags.json, extra: args.slice(2) });
+      case "info":
+        requireArg(args[0], "kind:name");
+        return await cmdInfo(args[0], { json: cli.flags.json });
+      case "note":
+        requireArg(args[0], "kind:name");
+        return await cmdNote(args[0], { json: cli.flags.json });
+      case "describe":
+        requireArg(args[0], "suit name");
+        return await cmdDescribe(args[0], { json: cli.flags.json });
       case "edit":
         requireArg(args[0], "suit name");
         return await cmdEdit(args[0], {
           add: cli.flags.add ?? [],
           remove: cli.flags.remove ?? [],
           ...(cli.flags.from === undefined ? {} : { from: cli.flags.from }),
+          ...(cli.flags.copy === undefined ? {} : { copy: cli.flags.copy }),
           json: cli.flags.json,
         });
       case "prune":
@@ -223,6 +253,8 @@ export async function main(argv: string[]): Promise<number> {
           return EXIT.usage;
         }
         return await cmdStatus({ json: cli.flags.json });
+      case "sessions":
+        return await cmdSessions({ json: cli.flags.json, ...(cli.flags.suit === undefined ? {} : { suit: cli.flags.suit }) });
       case "legacy-status":
         runStatus(scope, { short: cli.flags.short });
         break;

@@ -3,8 +3,8 @@
  * (`local`, `remote`, `unknown`) and review state (`reviewState`).
  *
  * With `--json`, stdout holds
- * `{ suits: [{ name, origin, review, state, extends, readOnly }] }` and nothing
- * else. `extends` is the manifest's `extends` list and `readOnly` is true for a
+ * `{ suits: [{ name, origin, review, state, extends, readOnly, description? }] }`
+ * and nothing else. `extends` is the manifest's `extends` list and `readOnly` is true for a
  * v1 manifest or a linked suit dir. A suit that fails to load gets
  * `extends: []` and `readOnly: true`.
  */
@@ -20,21 +20,23 @@ import { reviewLabel } from "./show.js";
 export async function cmdList(o: { json?: boolean }): Promise<number> {
   const names = listSuitNames();
   const read = readLockV2();
-  const rows: { name: string; origin: string; review: string; state: string; extends: string[]; readOnly: boolean }[] = [];
+  const rows: { name: string; origin: string; review: string; state: string; extends: string[]; readOnly: boolean; description?: string }[] = [];
   const shown: string[] = [];
   try {
     for (const name of names) {
       const rs = await reviewState(name, read, defaultResolver());
       let ext: string[] = [];
       let readOnly = true;
+      let description: string | undefined;
       try {
         const doc = loadSuitDoc(name);
         ext = [...(doc.manifest.extends ?? [])];
         readOnly = doc.readOnly;
+        description = doc.manifest.description || undefined;
       } catch {
         // unloadable: keep extends [] and readOnly true
       }
-      rows.push({ name, origin: originOf(read, name), review: reviewLabel(rs), state: rs.state, extends: ext, readOnly });
+      rows.push({ name, origin: originOf(read, name), review: reviewLabel(rs), state: rs.state, extends: ext, readOnly, ...(description === undefined ? {} : { description }) });
       shown.push(reviewLabel(rs, escapeText));
     }
   } catch (e) {

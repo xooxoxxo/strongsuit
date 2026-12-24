@@ -18,7 +18,7 @@ import { runTool } from "../../src/core/adapters/run-tool.js";
 import { strongsuitHome } from "../../src/core/home.js";
 import { launchSuit, type LaunchOptions } from "../../src/core/launch/run.js";
 import { InsecureUrlError, resolveSecretEnv, writeSecretFile } from "../../src/core/launch/secret-file.js";
-import { latestSessionFor, recordSession, sessionById, sessionsFor, type SessionRecord } from "../../src/core/launch/sessions.js";
+import { latestSessionFor, processStart, recordSession, sessionById, sessionsDir, sessionsFor, type SessionRecord } from "../../src/core/launch/sessions.js";
 import { MissingSecretError, type SecretReader } from "../../src/core/manifest/secrets.js";
 import { FAKE_CLAUDE_MJS, FIXTURE_SERVER_MJS, outsideDir, reviewedLocal, syntheticClaudeHome, useTempHome, withFakeClaudeOnPath } from "./helpers.js";
 
@@ -273,6 +273,34 @@ describe.skipIf(process.platform === "win32")("launchSuit", () => {
       expect(r.artifactKey).toMatch(/^[0-9a-f]{64}$/);
       expect(r.pid).toBeUndefined();
       expect(fs.statSync(path.join(strongsuitHome(), "sessions", id)).mode & 0o777).toBe(0o700);
+    },
+    T,
+  );
+
+  it(
+    "records pidStartedAt with each pid, and keeps a suit renamed while it ran",
+    async () => {
+      syntheticClaudeHome({});
+      withFakeClaudeOnPath();
+      await reviewedLocal("s", "", {});
+      const seen: SessionRecord[] = [];
+      const renamedMidRun = ((_cmd: string, _args: readonly string[], opts: SpawnOptions) => {
+        const id = fs.readdirSync(sessionsDir()).find((n) => n.endsWith(".json"))!.slice(0, -5);
+        seen.push(sessionById(id)!);
+        setImmediate(() => {
+          seen.push(sessionById(id)!);
+          recordSession({ ...sessionById(id)!, suit: "renamed" });
+        });
+        return timedSpawn(process.execPath, ["-e", "setTimeout(() => {}, 500)"], opts);
+      }) as unknown as typeof spawn;
+      await launchSuit({ spec: "s", cwd: outsideDir(), args: [], print: () => {} }, renamedMidRun);
+      expect(seen[0]).toMatchObject({ pid: process.pid, pidStartedAt: processStart(process.pid) });
+      expect(seen[1]!.pid).not.toBe(process.pid);
+      expect(seen[1]!.pidStartedAt).toEqual(expect.any(String));
+      const after = sessionById(seen[0]!.id)!;
+      expect(after.suit).toBe("renamed");
+      expect(after.pid).toBeUndefined();
+      expect(after.pidStartedAt).toBeUndefined();
     },
     T,
   );
