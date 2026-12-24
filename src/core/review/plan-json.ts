@@ -9,7 +9,9 @@
  *
  * Env and header values never leave the CLI: the texts come from a copy of
  * the stage (and of the previous snapshot) with those values hidden. Item
- * hashes, and so the fingerprint, are of the real bytes.
+ * hashes, and so the fingerprint, are of the real bytes. An entry that hides
+ * a value the owner hasn't approved before says so (`hiddenValues`): an
+ * answer can't approve it.
  */
 
 import fs from "node:fs";
@@ -18,7 +20,8 @@ import { defaultResolver } from "../deps/resolve.js";
 import { canonicalJson, sha256Hex } from "../hash.js";
 import { lockFilePath } from "../home.js";
 import { LockUnreadableError, readLockV2, type LockRead, type SuitLock } from "../lock.js";
-import { HARNESSES, type ManifestV2 } from "../manifest/types.js";
+import { HARNESSES, type Harness, type ManifestV2 } from "../manifest/types.js";
+import { nativeHookElements, nativeHookIds, nativeItem } from "../native-hooks.js";
 import { discardStage, type Stage, type StagedTree } from "../stage.js";
 import { loadSuitDoc } from "../suits.js";
 import { isContent, type ItemState, type Pending } from "./decide.js";
@@ -41,6 +44,8 @@ export interface PlanEntry {
   refusedBefore?: true;
   /** A file item holding something that can run as a program. */
   hasScripts?: true;
+  /** `text` hides an env or header value that wasn't approved before: only a terminal review can approve it. */
+  hiddenValues?: true;
 }
 
 export interface ReviewPlanJson {
@@ -83,21 +88,86 @@ const at = (v: unknown, k: string): unknown => (isObject(v) && Object.hasOwn(v, 
 /** The values hidden so far, so a reason that quotes one can't print it either. */
 type Hiding = Set<string>;
 
+/** Told each value `hide` masks: where it sits and what it is, both as JSON. */
+type Masked = (path: string, value: string) => void;
+
 /**
  * `v` with every value under an env or headers key hidden. `before` is the
  * approved counterpart when there is one: a value that differs from it says so,
  * without saying what it is.
  */
-function hide(v: unknown, before: unknown, compare: boolean, seen: Hiding, inside = false, parent = ""): unknown {
-  if (Array.isArray(v)) return v.map((x, i) => hide(x, Array.isArray(before) ? before[i] : undefined, compare, seen, inside, parent));
+function hide(
+  v: unknown,
+  before: unknown,
+  compare: boolean,
+  seen: Hiding,
+  inside = false,
+  parent = "",
+  masked?: Masked,
+  where: (string | number)[] = [],
+): unknown {
+  if (Array.isArray(v)) {
+    return v.map((x, i) => hide(x, Array.isArray(before) ? before[i] : undefined, compare, seen, inside, parent, masked, [...where, i]));
+  }
   if (isObject(v)) {
     // Codex's `shell_environment_policy.set` is env entries under another name.
     const isPrivate = (k: string): boolean => PRIVATE.test(k) || (parent === "shell_environment_policy" && k === "set");
-    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, hide(x, at(before, k), compare, seen, inside || isPrivate(k), k)]));
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => [k, hide(x, at(before, k), compare, seen, inside || isPrivate(k), k, masked, [...where, k])]),
+    );
   }
   if (!inside || (typeof v === "string" && REFERENCE.test(v))) return v;
   seen.add(String(v));
+  masked?.(JSON.stringify(where), JSON.stringify(v));
   return compare && v !== before ? "<hidden, changed>" : "<hidden>";
+}
+
+/** What item `key` of manifest `m` is made of, as far as it can hold a hidden value; `inside`: all of it is private. */
+function definitionOf(suit: string, m: ManifestV2, xHookIds: Stage["xHookIds"], key: string): { def: unknown; inside: boolean } {
+  if (key.startsWith("mcp:")) return { def: at(m.mcp, key.slice("mcp:".length)), inside: false };
+  for (const h of HARNESSES) {
+    const block = m.x[h as Harness];
+    if (block === undefined) continue;
+    const hooks = at(block, "hooks");
+    if (key === `x:${h}`) {
+      // The block without its native hooks, which are items of their own.
+      const rest: Record<string, unknown> = { ...block };
+      delete rest.hooks;
+      if (isObject(hooks)) rest.hooks = Object.fromEntries(Object.entries(hooks).filter(([, v]) => !Array.isArray(v)));
+      else if (hooks !== undefined && !Array.isArray(hooks)) rest.hooks = hooks;
+      return { def: rest, inside: false };
+    }
+    const ids = xHookIds[h] ?? nativeHookIds(suit, hooks);
+    const found = nativeHookElements(hooks).find((_e, n) => nativeItem(h, ids[n]) === key);
+    if (found !== undefined) return { def: found.el, inside: found.event !== undefined && PRIVATE.test(found.event) };
+  }
+  return { def: undefined, inside: false };
+}
+
+/** The values hidden in that definition, path → value. */
+function maskedValues({ def, inside }: { def: unknown; inside: boolean }): Map<string, string> {
+  const out = new Map<string, string>();
+  hide(def, undefined, false, new Set(), inside, "", (path, value) => out.set(path, value));
+  return out;
+}
+
+/**
+ * Whether the text of the live pending item `p` hides a value the owner hasn't
+ * approved: one that isn't at the same place, the same, in the approved
+ * definition of this item (pinned, not refused, and in the previous snapshot
+ * with the pinned hash). A hidden text whose values can't be found counts too.
+ */
+function hidesUnapproved(stage: Stage, entry: SuitLock | undefined, previous: Previous, p: Pending, masked: boolean): boolean {
+  const key = p.item.key;
+  const now = maskedValues(definitionOf(stage.suit, stage.manifest, stage.xHookIds, key));
+  if (now.size === 0) return masked;
+  const pin = entry !== undefined && Object.hasOwn(entry.items, key) ? entry.items[key] : undefined;
+  const snap = previous.snap;
+  const approved = snap !== undefined && pin !== undefined && pin.via !== "refused" && previous.plan.get(key)?.hash === pin.hash;
+  const before = approved
+    ? maskedValues(definitionOf(snap.ref.suit, snap.body.manifest, snap.body.xHookIds ?? {}, key))
+    : new Map<string, string>();
+  return [...now].some(([path, value]) => before.get(path) !== value);
 }
 
 /** `m` with the env and header values of its MCP servers and x-blocks hidden. */
@@ -117,7 +187,7 @@ function hideManifest(m: ManifestV2, before: ManifestV2 | undefined, seen: Hidin
 }
 
 /** The entry for each pending item, its texts taken from the hidden copies. */
-function entriesOf(stage: Stage, pending: Pending[], previous: Previous, seen: Hiding): PlanEntry[] {
+function entriesOf(stage: Stage, entry: SuitLock | undefined, pending: Pending[], previous: Previous, seen: Hiding): PlanEntry[] {
   const snap = previous.snap;
   const byKey = (items: ReviewItemV2[]): Map<string, ReviewItemV2> => new Map(items.map((i) => [i.key, i]));
   const now = byKey(buildPlan({ ...stage, manifest: hideManifest(stage.manifest, snap?.body.manifest, seen) }));
@@ -135,6 +205,7 @@ function entriesOf(stage: Stage, pending: Pending[], previous: Previous, seen: H
   return pending.map((p) => {
     const { item, state } = p;
     let text: string;
+    let hidden = false;
     if (state === "removed") {
       // Either the approved detail, or `pendingFrom`'s "unknown" line.
       text = previous.plan.get(item.key)?.detail === item.detail ? approved(item.key) : item.detail;
@@ -142,6 +213,7 @@ function entriesOf(stage: Stage, pending: Pending[], previous: Previous, seen: H
       const found = now.get(item.key);
       if (found === undefined) throw new Error(`${item.key}: no text to show`);
       text = found.detail;
+      hidden = hidesUnapproved(stage, entry, previous, p, text !== item.detail);
     }
     const e: PlanEntry = {
       key: item.key,
@@ -155,6 +227,7 @@ function entriesOf(stage: Stage, pending: Pending[], previous: Previous, seen: H
     if (p.previousDetail !== undefined) e.previousText = lines(approved(item.key));
     if (p.refusedBefore === true) e.refusedBefore = true;
     if (item.type === "file" && state !== "removed" && holdsScripts(stage.trees[item.key])) e.hasScripts = true;
+    if (hidden) e.hiddenValues = true;
     return e;
   });
 }
@@ -171,6 +244,9 @@ export function planStaged(stage: Stage, entry: SuitLock | undefined): Omit<Revi
   const leftOut = stage.inactive.filter((i) => !blocked.has(i.key)).map((i) => ({ key: i.key, reason: i.reason }));
   const auto = pending.map((p) => isContent(p, stage.origin));
 
+  const seen: Hiding = new Set();
+  const entries = entriesOf(stage, entry, pending, previous, seen);
+
   // Everything listed, by hash: no warnings, no times.
   const fingerprint = sha256Hex(
     canonicalJson({
@@ -184,14 +260,13 @@ export function planStaged(stage: Stage, entry: SuitLock | undefined): Omit<Revi
         hash: p.item.hash,
         previous: p.previousDetail === undefined ? null : sha256Hex(p.previousDetail),
         automatic: auto[i],
+        hiddenValues: entries[i].hiddenValues === true,
       })),
       blockers,
       leftOut,
     }),
   );
 
-  const seen: Hiding = new Set();
-  const entries = entriesOf(stage, pending, previous, seen);
   const warnings = [...stage.warnings];
   if (previous.warning !== undefined) warnings.push(previous.warning);
   if (seen.size > 0) warnings.push(`env and header values are hidden here; 'suit review ${stage.suit}' in a terminal shows them`);

@@ -344,3 +344,16 @@ describe("lock v2", () => {
     expect(commitSuitLock("r", 0, entry({ origin: { kind: "remote", source: "github:x/y" } }))).toBe(1);
   });
 });
+
+describe("lock v2 pins from an app", () => {
+  it('a lock with from:"app" loads, and an unknown extra field does too', async () => {
+    await reviewedLocal("s", "skills: [a]\n", { a: "x" });
+    const doc = JSON.parse(fs.readFileSync(lockFilePath(), "utf8"));
+    doc.suits.s.items["skills:a"].from = "app";
+    doc.suits.s.items["skills:a"].somethingLater = { n: 1 };
+    fs.writeFileSync(lockFilePath(), JSON.stringify(doc));
+    const read = readLockV2();
+    expect(read.state).toBe("ok");
+    expect(read.state === "ok" && read.lock.suits.s.items["skills:a"].from).toBe("app");
+  });
+});

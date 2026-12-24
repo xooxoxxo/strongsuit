@@ -9,6 +9,10 @@
  *
  * `--plan` decides nothing: it prints what a review would ask, as one JSON
  * document (`planReview`), with or without `--json`.
+ *
+ * `--answer --json` reviews with an app's yes/no answers to such a plan, read
+ * from stdin. Every outcome is one JSON document: today's fields plus
+ * `approved`, or `refused`, `changed` or `error`.
  */
 
 import fs from "node:fs";
@@ -18,7 +22,8 @@ import { discardStage } from "../../core/stage.js";
 import { listSuitNames } from "../../core/suits.js";
 import { planReview } from "../../core/review/plan-json.js";
 import { escapeText } from "../../core/review/plan.js";
-import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
+import { PlanChangedError, RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
+import { readAnswer } from "./answer-input.js";
 import { err, EXIT, formatOutcome, message, out } from "./format.js";
 import { decideCallbacks, interactive } from "./prompt.js";
 
@@ -29,6 +34,7 @@ export interface ReviewFlags {
   noInput?: boolean;
   json?: boolean;
   plan?: boolean;
+  answer?: boolean;
 }
 
 /**
@@ -91,12 +97,52 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
   } catch (e) {
     return fail(message(e).split("\n").map(escapeText).join("\n"));
   } finally {
+    // A signal that arrived during the synchronous work is handled now, not swallowed.
+    await new Promise(setImmediate);
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
   }
 }
 
+/**
+ * `suit review <suit> --answer --json`. Nothing is asked here: the answers are
+ * the whole of the owner's say, so a session wearing a suit can't send them.
+ */
+async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promise<number> {
+  const fail = (why: string, state: "error" | "changed" = "error"): number => {
+    out(JSON.stringify({ state, message: why.split("\n").map(escapeText).join("\n") }));
+    return EXIT.error;
+  };
+  if (o.plan === true) return fail("--answer can't be combined with --plan");
+  // --yes approves, and the others change what resolves: the answers were given for none of them.
+  if (o.yes === true || o.update === true || o.allowYoungDeps === true) {
+    return fail("--answer can't be combined with --yes, --update or --allow-young-deps");
+  }
+  if (o.json !== true) return fail("--answer needs --json");
+  if (name === undefined) return fail("name a suit: suit review <suit> --answer --json");
+  // Before stdin is read or anything is staged. Set at all, even to nothing.
+  if (process.env.STRONGSUIT_SESSION_ID !== undefined) {
+    return fail("a session wearing a suit can't approve one; do it in the app or your own terminal");
+  }
+  try {
+    const unknown = unknownSuit(name);
+    if (unknown !== undefined) return fail(unknown);
+    const outcome = await reviewSuit(name, { answer: await readAnswer(), print: err });
+    const { state, revision, inactive, warnings, approved } = outcome;
+    out(JSON.stringify({ state, revision, inactive, warnings, approved }));
+    return EXIT.ok;
+  } catch (e) {
+    if (e instanceof RejectedRestrictionError) {
+      out(JSON.stringify({ state: "refused", refused: e.keys }));
+      for (const l of formatOutcome(e)) err(l);
+      return EXIT.refused;
+    }
+    return fail(message(e), e instanceof PlanChangedError ? "changed" : "error");
+  }
+}
+
 export async function cmdReview(name: string | undefined, o: ReviewFlags): Promise<number> {
+  if (o.answer === true) return cmdReviewAnswer(name, o);
   if (o.plan === true) return cmdReviewPlan(name, o);
   if (name === undefined) {
     err("name a suit: suit review <suit>");

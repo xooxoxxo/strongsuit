@@ -236,4 +236,15 @@ describe("suit review --plan", () => {
     expect(stages()).toEqual([]);
     expect(stdout).toBe("");
   }, 30_000);
+
+  it.skipIf(process.platform === "win32")("SIGTERM that arrives during synchronous work is not swallowed", async () => {
+    local("s", `mcp:\n${server("one")}`);
+    const worker = fileURLToPath(new URL("./fixtures/plan-worker.ts", import.meta.url));
+    const child = spawn(process.execPath, ["--import", "tsx", worker, "late"], { stdio: "ignore" });
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
+    expect(await new Promise<number | null>((resolve) => child.on("exit", resolve))).toBe(143);
+    expect(stages()).toEqual([]);
+  }, 30_000);
 });
