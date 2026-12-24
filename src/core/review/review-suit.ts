@@ -508,6 +508,33 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
 }
 
 /**
+ * The stage a review plans: from `source` (the library by default) with the
+ * downloading resolver (`contentOnly`: check mode, repairs only). D2: the
+ * lock's deps go in as `previous`, so a package keeps its recorded pin.
+ * Shared by `reviewSuit` and `planReview`, so both see the same bytes.
+ */
+export function stageForReview(
+  name: string,
+  entry: SuitLock | undefined,
+  opts: Pick<ReviewSuitOptions, "resolver" | "source" | "contentOnly" | "allowYoungDeps" | "update">,
+  onDir?: (dir: string) => void,
+): Promise<Stage> {
+  const resolver = opts.resolver ?? defaultResolver();
+  const lockDeps = entry?.deps ?? [];
+  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
+  if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
+  if (opts.update !== undefined) stageOpts.update = opts.update;
+  if (onDir !== undefined) stageOpts.onDir = onDir;
+  return stageSuit(
+    name,
+    opts.source ?? { kind: "library" },
+    entry?.origin.kind ?? "unknown",
+    opts.contentOnly === true ? repairingResolver(resolver, lockDeps) : resolver,
+    stageOpts,
+  );
+}
+
+/**
  * Reviews suit `name` and publishes what was approved. Throws
  * `RejectedRestrictionError` (refused, nothing changed), `LockUnreadableError`
  * (checked first, before staging), staging errors, and `LockConflictError`
@@ -527,13 +554,8 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
 
   // 2. Stage. contentOnly checks dependencies, it never downloads them.
-  const resolver = opts.resolver ?? defaultResolver();
   const lockDeps = entry?.deps ?? [];
-  // D2: the lock's deps go in as `previous`, so a package keeps its recorded pin.
-  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
-  if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
-  if (opts.update !== undefined) stageOpts.update = opts.update;
-  const staged = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, contentOnly ? repairingResolver(resolver, lockDeps) : resolver, stageOpts);
+  const staged = await stageForReview(name, entry, opts);
   let consumed = false;
   try {
     // An owner held only for want of a download is pending, not broken.

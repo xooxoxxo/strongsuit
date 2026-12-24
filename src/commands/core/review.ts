@@ -6,12 +6,17 @@
  * review is how a mistaken no is undone. `suit run` never re-asks.
  * With `--json`, stdout holds only `{ state, revision, inactive, warnings }`
  * (or `{ state: "refused", refused }`); everything else goes to stderr.
+ *
+ * `--plan` decides nothing: it prints what a review would ask, as one JSON
+ * document (`planReview`), with or without `--json`.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { defaultLegacyRoot } from "../../core/migrate.js";
+import { discardStage } from "../../core/stage.js";
 import { listSuitNames } from "../../core/suits.js";
+import { planReview } from "../../core/review/plan-json.js";
 import { escapeText } from "../../core/review/plan.js";
 import { RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
 import { err, EXIT, formatOutcome, message, out } from "./format.js";
@@ -23,6 +28,7 @@ export interface ReviewFlags {
   allowYoungDeps?: boolean;
   noInput?: boolean;
   json?: boolean;
+  plan?: boolean;
 }
 
 /**
@@ -46,7 +52,56 @@ function isLegacySuit(name: string): boolean {
   }
 }
 
-export async function cmdReview(name: string, o: ReviewFlags): Promise<number> {
+/** A signal's exit code (128 + its number). */
+const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
+
+/**
+ * `suit review <suit> --plan`. Every outcome is one JSON document; a signal
+ * discards whatever is staged and exits with its code, printing nothing.
+ */
+async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<number> {
+  const fail = (why: string): number => {
+    out(JSON.stringify({ state: "error", message: why }));
+    return EXIT.error;
+  };
+  if (name === undefined) return fail("name a suit: suit review <suit> --plan");
+  // --yes approves, and the others change what resolves: a plan takes none of them.
+  if (o.yes === true || o.update === true || o.allowYoungDeps === true) {
+    return fail("--plan can't be combined with --yes, --update or --allow-young-deps");
+  }
+  const unknown = unknownSuit(name);
+  if (unknown !== undefined) return fail(unknown);
+
+  const dirs: string[] = [];
+  const stop = (signal: keyof typeof SIGNAL_EXIT): void => {
+    for (const dir of dirs) {
+      try {
+        discardStage({ dir });
+      } catch {
+        // Exit anyway, and still try the others.
+      }
+    }
+    process.exit(SIGNAL_EXIT[signal]);
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try {
+    out(JSON.stringify(await planReview(name, { onStage: (dir) => dirs.push(dir) })));
+    return EXIT.ok;
+  } catch (e) {
+    return fail(message(e).split("\n").map(escapeText).join("\n"));
+  } finally {
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+  }
+}
+
+export async function cmdReview(name: string | undefined, o: ReviewFlags): Promise<number> {
+  if (o.plan === true) return cmdReviewPlan(name, o);
+  if (name === undefined) {
+    err("name a suit: suit review <suit>");
+    return EXIT.usage;
+  }
   const unknown = unknownSuit(name);
   if (unknown !== undefined) {
     err(unknown);

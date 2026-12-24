@@ -62,7 +62,7 @@ const HELP = `
     library [--json]            Every library item, skills only in ~/.claude/skills, and MCP server names, with the suits naming them
     edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
-    review <suit>               Review a suit's changes and approve or refuse them
+    review <suit> [--plan]      Review a suit's changes and approve or refuse them (--plan: only list them, as JSON)
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
     prune [--dry-run]           Remove cached builds and package copies nothing needs any more
@@ -141,6 +141,7 @@ export async function main(argv: string[]): Promise<number> {
         update: { type: "boolean", default: false },
         allowYoungDeps: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
+        plan: { type: "boolean", default: false },
         project: { type: "boolean", default: false },
         as: { type: "string" },
         kind: { type: "string" },
@@ -276,11 +277,8 @@ export async function main(argv: string[]): Promise<number> {
       case "resume":
         return await cmdResume(args[0], passthrough, launchFlags);
       case "review":
-        if (args[0] === undefined) {
-          err("name a suit: suit review <suit>");
-          return EXIT.usage;
-        }
         return await cmdReview(args[0], {
+          plan: cli.flags.plan,
           update: cli.flags.update,
           yes: cli.flags.yes,
           allowYoungDeps: cli.flags.allowYoungDeps,

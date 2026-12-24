@@ -210,7 +210,12 @@ function stageProblem(err: unknown): string {
  * the snapshot: `current` does not mean the snapshot is safe to launch
  * (`loadSnapshot` checks that, and fails closed).
  */
-export async function reviewState(name: string, read: LockRead, resolver: IntegrityResolver): Promise<ReviewState> {
+export async function reviewState(
+  name: string,
+  read: LockRead,
+  resolver: IntegrityResolver,
+  onDir?: (dir: string) => void,
+): Promise<ReviewState> {
   if (read.state === "unreadable") throw new LockUnreadableError(lockFilePath(), read.error);
   const entry: SuitLock | undefined =
     read.state === "ok" && Object.prototype.hasOwnProperty.call(read.lock.suits, name) ? read.lock.suits[name] : undefined;
@@ -221,7 +226,7 @@ export async function reviewState(name: string, read: LockRead, resolver: Integr
 
   let stage: Stage;
   try {
-    stage = await stageSuit(name, { kind: "library" }, entry.origin.kind, checkingResolver(resolver, entry.deps));
+    stage = await stageSuit(name, { kind: "library" }, entry.origin.kind, checkingResolver(resolver, entry.deps), onDir === undefined ? {} : { onDir });
   } catch (err) {
     // stageSuit leaves nothing behind when it throws.
     return { state: "unavailable", ...empty, unreadable: [stageProblem(err)], snapshot, revision };

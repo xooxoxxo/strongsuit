@@ -165,6 +165,11 @@ Re-fetches the recorded source and delta-reviews: unchanged silent, drift shown 
 
 ## Per-session
 
+### `suit review <suit> [--update] [--yes] [--allow-young-deps] [--json] [--plan]`
+Shows what changed since the last review and asks you to approve or refuse it (see [the review guide](/guide/review)).
+
+`--plan` decides nothing: it prints what a review would ask, as one JSON document, for an app to show. The lock and the approved snapshot stay as they are; packages may be downloaded to the cache, because their exact versions are part of what is approved. `waiting` lists what needs a yes or no and `automatic` what a review takes on its own; each entry has its `key`, `change`, `risk`, `text`, `previousText` when it changed, and `optional` (false: a no ends the review). `blockers` would refuse the suit, `leftOut` stays out whatever you answer, `parentsFirst` names extended suits to review first, and `fingerprint` changes when anything listed does. Values of `env` entries and headers are shown as `<hidden>` (`<hidden, changed>` when one differs from what you approved); `suit review` in a terminal shows them. An error prints `{"state":"error","message":"…"}` and exits 1. `--plan` can't be combined with `--yes`, `--update` or `--allow-young-deps`.
+
 ### `suit run <suit> [harness] [-- <harness args>]`
 The optional `harness` names the agent to launch on; with none it is `claude`. An unknown name, or one without an adapter yet, exits 2 and names the harnesses that work (today: `claude` and `codex`). `suit resume` and `--continue` take the harness from the session's own record, so a conversation always comes back on the harness it started on; `suit run <suit> <harness> --continue` exits 2 when that differs.
 

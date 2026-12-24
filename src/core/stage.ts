@@ -347,6 +347,8 @@ export async function stageSuit(
     previous?: DepRecord[];
     /** --update: re-resolve floating packages. */
     update?: boolean;
+    /** Told the stage dir as soon as it exists, so a signal during staging can remove it. */
+    onDir?: (dir: string) => void;
   } = {},
 ): Promise<Stage> {
   // 1. The manifest.
@@ -395,6 +397,7 @@ export async function stageSuit(
   fs.mkdirSync(stagingDir(), { recursive: true });
   const dir = fs.mkdtempSync(path.join(stagingDir(), "stage-"));
   try {
+    opts.onDir?.(dir);
     const trees: Record<string, StagedTree> = Object.create(null);
     /** Component key → the file carrying a token (its name only). */
     const tokenFiles = new Map<string, string>();
@@ -510,7 +513,7 @@ function removeStageDir(dir: string): void {
 }
 
 /** Removes a stage's directory. Refuses any path that isn't directly under `stagingDir()` (principle 5). */
-export function discardStage(s: Stage): void {
+export function discardStage(s: Pick<Stage, "dir">): void {
   const parent = path.resolve(stagingDir());
   const dir = path.resolve(s.dir);
   if (path.dirname(dir) !== parent || !path.basename(dir).startsWith("stage-")) {
