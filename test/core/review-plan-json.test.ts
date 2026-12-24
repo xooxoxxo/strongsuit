@@ -1,7 +1,8 @@
 /**
  * `suit review <suit> --plan`: the review plan as JSON. It decides what may
  * run on the owner's machine, so it must list what approval would cover,
- * change nothing, and never print an env or header value or a literal secret.
+ * change nothing, show env and header values as `suit review` does, and never
+ * print a literal secret.
  */
 
 import { spawn } from "node:child_process";
@@ -12,6 +13,7 @@ import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { stagingDir, strongsuitHome } from "../../src/core/home.js";
 import { recordLocalOrigin, recordRemoteOrigin } from "../../src/core/lock.js";
 import type { ReviewPlanJson } from "../../src/core/review/plan-json.js";
+import { reviewSuit } from "../../src/core/review/review-suit.js";
 import { FIXTURE_SERVER_MJS, reviewedLocal, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "./helpers.js";
 
 useTempHome();
@@ -107,39 +109,57 @@ describe("suit review --plan", () => {
     expect(p.raw).not.toContain(token);
   });
 
-  it("never prints an env or header value, and says which one changed", async () => {
+  it("shows a new and a changed env and header value in full, in text and previousText", async () => {
     const body = (v: string): string =>
-      `mcp:\n${server("one", `, env: {PLAIN: ${v}, REF: '\${HOME}'}`)}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: header-value-${v}}}\n`;
-    await reviewedLocal("s", body("env-value-old"), {});
-    writeSuit("s", `version: 2\nname: s\n${body("env-value-new")}`);
+      `mcp:\n${server("one", `, env: {PLAIN: env-${v}, REF: '\${HOME}'}`)}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: header-${v}}}\n` +
+      `x-codex:\n  shell_environment_policy: {set: {K: codex-${v}}}\n  mcp_servers: {extra: {http_headers: {X-B: xheader-${v}}}}\n`;
+    const values: [string, string, string][] = [
+      ["mcp:one", "PLAIN", "env"],
+      ["mcp:web", "X-A", "header"],
+      ["x:codex", "K", "codex"],
+      ["x:codex", "X-B", "xheader"],
+    ];
+    local("s", body("old"));
+    const first = await plan();
+    for (const [key, name, v] of values) expect(find(first, key).text).toContain(`"${name}": "${v}-old"`);
+    await reviewSuit("s", { interactive: true, confirmBatch: async () => true, print: () => {} });
+    writeSuit("s", `version: 2\nname: s\n${body("new")}`);
     const p = await plan();
-    expect(p.raw).not.toContain("env-value-");
-    expect(p.raw).not.toContain("header-value-");
-    const one = find(p, "mcp:one");
-    expect(one.text).toContain('"PLAIN": "<hidden, changed>"');
-    expect(one.text).toContain('"REF": "${HOME}"');
-    expect(one.previousText).toContain('"PLAIN": "<hidden>"');
-    expect(find(p, "mcp:web").text).toContain('"X-A": "<hidden, changed>"');
-    expect(p.warnings.join("\n")).toContain("suit review s");
+    for (const [key, name, v] of values) {
+      expect(find(p, key).text).toContain(`"${name}": "${v}-new"`);
+      expect(find(p, key).previousText).toContain(`"${name}": "${v}-old"`);
+    }
+    expect(find(p, "mcp:one").text).toContain('"REF": "${HOME}"');
+    expect(p.raw).not.toContain("<hidden");
+    expect(p.warnings.join("\n")).not.toContain("hidden");
   });
 
-  it("keeps an env value out of a left-out reason and hides a codex env table", async () => {
-    const inCache = path.join(strongsuitHome(), "cache", "private-value");
-    local("s", `mcp:\n${server("one", `, env: {P: '${inCache}'}`)}x-codex:\n  shell_environment_policy: {set: {K: codex-value}}\n`);
-    const p = await plan();
-    expect(p.leftOut).toEqual([{ key: "mcp:one", reason: expect.stringContaining("env P '<hidden>'") }]);
-    expect(p.raw).not.toContain("private-value");
-    expect(p.raw).not.toContain("codex-value");
+  it("shows the value a left-out reason quotes", async () => {
+    const inCache = path.join(strongsuitHome(), "cache", "plain-value");
+    local("s", `mcp:\n${server("one", `, env: {P: '${inCache}'}`)}`);
+    expect((await plan()).leftOut).toEqual([{ key: "mcp:one", reason: expect.stringContaining(`env P '${inCache}'`) }]);
   });
 
-  it("lists a removed item with what was approved, values hidden", async () => {
+  it("never prints a literal secret in an env or header value", async () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const clean = `mcp:\n${server("one", ", env: {PLAIN: kept}")}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: kept}}\n`;
+    await reviewedLocal("s", clean, {});
+    writeSuit(
+      "s",
+      `version: 2\nname: s\nmcp:\n${server("one", `, env: {PLAIN: ${token}}`)}  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: ${token}}}\n`,
+    );
+    const p = await plan();
+    expect(keys(p.leftOut)).toEqual(["mcp:one", "mcp:web"]);
+    expect(p.raw).not.toContain(token);
+  });
+
+  it("lists a removed item with what was approved, values shown", async () => {
     await reviewedLocal("s", `mcp:\n${server("one", ", env: {PLAIN: env-value}")}`, {});
     writeSuit("s", "version: 2\nname: s\n");
     const p = await plan();
     expect(find(p, "mcp:one")).toMatchObject({ change: "removed", optional: true });
     expect(keys(p.automatic)).toEqual(["mcp:one"]);
-    expect(find(p, "mcp:one").text).toContain('"PLAIN": "<hidden>"');
-    expect(p.raw).not.toContain("env-value");
+    expect(find(p, "mcp:one").text).toContain('"PLAIN": "env-value"');
   });
 
   it("an item refused before is waiting again, and a missing component is left out", async () => {

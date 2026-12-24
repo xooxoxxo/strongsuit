@@ -61,7 +61,7 @@ Upstream drift and local tamper look identical here — by design. Approval atta
 
 - Every waiting item needs its own answer. There is no "approve all".
 - The answers count only for exactly what was listed. If anything changed since, nothing is approved and the app has to list it again.
-- An `env` or header value under the usual keys (`env`, `headers`, `http_headers`, `shell_environment_policy.set`) is never sent to the app; a value under another key name in an `x-` block is printed. An item with such a value that you haven't approved before can't be approved there: run `suit review <suit>` in your terminal, which shows it. You can still say no to it in the app.
+- The list shows `env` and header values in full, as `suit review` does in a terminal, so the app receives them. A literal secret that `suit` recognises stays redacted. `--answer` doesn't print the values back.
 
 ## Keeping up with upstream
 

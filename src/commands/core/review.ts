@@ -8,11 +8,13 @@
  * (or `{ state: "refused", refused }`); everything else goes to stderr.
  *
  * `--plan` decides nothing: it prints what a review would ask, as one JSON
- * document (`planReview`), with or without `--json`.
+ * document (`planReview`), with or without `--json`. It shows env and header
+ * values as a terminal review does.
  *
  * `--answer --json` reviews with an app's yes/no answers to such a plan, read
  * from stdin. Every outcome is one JSON document: today's fields plus
- * `approved`, or `refused`, `changed` or `error`.
+ * `approved`, or `refused`, `changed` or `error`, and prints no env or header
+ * value.
  */
 
 import fs from "node:fs";
@@ -21,7 +23,8 @@ import { LockConflictError } from "../../core/lock.js";
 import { defaultLegacyRoot } from "../../core/migrate.js";
 import { discardStage } from "../../core/stage.js";
 import { listSuitNames } from "../../core/suits.js";
-import { planReview, suitScrubber } from "../../core/review/plan-json.js";
+import { suitScrubber } from "../../core/review/answer-scrub.js";
+import { planReview } from "../../core/review/plan-json.js";
 import { escapeText } from "../../core/review/plan.js";
 import { PlanChangedError, RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
 import { readAnswer } from "./answer-input.js";
@@ -79,7 +82,6 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
   const unknown = unknownSuit(name);
   if (unknown !== undefined) return fail(unknown);
 
-  const scrub = suitScrubber(name);
   const dirs: string[] = [];
   const stop = (signal: keyof typeof SIGNAL_EXIT): void => {
     for (const dir of dirs) {
@@ -97,7 +99,7 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
     out(JSON.stringify(await planReview(name, { onStage: (dir) => dirs.push(dir) })));
     return EXIT.ok;
   } catch (e) {
-    return fail(scrub(message(e)).split("\n").map(escapeText).join("\n"));
+    return fail(message(e).split("\n").map(escapeText).join("\n"));
   } finally {
     // A signal that arrived during the synchronous work is handled now, not swallowed.
     await new Promise(setImmediate);
@@ -111,7 +113,7 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
  * the whole of the owner's say, so a session wearing a suit can't send them.
  */
 async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promise<number> {
-  // Env and header values never leave the CLI: all that is written about the suit goes through this.
+  // No env or header value is printed: all that is written about the suit goes through this.
   let scrub = (s: string): string => s;
   const fail = (why: string, state: "error" | "changed" = "error"): number => {
     out(JSON.stringify({ state, message: scrub(why).split("\n").map(escapeText).join("\n") }));

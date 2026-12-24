@@ -25,8 +25,7 @@
  * - A review that would change nothing returns `current` without committing.
  * - `answer` (`suit review --answer`) takes the owner's yes/no from an app
  *   instead of asking: only against the plan `planStaged` makes of this very
- *   stage (its fingerprint), one boolean for every waiting item, and never a
- *   yes for an item whose text hides a value (`hiddenValues`).
+ *   stage (its fingerprint) and one boolean for every waiting item.
  * - `contentOnly` (the `suit run` path, Task 14) stages in check mode, so it
  *   never downloads a new package, and decides only the `content` class
  *   (`isContent`). The one fetch it makes is a repair (ruling R30): an
@@ -541,8 +540,7 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
  * The decisions of an answered review, in `pending` order: the owner's answer
  * for each item `planStaged` lists as waiting, and `decide`'s own approval for
  * the rest. Throws `PlanChangedError` when the answers were given for another
- * plan, and an `Error` for a missing, unknown or non-boolean answer, or a yes
- * for an item whose text hid a value.
+ * plan, and an `Error` for a missing, unknown or non-boolean answer.
  */
 async function answeredDecisions(
   stage: Stage,
@@ -553,7 +551,7 @@ async function answeredDecisions(
   const plan = planStaged(stage, entry);
   if (answer.fingerprint !== plan.fingerprint) throw new PlanChangedError();
 
-  const waiting = new Map(plan.waiting.map((e) => [e.key, e]));
+  const waiting = new Set(plan.waiting.map((e) => e.key));
   const given = new Map(Object.entries(answer.answers));
   const unknown = [...given.keys()].filter((k) => !waiting.has(k));
   if (unknown.length > 0) throw new Error(`nothing waits for an answer to: ${unknown.join(", ")}`);
@@ -561,13 +559,6 @@ async function answeredDecisions(
   if (missing.length > 0) throw new Error(`no answer for: ${missing.join(", ")}`);
   const invalid = [...given].filter(([, v]) => typeof v !== "boolean").map(([k]) => k);
   if (invalid.length > 0) throw new Error(`an answer must be true or false: ${invalid.join(", ")}`);
-  const unshown = [...waiting.values()].filter((e) => e.hiddenValues === true && given.get(e.key) === true).map((e) => e.key);
-  if (unshown.length > 0) {
-    throw new Error(
-      `${unshown.join(", ")}: it has env or header values the app can't show; review this suit with \`suit review ${stage.suit}\` in your terminal`,
-    );
-  }
-
   // The rest is what `decide` takes without asking; with no terminal it can ask nothing.
   const automatic = new Set(plan.automatic.map((e) => e.key));
   const rest = pending.filter((p) => !waiting.has(p.item.key));

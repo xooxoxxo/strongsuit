@@ -18,7 +18,6 @@ import { reviewSuit } from "../../src/core/review/review-suit.js";
 import {
   fakeResolver,
   FIXTURE_SERVER_MJS,
-  makeWritableRecursive,
   outsideDir,
   reviewedLocal,
   runCli,
@@ -381,99 +380,49 @@ describe("suit review --answer", { timeout: 30_000 }, () => {
   }, 60_000);
 });
 
-/** `true` for `key` is refused and writes nothing; `false` is accepted. */
-async function cantApprove(key: string): Promise<void> {
-  const p = await plan();
-  expect(entryOf(p, key)).toMatchObject({ hiddenValues: true });
-  const answers = (yes: boolean) => Object.fromEntries(p.waiting.map((e) => [e.key, e.key === key ? yes : true]));
-  const others = p.waiting.filter((e) => e.key !== key && e.hiddenValues === true);
-  expect(others).toEqual([]);
-  await refused(
-    { fingerprint: p.fingerprint, answers: answers(true) },
-    `${key}: it has env or header values the app can't show; review this suit with \`suit review s\` in your terminal`,
-  );
-  const r = await send({ fingerprint: p.fingerprint, answers: answers(false) });
-  // A restriction answered no refuses the suit; an optional item is left out.
-  expect(r.doc.state).toBe(entryOf(p, key).optional ? "updated" : "refused");
-}
-
-describe("suit review --answer and hidden values", { timeout: 30_000 }, () => {
+describe("suit review --answer and env or header values", { timeout: 30_000 }, () => {
   const env = (v: string): string => `, env: {PLAIN: ${v}}`;
 
-  it("a new server with an env value can only be refused", async () => {
-    local(`mcp:\n${server("one", env("secretive"))}`);
-    await cantApprove("mcp:one");
-  });
-
-  it("a new remote server with a header value can only be refused", async () => {
-    local("mcp:\n  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: plain}}\n");
-    await cantApprove("mcp:web");
-  });
-
-  it("a changed value, and an added name, can only be refused", async () => {
-    await reviewedLocal("s", `mcp:\n${server("one", env("old"))}`, {});
-    doc(`mcp:\n${server("one", env("new"))}`);
-    await cantApprove("mcp:one");
-    await reviewSuit("s", { interactive: true, confirmBatch: async () => true, print: () => {} });
-    doc(`mcp:\n${server("one", ", env: {PLAIN: new, MORE: new}")}`);
-    await cantApprove("mcp:one");
-  });
-
-  it("a value refused before can only be refused", async () => {
-    local(`mcp:\n${server("one", env("v"))}`);
-    expect((await runCli(["review", "s"], { tty: true, answers: [false] })).code).toBe(0);
-    await cantApprove("mcp:one");
-  });
-
-  it("a masked value identical to the approved one can be approved", async () => {
-    await reviewedLocal("s", `mcp:\n${server("one", env("same"))}`, {});
-    doc(`mcp:\n${server("one", env("same"), "edited")}`);
-    expect(entryOf(await plan(), "mcp:one")).not.toHaveProperty("hiddenValues");
-    const r = await answer();
-    expect(r.doc).toMatchObject({ state: "updated", approved: ["mcp:one"] });
-  });
-
-  it("an x-block env value can only be refused, and an identical one can be approved", async () => {
-    const x = (v: string, model = "a"): string => `x-codex:\n  model_reasoning_effort: ${model}\n  shell_environment_policy: {set: {K: ${v}}}\n`;
-    local(x("one"));
-    await cantApprove("x:codex");
-    await reviewSuit("s", { interactive: true, confirmBatch: async () => true, print: () => {} });
-    doc(x("one", "b"));
-    expect(entryOf(await plan(), "x:codex")).not.toHaveProperty("hiddenValues");
-    expect((await answer()).doc).toMatchObject({ state: "updated", approved: ["x:codex"] });
-    doc(x("two", "b"));
-    await cantApprove("x:codex");
-  });
-
-  it("a native hook with an env value can only be refused, and an identical one can be approved", async () => {
-    const x = (v: string, cmd = "true"): string =>
-      `x-claude:\n  hooks:\n    Stop:\n      - {hooks: [{type: command, command: '${cmd}', env: {K: ${v}}}]}\n`;
-    local(x("one"));
-    const key = (await plan()).waiting[0].key;
-    expect(key).toMatch(/^xhook:claude:/);
-    await cantApprove(key);
-    await reviewSuit("s", { interactive: true, confirmBatch: async () => true, print: () => {} });
-    doc(x("one", "false"));
-    expect(entryOf(await plan(), key)).not.toHaveProperty("hiddenValues");
-    doc(x("two", "false"));
-    await cantApprove(key);
-  });
-
-  it("removing a server with a value can be approved", async () => {
-    await reviewedLocal("s", `permissions: {shell: deny}\nmcp:\n${server("one", env("v"))}`, {});
-    doc("");
+  /** A yes for everything waiting, `key` included, is taken, and the value isn't printed. */
+  async function approves(key: string, value: string): Promise<void> {
     const p = await plan();
-    for (const e of [...p.waiting, ...p.automatic]) expect(e).not.toHaveProperty("hiddenValues");
-    expect((await answer()).doc).toMatchObject({ state: "updated" });
+    expect(p.waiting.map((e) => e.key)).toContain(key);
+    expect(entryOf(p, key).text).toContain(value);
+    const r = await answer();
+    expect(r.doc).toMatchObject({ state: "updated", inactive: [] });
+    expect(r.doc.approved).toContain(key);
+    expect(JSON.stringify(r.doc) + r.stderr).not.toContain(value);
+    expect(entry()!.items[key]).toMatchObject({ via: "prompt", from: "app" });
+  }
+
+  it("takes a yes for a new and a changed env value", async () => {
+    local(`mcp:\n${server("one", env("VALUEOLD1"))}`);
+    await approves("mcp:one", "VALUEOLD1");
+    doc(`mcp:\n${server("one", env("VALUENEW2"))}`);
+    await approves("mcp:one", "VALUENEW2");
   });
 
-  it("changing only a masked env value changes the fingerprint", async () => {
+  it("takes a yes for a new and a changed header value", async () => {
+    const web = (v: string): string => `mcp:\n  web: {type: http, url: 'https://example.com/mcp', headers: {X-A: ${v}}}\n`;
+    local(web("VALUEOLD1"));
+    await approves("mcp:web", "VALUEOLD1");
+    doc(web("VALUENEW2"));
+    await approves("mcp:web", "VALUENEW2");
+  });
+
+  it("takes a yes for a new and a changed x-block value", async () => {
+    const x = (v: string): string => `x-codex:\n  shell_environment_policy: {set: {K: ${v}}}\n`;
+    local(x("VALUEOLD1"));
+    await approves("x:codex", "VALUEOLD1");
+    doc(x("VALUENEW2"));
+    await approves("x:codex", "VALUENEW2");
+  });
+
+  it("changing only an env value changes the fingerprint", async () => {
     local(`mcp:\n${server("one", env("aaa"))}`);
     const first = await plan();
     doc(`mcp:\n${server("one", env("bbb"))}`);
-    const second = await plan();
-    expect(second.waiting.map((e) => e.text)).toEqual(first.waiting.map((e) => e.text));
-    expect(second.fingerprint).not.toBe(first.fingerprint);
+    expect((await plan()).fingerprint).not.toBe(first.fingerprint);
   });
 });
 
@@ -524,13 +473,10 @@ describe("suit review --answer never prints an env or header value", { timeout: 
     silent(r);
   });
 
-  it("or a part of one that a reason repeats unquoted, from --plan or --answer", async () => {
+  it("or a part of one that a reason repeats unquoted", async () => {
     const value = path.join(libraryDir(), "skills", "SECRETSEG77", "data");
     local(`mcp:\n${server("one", `, env: {DIR: '${value}'}`)}${server("two")}`);
     const left = [{ key: "mcp:one", reason: "env DIR '<hidden>' is in <hidden>, which the suit doesn't have" }];
-    const planned = await runCli(["review", "s", "--plan"]);
-    expect(JSON.parse(planned.stdout).leftOut).toEqual(left);
-    expect(planned.stdout + planned.stderr).not.toContain("SECRETSEG77");
     const r = await answer();
     expect(r.doc.inactive).toEqual(left);
     expect(JSON.stringify(r.doc) + r.stderr).not.toContain("SECRETSEG77");
@@ -571,7 +517,7 @@ describe("suit review --answer never prints an env or header value", { timeout: 
     silent(r);
   });
 
-  it("in an error that quotes it, from --answer or --plan", async () => {
+  it("in an error that quotes it", async () => {
     local(`mcp:\n${server("one", env)}`);
     const resolver: IntegrityResolver = {
       resolve: () => {
@@ -580,33 +526,12 @@ describe("suit review --answer never prints an env or header value", { timeout: 
     };
     const restore = withStdin(Readable.from([Buffer.from(`{"fingerprint":"x","answers":{}}`)]));
     try {
-      for (const argv of [
-        ["review", "s", "--answer", "--json"],
-        ["review", "s", "--plan"],
-      ]) {
-        const r = await runCli(argv, { resolver });
-        expect(r.code).toBe(1);
-        expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: "boom '<hidden>'" });
-        expect(r.stderr).not.toContain(SECRET);
-      }
+      const r = await runCli(["review", "s", "--answer", "--json"], { resolver });
+      expect(r.code).toBe(1);
+      expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: "boom '<hidden>'" });
+      expect(r.stderr).not.toContain(SECRET);
     } finally {
       restore();
-    }
-  });
-
-  it("an approved value doesn't count when the previous snapshot is gone or tampered with", async () => {
-    for (const harm of ["gone", "tampered"] as const) {
-      const name = `s`;
-      fs.rmSync(path.join(strongsuitHome(), "suit.lock"), { force: true });
-      const { outcome } = await reviewedLocal(name, `mcp:\n${server("one", env, harm)}`, {});
-      doc(`mcp:\n${server("one", env, "edited")}`);
-      expect(entryOf(await plan(), "mcp:one")).not.toHaveProperty("hiddenValues");
-      const dir = path.join(strongsuitHome(), "snapshots", outcome.snapshot.suit, outcome.snapshot.id);
-      expect(fs.existsSync(dir), dir).toBe(true);
-      makeWritableRecursive(dir);
-      if (harm === "gone") fs.rmSync(dir, { recursive: true });
-      else fs.writeFileSync(path.join(dir, "extra"), "x");
-      expect(entryOf(await plan(), "mcp:one")).toMatchObject({ hiddenValues: true });
     }
   });
 });
