@@ -1,0 +1,23 @@
+:root {
+  --ss-surface: #0d0c0a;
+  --ss-panel: #14120f;
+  --ss-panel-high: #1a1813;
+  --ss-hair: rgba(243, 236, 220, 0.16);
+  --ss-thread: rgba(224, 168, 46, 0.28);
+  --ss-gold: #e0a82e;
+  --ss-gold-hover: #f0bd4a;
+  --ss-gold-deep: #b28414;
+  --ss-text: #efe9db;
+  --ss-text-body: #b5b0a3;
+  --ss-paper: #f3ecdc;
+  --ss-ink: #221d14;
+  --ss-error: #e07a7a;
+  --ss-error-paper: #9e2a2b;
+  --ss-font-display: "Space Grotesk", system-ui, sans-serif;
+  --ss-font-body: "Ubuntu Sans", system-ui, sans-serif;
+  --ss-font-mono: "Space Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --ss-radius-panel: 12px;
+  --ss-radius-control: 8px;
+  --ss-radius-chip: 4px;
+  --ss-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}

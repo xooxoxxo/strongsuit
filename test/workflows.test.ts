@@ -12,7 +12,7 @@ import { parse } from "yaml";
 import { versionRow } from "../src/core/adapters/versions.js";
 
 const DIR = fileURLToPath(new URL("../.github/workflows/", import.meta.url));
-const WORKFLOWS = ["ci.yml", "docs.yml", "net-tests.yml", "release.yml", "claude-check.yml", "codex-check.yml"];
+const WORKFLOWS = ["ci.yml", "docs.yml", "net-tests.yml", "release.yml", "claude-check.yml", "codex-check.yml", "desktop.yml"];
 
 const text = (name: string): string => fs.readFileSync(path.join(DIR, name), "utf8");
 
@@ -25,7 +25,7 @@ function usesLines(name: string): string[] {
 }
 
 describe("workflows", () => {
-  it("the six workflows are all there is", () => {
+  it("the seven workflows are all there is", () => {
     expect(fs.readdirSync(DIR).filter((n) => n.endsWith(".yml") || n.endsWith(".yaml")).sort()).toEqual([...WORKFLOWS].sort());
   });
 

@@ -27,6 +27,8 @@ suit run coding                      # ONE session wears it; nothing global chan
 
 Coming from 1.0.0: `suit migrate` copies your suits over, then `suit review <suit>` each one.
 
+There is also a [desktop app for macOS](desktop/README.md), a tick grid of your suits (part of the next release; build it from source).
+
 ## Why
 
 Claude Code loads every installed skill's description into every session, and warns when that inflates token usage — but the only stock remedy is deleting skills and re-downloading them later. And as customization grows past skills into MCP servers, hooks, and plugins, "what is my agent wearing right now" stops having an answer.
