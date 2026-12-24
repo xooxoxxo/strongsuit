@@ -55,6 +55,14 @@ Upstream drift and local tamper look identical here — by design. Approval atta
   Re-review required. --yes does not apply to drifted content.
 ```
 
+## Answering from an app
+
+`suit install` is the older path. A suit you keep as `suits/<name>/suit.yaml` is reviewed with `suit review <suit>`, and an app can ask the questions for it: it lists what waits with `suit review <suit> --plan`, then sends your yes or no for each item with `suit review <suit> --answer --json`. The CLI does the review. See [the command reference](/reference/commands) for the format.
+
+- Every waiting item needs its own answer. There is no "approve all".
+- The answers count only for exactly what was listed. If anything changed since, nothing is approved and the app has to list it again.
+- The list shows `env` and header values in full, as `suit review` does in a terminal, so the app receives them. A literal secret that `suit` recognises is redacted, in what you approved before too. `--answer` doesn't print the values back.
+
 ## Keeping up with upstream
 
 ```bash

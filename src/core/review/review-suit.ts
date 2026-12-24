@@ -23,6 +23,9 @@
  *   forward unchanged, so an unapproved change still shows as changed next
  *   time (`--yes` can't approve it).
  * - A review that would change nothing returns `current` without committing.
+ * - `answer` (`suit review --answer`) takes the owner's yes/no from an app
+ *   instead of asking: only against the plan `planStaged` makes of this very
+ *   stage (its fingerprint) and one boolean for every waiting item.
  * - `contentOnly` (the `suit run` path, Task 14) stages in check mode, so it
  *   never downloads a new package, and decides only the `content` class
  *   (`isContent`). The one fetch it makes is a repair (ruling R30): an
@@ -52,7 +55,8 @@ import { loadSnapshot, publishSnapshot, snapshotDigest, SnapshotTamperError, typ
 import type { SnapshotBody, SnapshotRef } from "../snapshot-types.js";
 import { discardStage, stageSuit, type Stage, type StageSource, type StagedTree } from "../stage.js";
 import { treeHash, walkTree } from "../tree.js";
-import { decide, isContent, type DecideOptions, type Pending } from "./decide.js";
+import { decide, isContent, type DecideOptions, type DecisionV2, type Pending } from "./decide.js";
+import { planStaged } from "./plan-json.js";
 import { buildPlan, escapeText, planOfSnapshot, type ReviewItemV2 } from "./plan.js";
 import { pendingFrom, repairingResolver, unholdUnfetched } from "./state.js";
 
@@ -87,6 +91,29 @@ export interface ReviewSuitOptions {
    * `suit run` never sets it.
    */
   reconsiderRefused?: boolean;
+  /**
+   * The owner's answers to a `--plan`, in place of prompts. Nothing is printed;
+   * the outcome, refusals and errors are unscrubbed (`suitScrubber`). Refused items are
+   * asked again, as `suit review` does. Can't be combined with `yes`,
+   * `contentOnly`, `update` or `allowYoungDeps`; `confirm` and
+   * `confirmBatch` are never called.
+   */
+  answer?: ReviewAnswer;
+}
+
+export interface ReviewAnswer {
+  /** The plan's fingerprint. */
+  fingerprint: string;
+  /** One boolean per waiting item, by key; only `true` approves. */
+  answers: Record<string, boolean>;
+}
+
+/** What is being reviewed is no longer what the answers were given for. */
+export class PlanChangedError extends Error {
+  constructor() {
+    super("what waits for approval has changed since it was listed; nothing was approved: list it again");
+    this.name = "PlanChangedError";
+  }
 }
 
 /** Why a `contentOnly` review leaves a new owner out. */
@@ -99,6 +126,8 @@ export interface ReviewOutcome {
   warnings: string[];
   /** The lock entry's revision after this review. */
   revision: number;
+  /** With `answer`: the keys answered yes. */
+  approved?: string[];
 }
 
 /**
@@ -508,12 +537,82 @@ function keepUndecided(stage: Stage, undecided: Pending[], held: string[], entry
 }
 
 /**
+ * The decisions of an answered review, in `pending` order: the owner's answer
+ * for each item `planStaged` lists as waiting, and `decide`'s own approval for
+ * the rest. Throws `PlanChangedError` when the answers were given for another
+ * plan, and an `Error` for a missing, unknown or non-boolean answer.
+ */
+async function answeredDecisions(
+  stage: Stage,
+  entry: SuitLock | undefined,
+  pending: Pending[],
+  answer: ReviewAnswer,
+): Promise<(DecisionV2 & { from?: "app" })[]> {
+  const plan = planStaged(stage, entry);
+  if (answer.fingerprint !== plan.fingerprint) throw new PlanChangedError();
+
+  const waiting = new Set(plan.waiting.map((e) => e.key));
+  const given = new Map(Object.entries(answer.answers));
+  const unknown = [...given.keys()].filter((k) => !waiting.has(k));
+  if (unknown.length > 0) throw new Error(`nothing waits for an answer to: ${unknown.join(", ")}`);
+  const missing = [...waiting.keys()].filter((k) => !given.has(k));
+  if (missing.length > 0) throw new Error(`no answer for: ${missing.join(", ")}`);
+  const invalid = [...given].filter(([, v]) => typeof v !== "boolean").map(([k]) => k);
+  if (invalid.length > 0) throw new Error(`an answer must be true or false: ${invalid.join(", ")}`);
+  // The rest is what `decide` takes without asking; with no terminal it can ask nothing.
+  const automatic = new Set(plan.automatic.map((e) => e.key));
+  const rest = pending.filter((p) => !waiting.has(p.item.key));
+  const stray = rest.find((p) => !automatic.has(p.item.key));
+  if (stray !== undefined) throw new Error(`${stray.item.key}: neither listed as waiting nor as automatic`);
+  // `decide` prints what it takes, in full and with env values: nothing of it may be written.
+  const own = new Map((await decide(rest, { name: stage.suit, origin: stage.origin, interactive: false, print: () => {} })).map((d) => [d.item.key, d]));
+
+  return pending.map((p) => {
+    const key = p.item.key;
+    if (!waiting.has(key)) return own.get(key)!;
+    const approved = given.get(key) === true;
+    return { item: p.item, state: p.state, approved, via: approved ? "prompt" : "refused", from: "app" };
+  });
+}
+
+/**
+ * The stage a review plans: from `source` (the library by default) with the
+ * downloading resolver (`contentOnly`: check mode, repairs only). D2: the
+ * lock's deps go in as `previous`, so a package keeps its recorded pin.
+ * Shared by `reviewSuit` and `planReview`, so both see the same bytes.
+ */
+export function stageForReview(
+  name: string,
+  entry: SuitLock | undefined,
+  opts: Pick<ReviewSuitOptions, "resolver" | "source" | "contentOnly" | "allowYoungDeps" | "update">,
+  onDir?: (dir: string) => void,
+): Promise<Stage> {
+  const resolver = opts.resolver ?? defaultResolver();
+  const lockDeps = entry?.deps ?? [];
+  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
+  if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
+  if (opts.update !== undefined) stageOpts.update = opts.update;
+  if (onDir !== undefined) stageOpts.onDir = onDir;
+  return stageSuit(
+    name,
+    opts.source ?? { kind: "library" },
+    entry?.origin.kind ?? "unknown",
+    opts.contentOnly === true ? repairingResolver(resolver, lockDeps) : resolver,
+    stageOpts,
+  );
+}
+
+/**
  * Reviews suit `name` and publishes what was approved. Throws
  * `RejectedRestrictionError` (refused, nothing changed), `LockUnreadableError`
  * (checked first, before staging), staging errors, and `LockConflictError`
  * when another review committed since the lock was read: run it again.
  */
 export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Promise<ReviewOutcome> {
+  const answer = opts.answer;
+  if (answer !== undefined && (opts.yes === true || opts.contentOnly === true || opts.update === true || opts.allowYoungDeps === true)) {
+    throw new Error("an answer can't be combined with yes, contentOnly, update or allowYoungDeps");
+  }
   // 1. The lock, read once.
   const read = readLockV2();
   if (read.state === "unreadable") throw new LockUnreadableError(lockFilePath(), read.error);
@@ -522,18 +621,13 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
   const origin: Origin = entry?.origin ?? { kind: "unknown" };
   const revision = entry?.revision ?? null;
   const contentOnly = opts.contentOnly === true;
-  const reconsider = opts.reconsiderRefused === true && !contentOnly;
+  const reconsider = (opts.reconsiderRefused === true || answer !== undefined) && !contentOnly;
   const pinnedBefore = (key: string): PinnedItem | undefined =>
     entry !== undefined && Object.prototype.hasOwnProperty.call(entry.items, key) ? entry.items[key] : undefined;
 
   // 2. Stage. contentOnly checks dependencies, it never downloads them.
-  const resolver = opts.resolver ?? defaultResolver();
   const lockDeps = entry?.deps ?? [];
-  // D2: the lock's deps go in as `previous`, so a package keeps its recorded pin.
-  const stageOpts: Parameters<typeof stageSuit>[4] = { previous: lockDeps };
-  if (opts.allowYoungDeps !== undefined) stageOpts.allowYoungDeps = opts.allowYoungDeps;
-  if (opts.update !== undefined) stageOpts.update = opts.update;
-  const staged = await stageSuit(name, opts.source ?? { kind: "library" }, origin.kind, contentOnly ? repairingResolver(resolver, lockDeps) : resolver, stageOpts);
+  const staged = await stageForReview(name, entry, opts);
   let consumed = false;
   try {
     // An owner held only for want of a download is pending, not broken.
@@ -562,7 +656,9 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     if (opts.confirmBatch !== undefined) decideOpts.confirmBatch = opts.confirmBatch;
     if (opts.print !== undefined) decideOpts.print = opts.print;
     const deciding = contentOnly ? pending.filter((p) => isContent(p, origin.kind)) : pending;
-    const decisions = await decide(deciding, decideOpts);
+    const decisions: (DecisionV2 & { from?: "app" })[] =
+      answer === undefined ? await decide(deciding, decideOpts) : await answeredDecisions(stage, entry, pending, answer);
+    const approved = answer === undefined ? {} : { approved: decisions.filter((d) => d.from === "app" && d.approved).map((d) => d.item.key) };
 
     // 5. A rejected restriction, or a rejected manifest item (ruling 19b), refuses the suit.
     const refused = decisions.filter((d) => !d.approved && (d.item.restriction || d.item.type === "manifest"));
@@ -611,6 +707,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       const old = pinnedBefore(item.key);
       if (d !== undefined && (d.approved || d.via === "refused")) {
         pins[item.key] = { hash: item.hash, restriction: item.restriction, approvedAt: now, via: d.via };
+        if (d.from !== undefined) pins[item.key].from = d.from;
       } else if (old !== undefined) {
         pins[item.key] = old;
       } else if (!out.has(item.key) && kept?.undecided.has(item.key) !== true) {
@@ -633,7 +730,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     ) {
       consumed = true;
       discardStage(stage);
-      return { state: "current", snapshot: entry.snapshot, inactive, warnings, revision: entry.revision };
+      return { state: "current", snapshot: entry.snapshot, inactive, warnings, revision: entry.revision, ...approved };
     }
 
     // 10. Publish; this consumes the stage whatever happens.
@@ -649,7 +746,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
       inactive,
       snapshot,
     });
-    return { state: "updated", snapshot, inactive, warnings, revision: written };
+    return { state: "updated", snapshot, inactive, warnings, revision: written, ...approved };
   } catch (err) {
     if (!consumed) {
       try {

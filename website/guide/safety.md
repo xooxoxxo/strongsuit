@@ -38,6 +38,10 @@ suit restore   # put ~/.claude/skills back exactly as it was pre-init
 
 Anything fetched by `suit install` exists only under `~/.claude/strongsuit/quarantine/` until reviewed and approved. Aborting leaves a byte-identical machine. See [Installing remote suits](/guide/review).
 
+## Approving from an app
+
+`suit review <suit> --answer` lets an app send your yes and no answers. Every item that waits for you needs its own explicit `true`, and what a terminal review takes without asking (a file of your own suit, say) is listed to the app and taken the same way. The answers count only while what was listed is unchanged. It refuses to run inside a session wearing a suit, so an agent launched by `suit run` can't use it to approve a suit. That check reads an environment variable: it stops a mistake, not a program that already runs commands as you and clears it. See [Installing remote suits](/guide/review#answering-from-an-app).
+
 ## How the guarantees are enforced
 
 Green tests are not treated as evidence on their own. Every safety guard in this list has a **mutation test**: the guard was deliberately removed or inverted, and the suite was verified to go red — the ledger ignoring ownership, rollback journalling the wrong target, `--yes` approving code execution, drift activating anyway, cleanup deleting arbitrary paths, the sweeper touching live processes' dirs. A guard whose removal no test notices doesn't count as a guarantee.

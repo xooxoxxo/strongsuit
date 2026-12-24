@@ -33,6 +33,8 @@ export interface PinnedItem {
   restriction: boolean;
   approvedAt: string;
   via: Via;
+  /** Set when the answer came from an app (`suit review --answer`). */
+  from?: "app";
 }
 
 export interface SuitLock {

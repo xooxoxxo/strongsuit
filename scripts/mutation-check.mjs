@@ -269,6 +269,22 @@ const MUTATIONS = [
     testFile: "test/commands/core-suits.test.ts",
     test: "refuses a link to a private folder outside the source (R44)",
   },
+  {
+    file: "src/core/review/review-suit.ts",
+    what: "answers taken without comparing the plan's fingerprint",
+    find: "if (answer.fingerprint !== plan.fingerprint) throw new PlanChangedError();",
+    replace: "",
+    testFile: "test/core/review-answer.test.ts",
+    test: "a stale fingerprint changes nothing",
+  },
+  {
+    file: "src/commands/core/review.ts",
+    what: "a suit session may answer its own review",
+    find: "if (process.env.STRONGSUIT_SESSION_ID !== undefined) {",
+    replace: "if (false) {",
+    testFile: "test/core/review-answer.test.ts",
+    test: "refused inside a suit session",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
