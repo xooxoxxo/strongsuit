@@ -135,21 +135,21 @@ describe("after a read", () => {
     state.full = true;
     state.showTab("Items");
     const token = state.token;
-    state.renaming("loom", "weave");
-    // Not written yet.
-    expect(state.reconcile(sample)).toBe("same");
-    expect(state.reconcile(grid(["weave", "folio"], {}))).toBe("followed");
+    const renamed = (name: string) => (name === "loom" ? "weave" : undefined);
+    // Written, but not read back yet: the old grid stays.
+    expect(state.reconcile(sample, renamed)).toBe("same");
+    expect(state.reconcile(grid(["weave", "folio"], {}), renamed)).toBe("followed");
     expect(state.selection).toEqual(suit("weave"));
     expect([state.full, state.tab]).toEqual([true, "Items"]);
     expect(state.wanted(token)).toBe(true);
   });
 
-  it("closes when a suit goes after its rename failed", () => {
+  it("closes a suit that went without a rename, or whose new name went too", () => {
     const state = new PanelState();
     state.open(suit("loom"));
-    state.renaming("loom", "weave");
-    state.renameDone();
     expect(state.reconcile(grid(["weave"], {}))).toBe("closed");
+    state.open(suit("loom"));
+    expect(state.reconcile(grid(["folio"], {}), () => "weave")).toBe("closed");
   });
 });
 

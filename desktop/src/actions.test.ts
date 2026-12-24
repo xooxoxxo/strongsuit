@@ -679,4 +679,100 @@ describe("drafts", () => {
     expect(await l.close()).toBe(true);
     expect(sent()).toEqual([]);
   });
+
+  const DESC = ["describe", "solo"];
+
+  it("goes to the new name when typed after the rename is written and before it is read", async () => {
+    const { it: l } = await ledger();
+    held.set("library", []);
+    const renamed = l.rename("solo", "alone");
+    await tick();
+    expect(l.renamedTo("solo")).toBe("alone");
+    l.type(DESC, "late");
+    release("library");
+    held.clear();
+    await renamed;
+    expect(await l.close()).toBe(true);
+    expect(sent()).toEqual(["rename solo alone", "describe alone <late"]);
+  });
+
+  it("goes to the new name when typed during Saving…, where nothing is read", async () => {
+    const { it: l } = await ledger();
+    held.set("rename", []);
+    held.set("note", []);
+    l.type(NOTE, "n");
+    void l.rename("solo", "alone");
+    const done = l.close();
+    await tick();
+    release("rename");
+    await tick();
+    l.type(DESC, "late");
+    release("note");
+    held.clear();
+    expect(await done).toBe(true);
+    expect(sent()).toContain("describe alone <late");
+    expect(sent()).not.toContain("describe solo <late");
+  });
+
+  it("goes to the new name while the reads after renames fail, and stops once one succeeds", async () => {
+    const { it: l } = await ledger();
+    failures.set("library", "no");
+    await l.rename("solo", "alone");
+    await l.rename("alone", "lone");
+    expect(l.renamedTo("solo")).toBe("lone");
+    l.type(DESC, "late");
+    expect(await l.save(DESC)).toBe(true);
+    expect(sent().at(-1)).toBe("describe lone <late");
+    failures.clear();
+    await l.reload();
+    expect(l.renamedTo("solo")).toBeUndefined();
+  });
+
+  it("lets a name be used again after its suit was renamed away", async () => {
+    const { it: l } = await ledger();
+    failures.set("library", "no");
+    await l.rename("solo", "alone");
+    await l.create("solo");
+    expect(l.renamedTo("solo")).toBeUndefined();
+    await l.rename("alone", "solo");
+    expect([l.renamedTo("alone"), l.renamedTo("solo")]).toEqual(["solo", undefined]);
+  });
+
+  it("takes no draft for a deleted suit while the grid still shows it", async () => {
+    const { it: l } = await ledger();
+    held.set("library", []);
+    const removed = l.remove("solo");
+    await tick();
+    l.type(DESC, "too late");
+    expect(l.draft(DESC)).toBeUndefined();
+    release("library");
+    held.clear();
+    await removed;
+    expect(await l.close()).toBe(true);
+    expect(sent()).toEqual([]);
+  });
+
+  it("takes no draft under either name of a suit renamed and then deleted, unread", async () => {
+    const { it: l } = await ledger();
+    failures.set("library", "no");
+    await l.rename("solo", "alone");
+    await l.remove("alone");
+    l.type(DESC, "a");
+    l.type(["describe", "alone"], "b");
+    expect(await l.close()).toBe(true);
+    expect(sent()).toEqual(["rename solo alone"]);
+  });
+
+  it("is not dropped by the write of a draft that was discarded", async () => {
+    const { it: l } = await ledger();
+    held.set("note", []);
+    l.type(NOTE, "same");
+    const saved = l.save(NOTE);
+    await tick();
+    l.discard(NOTE);
+    l.type(NOTE, "new");
+    release("note");
+    await saved;
+    expect(l.draft(NOTE)).toBe("new");
+  });
 });

@@ -128,8 +128,11 @@ export class Ledger implements Drafts {
   private sending = 0;
   /** What `hooks.unsaved` was last told. */
   private dirty = false;
-  /** A rename written and not yet read back: the panel still says the old name. */
-  private moved: { from: string; to: string } | undefined;
+  /**
+   * Suits renamed (to the new name) or deleted (`null`) by a write that no read
+   * has shown yet: until one does, the grid and the panel say the old name.
+   */
+  private readonly moved = new Map<string, string | null>();
   /** Set by `close`: no new write is taken. */
   private closing: { saved: Promise<boolean>; settle: (saved: boolean) => void; failed: boolean } | undefined;
 
@@ -167,12 +170,22 @@ export class Ledger implements Drafts {
     return saved;
   }
 
+  /** The new name of a suit whose rename no read has shown yet. */
+  renamedTo(suitName: string): string | undefined {
+    let name = suitName;
+    for (let next = this.moved.get(name); next != null; next = this.moved.get(name)) name = next;
+    return name === suitName ? undefined : name;
+  }
+
   draft(args: string[]): string | undefined {
-    return this.drafts.get(this.keyOf(args))?.text;
+    const key = this.keyOf(args);
+    return key === undefined ? undefined : this.drafts.get(key)?.text;
   }
 
   type(args: string[], text: string): void {
     const key = this.keyOf(args);
+    // What it is about is deleted: it could never be written.
+    if (key === undefined) return;
     const draft = this.drafts.get(key);
     if (draft !== undefined) draft.text = text;
     else {
@@ -182,12 +195,14 @@ export class Ledger implements Drafts {
   }
 
   save(args: string[]): Promise<boolean> {
-    const draft = this.drafts.get(this.keyOf(args));
+    const key = this.keyOf(args);
+    const draft = key === undefined ? undefined : this.drafts.get(key);
     return draft === undefined ? Promise.resolve(true) : this.send(draft);
   }
 
   discard(args: string[]): void {
-    if (this.drafts.delete(this.keyOf(args))) this.advance();
+    const key = this.keyOf(args);
+    if (key !== undefined && this.drafts.delete(key)) this.advance();
   }
 
   /** A click on a cell. Inherited cells and read-only suits are left alone. */
@@ -279,11 +294,11 @@ export class Ledger implements Drafts {
       .map((row) => row.name);
   }
 
-  /** `holds` is a suit whose cells are left alone until this is over. */
-  private keyOf(args: string[]): string {
-    const moved = this.moved;
-    const renamed = moved !== undefined && args[0] === "describe" && args[1] === moved.from;
-    return JSON.stringify(renamed ? ["describe", moved.to] : args);
+  /** Where the draft of `args` is kept, under the suit's name of now. `undefined`: the suit is deleted. */
+  private keyOf(args: string[]): string | undefined {
+    if (args[0] !== "describe") return JSON.stringify(args);
+    const name = this.renamedTo(args[1]!) ?? args[1]!;
+    return this.moved.get(name) === null ? undefined : JSON.stringify(["describe", name]);
   }
 
   private saveDrafts(): void {
@@ -300,7 +315,8 @@ export class Ledger implements Drafts {
         const text = draft.text;
         try {
           await suit(draft.args, text);
-          if (draft.text === text) this.drafts.delete(key);
+          // Not one typed after this was discarded, and nothing newer than what was sent.
+          if (this.drafts.get(key) === draft && draft.text === text) this.drafts.delete(key);
         } catch (e) {
           ok = false;
           if (this.closing) this.closing.failed = true;
@@ -324,6 +340,7 @@ export class Ledger implements Drafts {
     this.drafts.set(JSON.stringify(draft.args), draft);
   }
 
+  /** `holds` is a suit whose cells are left alone until this is over. */
   private async write(args: string[], holds?: string): Promise<boolean> {
     let ok = false;
     if (this.closing) return ok;
@@ -339,14 +356,18 @@ export class Ledger implements Drafts {
         const [command, name, to] = args as [string, string, string?];
         if (command === "rename") {
           this.moveDrafts(name, to);
-          this.moved = { from: name, to: to! };
-        } else if (command === "delete") this.moveDrafts(name);
+          // The new name is in use again, whatever had it before.
+          this.moved.delete(to!);
+          this.moved.set(name, to!);
+        } else if (command === "delete") {
+          this.moveDrafts(name);
+          this.moved.set(name, null);
+        } else if (command === "new") this.moved.delete(name);
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
       this.written(ok);
       await this.read();
-      this.moved = undefined;
       if (holds !== undefined) {
         this.busy.splice(this.busy.indexOf(holds), 1);
         this.hooks.changed();
@@ -388,11 +409,15 @@ export class Ledger implements Drafts {
   private async read(): Promise<void> {
     // A quit does not wait for a read, and nothing would be left to show it.
     if (this.closing) return;
+    let fresh = false;
     try {
       this.base = await refresh();
+      fresh = true;
     } catch (e) {
       this.hooks.status("error", messageOf(e));
     }
     this.hooks.changed();
+    // Shown now, so the panel has followed: the old names are done with.
+    if (fresh) this.moved.clear();
   }
 }

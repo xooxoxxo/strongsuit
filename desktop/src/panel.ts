@@ -97,6 +97,8 @@ export interface PanelParts {
   divider: HTMLElement;
   content: OpenContent;
   drafts: Drafts;
+  /** The new name of a suit whose rename the grid does not show yet. */
+  renamedTo(name: string): string | undefined;
   /** The selections of this type in order: as the grid shows them, and all of them. */
   order(type: Selection["type"]): { shown: Selection[]; all: Selection[] };
   /** The selection or the layout changed: call `sync` with the grid. */
@@ -178,18 +180,10 @@ export class Panel {
     this.content?.of.onLeave?.();
   }
 
-  renaming(from: string, to: string): void {
-    this.state.renaming(from, to);
-  }
-
-  renameDone(): void {
-    this.state.renameDone();
-  }
-
   /** Draws the panel for this grid, following a rename and closing on a delete. */
   sync(grid: Grid): "same" | "followed" | "closed" {
     this.grid = grid;
-    const what = this.state.reconcile(grid);
+    const what = this.state.reconcile(grid, this.parts.renamedTo);
     this.settle();
     if (what === "followed") this.content?.of.onRename?.(this.selection!.name);
     this.render();

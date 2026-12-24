@@ -107,6 +107,7 @@ const panel = new Panel({
   divider,
   content: nameAndKind,
   drafts: ledger,
+  renamedTo: (name) => ledger.renamedTo(name),
   order: (type) => {
     const grid = ledger.grid()!;
     if (type === "suit") return { shown: suitOrder(grid), all: suitOrder(grid) };
@@ -220,9 +221,7 @@ async function renameSuit(from: string): Promise<void> {
   if (to === undefined) return focusControl("menu", from);
   // Saved under the old name first; an open panel then follows the new one.
   panel.flush({ type: "suit", name: from });
-  panel.renaming(from, to);
   const renamed = await ledger.rename(from, to);
-  panel.renameDone();
   focusControl("menu", renamed ? to : from);
 }
 

@@ -34,8 +34,6 @@ export class PanelState {
   tab: string | undefined;
   /** Changes with every selection, so that a late answer can be told apart. */
   token = 0;
-  private rename: { from: string; to: string } | undefined;
-
   /** `false` when it is open already. */
   open(selection: Selection): boolean {
     if (this.selection !== undefined && sameSelection(this.selection, selection)) return false;
@@ -65,18 +63,11 @@ export class PanelState {
     return this.selection !== undefined && token === this.token;
   }
 
-  /** A rename of a suit is queued: when its old name goes, what is open follows. */
-  renaming(from: string, to: string): void {
-    this.rename = { from, to };
-  }
-
-  /** The write is over, whether or not the new name has been seen. */
-  renameDone(): void {
-    this.rename = undefined;
-  }
-
-  /** After a read: follows a rename, and closes what is no longer there. */
-  reconcile(grid: Grid): "same" | "followed" | "closed" {
+  /**
+   * After a read: follows a rename, and closes what is no longer there.
+   * `renamedTo` is the new name of a suit that was renamed.
+   */
+  reconcile(grid: Grid, renamedTo: (name: string) => string | undefined = () => undefined): "same" | "followed" | "closed" {
     const at = this.selection;
     if (at === undefined) return "same";
     if (at.type === "item") {
@@ -84,11 +75,10 @@ export class PanelState {
     } else {
       const has = (name: string) => grid.columns.some((c) => c.name === name);
       if (has(at.name)) return "same";
-      const rename = this.rename;
-      if (rename?.from === at.name && has(rename.to)) {
-        this.rename = undefined;
+      const to = renamedTo(at.name);
+      if (to !== undefined && has(to)) {
         // The same suit: the token stays, and so does what was typed.
-        this.selection = { type: "suit", name: rename.to };
+        this.selection = { type: "suit", name: to };
         return "followed";
       }
     }
