@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { libraryDir, suitsDir } from "../../src/core/home.js";
 import { originOf, readLockV2, recordLocalOrigin, recordRemoteOrigin } from "../../src/core/lock.js";
+import { readLibraryMcp, saveLibraryMcp } from "../../src/core/mcp-library.js";
 import { loadSuitDoc } from "../../src/core/suits.js";
 import { outsideDir, runCli, useTempHome, writeLibraryFile, writeSuit } from "../core/helpers.js";
 
@@ -104,11 +105,42 @@ describe("suit delete", () => {
     recordLocalOrigin("gone", "suit new");
     const r = await runCli(["delete", "gone", "--json"]);
     expect(r.code).toBe(0);
-    expect(json(r.stdout)).toEqual({ state: "ok", suit: "gone" });
+    expect(json(r.stdout)).toEqual({ state: "ok", suit: "gone", kept: [] });
     expect(fs.existsSync(path.join(suitsDir(), "gone"))).toBe(false);
     expect(fs.existsSync(path.join(lib, "SKILL.md"))).toBe(true);
     expect(fs.existsSync(libraryDir())).toBe(true);
     expect(lockOrigin("gone")).toBe("unknown");
+  });
+
+  it("delete keeps every server", async () => {
+    saveLibraryMcp("db", { transport: "stdio", command: "lib", args: [], env: {} });
+    writeSuit("gone", "version: 2\nname: gone\nmcp:\n  db: {command: mine, env: {TOKEN: s3cret}}\n  web: {type: http, url: 'https://example.test'}\n");
+    const before = loadSuitDoc("gone").manifest.mcp;
+    const r = await runCli(["delete", "gone", "--json"]);
+    expect(r.code).toBe(0);
+    expect(json(r.stdout)).toEqual({
+      state: "ok",
+      suit: "gone",
+      kept: [
+        { server: "db", as: "db-from-gone" },
+        { server: "web", as: "web" },
+      ],
+    });
+    expect(r.stdout).not.toContain("s3cret");
+    expect(readLibraryMcp("db-from-gone")).toEqual(before.db);
+    expect(readLibraryMcp("web")).toEqual(before.web);
+    expect(fs.existsSync(path.join(suitsDir(), "gone"))).toBe(false);
+  });
+
+  it("delete refuses an unreadable suit.yaml", async () => {
+    const file = writeSuit("broken", "version: 2\nname: [s3cret\n");
+    const r = await runCli(["delete", "broken", "--json"]);
+    expect(r.code).toBe(1);
+    expect(json(r.stdout)).toEqual({
+      state: "error",
+      message: "suit.yaml can't be read, so its MCP settings can't be kept; fix it or remove the folder yourself",
+    });
+    expect(fs.existsSync(file)).toBe(true);
   });
 
   it("lets the name be created again after a delete", async () => {

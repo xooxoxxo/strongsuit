@@ -1,10 +1,13 @@
 /**
- * `suit edit <suit> --add <kind:name> --remove <kind:name> [--from <suit>] [--json]`:
+ * `suit edit <suit> --add <kind:name> --remove <kind:name> [--from <suit>] [--copy <name>] [--json]`:
  * add or remove items of a v2 suit, through the core (`loadSuitDoc` /
  * `saveSuitV2`), one load and one save.
  *
  * A ref is `skills:x`, `commands:x`, `agents:x`, `rules:x` or `mcp:x`.
- * `--from <suit>` names the suit an `mcp:` add copies its server entry from.
+ * An `mcp:` add takes the server from the MCP library; `--from <suit>` copies it
+ * from another suit instead (and saves it to the library if that has none under
+ * the name), `--copy <name>` takes a former copy (`<server>-from-<suit>`).
+ * A removed server is kept in the library before the suit is written.
  * An add of an item the suit already names, or gets through `extends`, is a
  * no-op with a note. A remove of an item only a parent gives is an error naming
  * the parent. Everything is checked before a skill is imported from
@@ -18,9 +21,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { libraryDir, userHome } from "../../core/home.js";
 import { resolveLayers } from "../../core/layers.js";
+import type { McpServerV2 } from "../../core/manifest/mcp.js";
 import { checkName, type FileKind, type ManifestV2 } from "../../core/manifest/types.js";
+import { formerCopies, keepServer, listLibraryMcp, readLibraryMcp, sameServer, saveLibraryMcp } from "../../core/mcp-library.js";
 import { escapeText } from "../../core/review/plan.js";
-import { loadSuitDoc, saveSuitV2, type SuitDoc } from "../../core/suits.js";
+import { listSuitNames, loadSuitDoc, saveSuitV2, type SuitDoc } from "../../core/suits.js";
 import { err, EXIT, message, out } from "./format.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./import.js";
 
@@ -36,6 +41,8 @@ export interface EditJson {
   added: string[];
   removed: string[];
   notes: string[];
+  /** Removed MCP servers and the library name now holding each one's settings. */
+  kept: { server: string; as: string }[];
 }
 
 /** A refused edit (bad ref, inherited item, missing donor): message only, no stack. */
@@ -68,12 +75,12 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 
 /**
  * Pure: applies the changes to a copy of `doc.manifest`. `inherited` maps
- * `kind:name` to the parent suit that gives it. `changes.from` is the donor
- * manifest for `mcp:` adds. Removes run before adds.
+ * `kind:name` to the parent suit that gives it. `changes.server` gives the
+ * settings of an `mcp:` add that changes something. Removes run before adds.
  */
 export function applyEdit(
   doc: SuitDoc,
-  changes: { add: Ref[]; remove: Ref[]; from?: ManifestV2 },
+  changes: { add: Ref[]; remove: Ref[]; server?: (name: string) => McpServerV2 },
   inherited: Map<string, string>,
 ): { manifest: ManifestV2; added: string[]; removed: string[]; notes: string[] } {
   if (doc.readOnly) throw new EditError(`suit '${doc.name}' is read-only (a link or a v1 manifest); edit its target`);
@@ -123,9 +130,8 @@ export function applyEdit(
       continue;
     }
     if (a.kind === "mcp") {
-      const entry = changes.from?.mcp[a.name];
-      if (entry === undefined) throw new EditError(`${refText(a)}: --from <suit> must name a suit that defines mcp server '${a.name}'`);
-      manifest.mcp[a.name] = entry;
+      if (changes.server === undefined) throw new EditError(`${refText(a)}: no settings for the server`);
+      manifest.mcp[a.name] = changes.server(a.name);
     } else {
       manifest[a.kind].push(a.name);
     }
@@ -156,6 +162,50 @@ function inheritedItems(m: ManifestV2): Map<string, string> {
   return map;
 }
 
+/** The suits whose own `mcp` map names the server; unloadable ones are skipped. */
+function definers(server: string): string[] {
+  return listSuitNames().filter((n) => {
+    try {
+      return loadSuitDoc(n).manifest.mcp[server] !== undefined;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** The settings an `mcp:<name>` add gives `suit`: `--copy`, `--from`, else the library's. */
+function serverToAdd(suit: string, name: string, o: { from?: ManifestV2; copy?: string }): McpServerV2 {
+  if (o.copy !== undefined) {
+    if (o.copy !== name && !o.copy.startsWith(`${name}-from-`)) {
+      throw new EditError(`--copy ${o.copy} is not a copy of ${name}: give ${name} or ${name}-from-<suit>`);
+    }
+    const copy = readLibraryMcp(o.copy);
+    if (copy === undefined) throw new EditError(`no '${o.copy}' in the library`);
+    return copy;
+  }
+  if (o.from !== undefined) {
+    const entry = o.from.mcp[name];
+    if (entry === undefined) throw new EditError(`mcp:${name}: --from <suit> must name a suit that defines mcp server '${name}'`);
+    return entry;
+  }
+  const lib = readLibraryMcp(name);
+  if (lib === undefined) {
+    const by = definers(name);
+    const who = by.length === 0 ? "no suit defines it" : `defined by: ${by.join(", ")}`;
+    throw new EditError(`mcp:${name} is not in the library; give --from <suit> (${who})`);
+  }
+  const other = formerCopies(name).find((c) => c.suit === suit && !sameServer(readLibraryMcp(c.name)!, lib));
+  if (other !== undefined) {
+    throw new EditError(`${suit} used other settings for ${name} before: choose --copy ${other.name} or --copy ${name}`);
+  }
+  return lib;
+}
+
+/** Saves a `--from` donor's server, unless the library already has a file under that name. */
+function saveIfNew(name: string, s: McpServerV2): void {
+  if (!listLibraryMcp().some((e) => same(e.name, name))) saveLibraryMcp(name, s);
+}
+
 /** Test seam: runs after the imports and before the save. */
 export interface EditHooks {
   afterImport?: () => void;
@@ -163,7 +213,7 @@ export interface EditHooks {
 
 export async function cmdEdit(
   suit: string,
-  o: { add: string[]; remove: string[]; from?: string; json?: boolean },
+  o: { add: string[]; remove: string[]; from?: string; copy?: string; json?: boolean },
   hooks: EditHooks = {},
 ): Promise<number> {
   const fail = (text: string): number => {
@@ -176,13 +226,14 @@ export async function cmdEdit(
     if (o.add.length === 0 && o.remove.length === 0) throw new EditError("nothing to do: give --add <kind:name> and/or --remove <kind:name>");
     const add = o.add.map(parseRef);
     const remove = o.remove.map(parseRef);
+    const mcpAdds = add.filter((r) => r.kind === "mcp").length;
+    if (o.copy !== undefined && mcpAdds !== 1) throw new EditError("--copy needs exactly one --add mcp:<name>");
+    if (o.copy !== undefined && o.from !== undefined) throw new EditError("give --copy or --from, not both");
     const doc = loadSuitDoc(suit);
-    let from: ManifestV2 | undefined;
-    if (add.some((r) => r.kind === "mcp")) {
-      if (o.from === undefined) throw new EditError("--add mcp:<name> needs --from <suit> that defines the server");
-      from = loadSuitDoc(o.from).manifest;
-    }
-    const applied = applyEdit(doc, { add, remove, ...(from === undefined ? {} : { from }) }, inheritedItems(doc.manifest));
+    const from = mcpAdds > 0 && o.from !== undefined ? loadSuitDoc(o.from).manifest : undefined;
+    const server = (name: string): McpServerV2 =>
+      serverToAdd(suit, name, { ...(from === undefined ? {} : { from }), ...(o.copy === undefined ? {} : { copy: o.copy }) });
+    const applied = applyEdit(doc, { add, remove, server }, inheritedItems(doc.manifest));
 
     // Everything is valid. Find what only ~/.claude/skills has; anything else missing is an error.
     const toImport: string[] = [];
@@ -193,15 +244,23 @@ export async function cmdEdit(
       else throw new EditError(`${ref} is not in the library${r.kind === "skills" ? " or ~/.claude/skills" : ""}`);
     }
     if (applied.added.length === 0 && applied.removed.length === 0) {
-      result = { state: "ok", suit, added: [], removed: [], notes: applied.notes };
+      result = { state: "ok", suit, added: [], removed: [], notes: applied.notes, kept: [] };
     } else {
       for (const name of toImport) {
         const code = cmdImport(path.join(userHome(), ".claude", "skills", name), { as: name, kind: "skills", quiet: true });
         if (code !== EXIT.ok) throw new EditError(`can't import skills:${name} from ~/.claude/skills`);
       }
       hooks.afterImport?.();
+      // Library first: a failed suit write leaves an extra copy and nothing lost.
+      const kept: EditJson["kept"] = [];
+      for (const r of applied.removed.map(parseRef)) {
+        if (r.kind === "mcp") kept.push({ server: r.name, as: keepServer(suit, r.name, doc.manifest.mcp[r.name]) });
+      }
+      if (from !== undefined) {
+        for (const r of applied.added.map(parseRef)) if (r.kind === "mcp") saveIfNew(r.name, applied.manifest.mcp[r.name]);
+      }
       saveSuitV2(applied.manifest, doc.rawHash);
-      result = { state: "ok", suit, added: applied.added, removed: applied.removed, notes: applied.notes };
+      result = { state: "ok", suit, added: applied.added, removed: applied.removed, notes: applied.notes, kept };
     }
   } catch (e) {
     return fail(message(e));
@@ -212,6 +271,7 @@ export async function cmdEdit(
   }
   for (const a of result.added) out(`added ${escapeText(a)}`);
   for (const r of result.removed) out(`removed ${escapeText(r)}`);
+  for (const k of result.kept) out(`kept ${escapeText(k.server)} in the library as ${escapeText(k.as)}`);
   for (const n of result.notes) out(escapeText(n));
   return EXIT.ok;
 }

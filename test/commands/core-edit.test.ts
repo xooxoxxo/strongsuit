@@ -5,13 +5,22 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { applyEdit, cmdEdit, parseRef } from "../../src/commands/core/edit.js";
 import { libraryDir, suitsDir, userHome } from "../../src/core/home.js";
+import { readLibraryMcp, saveLibraryMcp } from "../../src/core/mcp-library.js";
 import { loadSuitDoc, saveSuitV2 } from "../../src/core/suits.js";
 import { outsideDir, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "../core/helpers.js";
 
 useTempHome();
 
 const libSkill = (n: string): string => writeLibraryFile("skills", n, { "SKILL.md": "x" });
-type Json = { state: string; suit?: string; added?: string[]; removed?: string[]; notes?: string[]; message?: string };
+type Json = {
+  state: string;
+  suit?: string;
+  added?: string[];
+  removed?: string[];
+  notes?: string[];
+  kept?: { server: string; as: string }[];
+  message?: string;
+};
 
 async function edit(argv: string[]): Promise<{ code: number; json: Json; stdout: string }> {
   const r = await runCli(["edit", ...argv, "--json"]);
@@ -43,7 +52,7 @@ describe("suit edit", () => {
     writeSuit("s", "version: 2\nname: s\nskills: [a]\n");
     const r = await edit(["s", "--add", "skills:b", "--remove", "skills:a"]);
     expect(r.code).toBe(0);
-    expect(r.json).toEqual({ state: "ok", suit: "s", added: ["skills:b"], removed: ["skills:a"], notes: [] });
+    expect(r.json).toEqual({ state: "ok", suit: "s", added: ["skills:b"], removed: ["skills:a"], notes: [], kept: [] });
     expect(loadSuitDoc("s").manifest.skills).toEqual(["b"]);
   });
 
@@ -190,6 +199,129 @@ describe("suit edit", () => {
     const r = await runCli(["edit", "s", "--add", "skills:a"]);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("added skills:a");
+  });
+});
+
+describe("suit edit with the MCP library", () => {
+  const stdio = (command: string) => ({ transport: "stdio" as const, command, args: [], env: {} });
+  const command = (suit: string): string | undefined => {
+    const s = loadSuitDoc(suit).manifest.mcp.db;
+    return s?.transport === "stdio" ? s.command : undefined;
+  };
+  const libCommand = (name: string): string | undefined => {
+    const s = readLibraryMcp(name);
+    return s?.transport === "stdio" ? s.command : undefined;
+  };
+  const suitWith = (name: string, cmd: string): string =>
+    writeSuit(name, `version: 2\nname: ${name}\nmcp:\n  db: {command: ${cmd}, env: {TOKEN: s3cret}}\n`);
+
+  it("removing the last use keeps the server", async () => {
+    syntheticClaudeHome({});
+    suitWith("web", "node");
+    const before = loadSuitDoc("web").manifest.mcp.db;
+    const r = await edit(["web", "--remove", "mcp:db"]);
+    expect(r.code).toBe(0);
+    expect(r.json.kept).toEqual([{ server: "db", as: "db" }]);
+    expect(r.stdout).not.toContain("s3cret");
+    expect(Object.keys(loadSuitDoc("web").manifest.mcp)).toEqual([]);
+    expect(readLibraryMcp("db")).toEqual(before);
+  });
+
+  it("writes the library before the suit: a failed save loses nothing", async () => {
+    syntheticClaudeHome({});
+    const file = suitWith("web", "node");
+    const r = await editDirect("web", { add: [], remove: ["mcp:db"] }, () => fs.appendFileSync(file, "tags: [x]\n"));
+    expect(r.code).toBe(1);
+    expect(command("web")).toBe("node");
+    expect(libCommand("db")).toBe("node");
+  });
+
+  it("add takes the library copy", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    writeSuit("web", "version: 2\nname: web\n");
+    const r = await edit(["web", "--add", "mcp:db"]);
+    expect(r.code).toBe(0);
+    expect(r.json.added).toEqual(["mcp:db"]);
+    expect(command("web")).toBe("lib");
+  });
+
+  it("add asks which when the suit had other settings", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    suitWith("web", "mine");
+    expect((await edit(["web", "--remove", "mcp:db"])).json.kept).toEqual([{ server: "db", as: "db-from-web" }]);
+    const r = await edit(["web", "--add", "mcp:db"]);
+    expect(r.code).toBe(1);
+    expect(r.json.message).toBe("web used other settings for db before: choose --copy db-from-web or --copy db");
+    expect(command("web")).toBeUndefined();
+    expect((await edit(["web", "--add", "mcp:db", "--copy", "db"])).code).toBe(0);
+    expect(command("web")).toBe("lib");
+  });
+
+  it("another suit's former copy does not ask", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    saveLibraryMcp("db-from-api", stdio("theirs"));
+    writeSuit("web", "version: 2\nname: web\n");
+    expect((await edit(["web", "--add", "mcp:db"])).code).toBe(0);
+    expect(command("web")).toBe("lib");
+  });
+
+  it("--copy picks the former copy", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    saveLibraryMcp("db-from-web", stdio("mine"));
+    writeSuit("web", "version: 2\nname: web\n");
+    const r = await edit(["web", "--add", "mcp:db", "--copy", "db-from-web"]);
+    expect(r.code).toBe(0);
+    expect(r.json.added).toEqual(["mcp:db"]);
+    expect(command("web")).toBe("mine");
+  });
+
+  it("--copy refuses another server's name, a missing copy, and misuse", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    saveLibraryMcp("other", stdio("other"));
+    suitWith("donor", "node");
+    libSkill("a");
+    const file = writeSuit("web", "version: 2\nname: web\n");
+    const before = fs.readFileSync(file);
+    for (const argv of [
+      ["--add", "mcp:db", "--copy", "other"],
+      ["--add", "mcp:db", "--copy", "db-from-nobody"],
+      ["--add", "mcp:db", "--add", "mcp:other", "--copy", "db"],
+      ["--add", "skills:a", "--copy", "db"],
+      ["--add", "mcp:db", "--copy", "db", "--from", "donor"],
+    ]) {
+      const r = await edit(["web", ...argv]);
+      expect(r.code, argv.join(" ")).toBe(1);
+      expect(r.json.state).toBe("error");
+    }
+    expect(fs.readFileSync(file).equals(before)).toBe(true);
+  });
+
+  it("--from saves the donor's settings only when the library has none under that name", async () => {
+    syntheticClaudeHome({});
+    suitWith("a", "first");
+    suitWith("b", "second");
+    writeSuit("c", "version: 2\nname: c\n");
+    writeSuit("d", "version: 2\nname: d\n");
+    expect((await edit(["c", "--add", "mcp:db", "--from", "a"])).code).toBe(0);
+    expect(libCommand("db")).toBe("first");
+    expect((await edit(["d", "--add", "mcp:db", "--from", "b"])).code).toBe(0);
+    expect(command("d")).toBe("second");
+    expect(libCommand("db")).toBe("first");
+  });
+
+  it("an add with no library copy and no flag names the suits that define the server", async () => {
+    syntheticClaudeHome({});
+    suitWith("a", "node");
+    suitWith("b", "node");
+    writeSuit("web", "version: 2\nname: web\n");
+    const r = await edit(["web", "--add", "mcp:db"]);
+    expect(r.code).toBe(1);
+    expect(r.json.message).toBe("mcp:db is not in the library; give --from <suit> (defined by: a, b)");
   });
 });
 
