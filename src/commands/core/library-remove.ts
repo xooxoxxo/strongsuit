@@ -63,18 +63,14 @@ function suitsNaming({ kind, name }: Ref): string[] {
 }
 
 /**
- * The item's path in the library, matching what `suit library` calls an item:
+ * The item's entries in the library, matching what `suit library` calls an item:
  * `<name>` is a folder, or a link to one or to nothing; `<name>.md` (not for
  * skills) is a file or a link that doesn't lead to a folder. A file or a link
  * ending in `.md` is never `<name>.md`'s own item, and a plain file is never
  * `<name>`. An mcp server is `<name>.yaml`.
  */
-function itemPath({ kind, name }: Ref): string {
-  const ref = `${kind}:${name}`;
+export function libraryEntries({ kind, name }: Ref): string[] {
   const dir = kind === "mcp" ? mcpLibraryDir() : path.join(libraryDir(), kind);
-  for (const d of [libraryDir(), dir]) {
-    if (statOf(d)?.isSymbolicLink() === true) throw new EditError(`${d} is a link; delete ${ref} in its target yourself`);
-  }
   const followed = (p: string): fs.Stats | undefined => statOf(p, fs.statSync);
   const found: string[] = [];
   const own = path.join(dir, kind === "mcp" ? `${name}.yaml` : name);
@@ -93,6 +89,18 @@ function itemPath({ kind, name }: Ref): string {
     const fileSt = statOf(file);
     if (fileSt !== undefined && !fileSt.isDirectory() && followed(file)?.isDirectory() !== true) found.push(file);
   }
+  return found;
+}
+
+/** The one entry to delete. A linked library or kind folder is refused. */
+function itemPath(item: Ref): string {
+  const { kind, name } = item;
+  const ref = `${kind}:${name}`;
+  const dir = kind === "mcp" ? mcpLibraryDir() : path.join(libraryDir(), kind);
+  for (const d of [libraryDir(), dir]) {
+    if (statOf(d)?.isSymbolicLink() === true) throw new EditError(`${d} is a link; delete ${ref} in its target yourself`);
+  }
+  const found = libraryEntries(item);
   if (found.length === 0) throw new EditError(`${ref} is not in the library`);
   if (found.length > 1) throw new EditError(`${ref} exists as both '${name}' and '${name}.md'; remove one yourself`);
   return found[0];

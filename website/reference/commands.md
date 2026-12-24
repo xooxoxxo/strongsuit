@@ -101,6 +101,19 @@ Every item in the library (skills, commands, agents, rules), every skill in `~/.
 ### `suit library remove <kind:name> [--json]`
 Deletes an item from the library. It exits 1, deleting nothing, while a suit names the item (the message lists those suits), when any suit can't be loaded (the message names it), or when the item is not in the library. A linked item loses only the link; its target stays. When the library folder or a kind's folder (`library/skills`, `library/mcp`, …) is a link, it exits 1: delete the item in the link's target yourself. It takes one item at a time. Your note on the item stays, so adding it back finds it. `--json` prints `{"state":"ok","kind":"skills","name":"alpha"}`, or the error document.
 
+### `suit info <kind:name> [--json]`
+One item: where it is, its description, files, main text, the suits that have it and your note. A ref is as in `suit edit`. It reads nothing outside the item's own folder: a link inside it that leads out, or nowhere, is an error.
+
+`--json` prints:
+
+```json
+{ "state": "ok", "kind": "skills", "name": "alpha", "where": "library", "description": "…", "path": "~/.strongsuit/library/skills/alpha",
+  "files": [{ "path": "SKILL.md", "size": 47 }], "moreFiles": 0, "text": { "path": "SKILL.md", "content": "…", "truncated": false },
+  "suits": [{ "name": "web", "from": "base" }], "notes": "" }
+```
+
+`where` is `library`, `available` (a skill only in `~/.claude/skills`) or `suits` (a server only suits define). `files` lists 500 at most; `moreFiles` counts the rest. `text` is `SKILL.md` or the item's `.md`, without its frontmatter, the first 256 KiB; it is absent for a binary file. `suits[].from` is the parent a suit inherits the item from. A server has no `text` and adds `"mcp": {"transport", "command", "args", "cwd", "url", "envNames", "headerNames", "differsIn"}`: the library's settings, or without a library copy those of the first suit that defines it. Values of env entries and headers are never printed, and literal secrets in the command, arguments, folder and address show as `<redacted>`. `differsIn` names the suits whose copy differs from the library's. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
 ### `suit note <kind:name> [--json]`
 Sets your note on an item, read from stdin (UTF-8, 64 KiB at most): `echo "for drafts" | suit note skills:alpha`. Blank input removes the note. The item must be in the library, in `~/.claude/skills`, or be a server a suit defines. Notes are kept in `notes/` in the strongsuit home, so they never make a suit need review. `--json` prints `{"state":"ok","kind":"skills","name":"alpha","notes":"for drafts\n"}`, or the error document.
 
@@ -127,7 +140,7 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 
 `added` and `removed` list the `kind:name` refs actually applied. `kept` lists each removed MCP server with the library name holding its settings (`{"server":"db","as":"db-from-web"}`). On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
-`--json` on `show`, `list`, `library`, `edit`, `note`, `describe`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
+`--json` on `show`, `list`, `library`, `info`, `edit`, `note`, `describe`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

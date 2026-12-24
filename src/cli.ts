@@ -26,6 +26,7 @@ import { cmdEdit } from "./commands/core/edit.js";
 import { cmdDelete, cmdRename } from "./commands/core/rename-delete.js";
 import { cmdLibrary } from "./commands/core/library.js";
 import { cmdLibraryRemove } from "./commands/core/library-remove.js";
+import { cmdInfo } from "./commands/core/info.js";
 import { cmdNote } from "./commands/core/note.js";
 import { cmdDescribe } from "./commands/core/describe.js";
 import { cmdList } from "./commands/core/list.js";
@@ -64,7 +65,8 @@ const HELP = `
     list [--json]               Every suit with its origin and review state
     library [--json]            Every library item, skills only in ~/.claude/skills, and MCP servers, with the suits naming them
     library remove <kind:name> [--json]   Delete from the library; refused while a suit has it
-    note <kind:name> [--json]   Set your note on an item from stdin; empty removes it
+    info <kind:name> [--json]   One item: files, main text, suits and notes; never a server's env or header values
+    note <kind:name> [--json]Set your note on an item from stdin; empty removes it
     describe <suit> [--json]    Set a suit's description from stdin; empty removes it
     edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--copy name] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
@@ -94,7 +96,7 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/edit/note/describe/new/rename/delete/status: print one JSON document
+    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
@@ -212,6 +214,9 @@ export async function main(argv: string[]): Promise<number> {
         }
         requireArg(args[1], "kind:name");
         return await cmdLibraryRemove(args[1], { json: cli.flags.json, extra: args.slice(2) });
+      case "info":
+        requireArg(args[0], "kind:name");
+        return await cmdInfo(args[0], { json: cli.flags.json });
       case "note":
         requireArg(args[0], "kind:name");
         return await cmdNote(args[0], { json: cli.flags.json });
