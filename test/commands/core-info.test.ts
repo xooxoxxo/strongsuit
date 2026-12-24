@@ -345,6 +345,40 @@ describe("suit info", () => {
     expect((await info("mcp:c3")).mcp?.args?.[1]).toBe("curl -sH 'X-K: <redacted>' u; curl -fsSLHX-M:<redacted>");
   });
 
+  it("never shows a flagged value, in any spelling, as arguments or in a shell string", async () => {
+    syntheticClaudeHome({});
+    const rows: string[][] = [];
+    for (const v of ["madeupsekrit", "madeup:sekrit"]) {
+      const h = `X-K: ${v}`;
+      for (const flag of ["-H", "-sH", "-fsSLH", "-4sH", "-#H", "--header"]) rows.push([flag, h]);
+      for (const flag of ["-H", "-H=", "-sH", "-fsSLH", "-fsSLH=", "-4sH", "-#H", "-#H=", "--header="]) rows.push([flag + h]);
+      for (const name of ["NAME", "GITHUB_PAT", "SSH_PASSPHRASE", "DB_PASS"]) {
+        const pair = `${name}=${v}`;
+        for (const flag of ["-e", "-e=", "--env="]) rows.push([flag + pair]);
+        rows.push(["-e", pair], ["--env", pair]);
+        for (const before of ["-eOAUTH", "-H", "--header", "-4sH"]) rows.push([before, `-e${pair}`], [before, `--env=${pair}`]);
+      }
+      rows.push(["-eOAUTH=x", `-eDB_PASS=${v}`]);
+    }
+    const quoted = (a: string): string => (a.includes(" ") ? `'${a}'` : a);
+    const leaked: string[] = [];
+    for (const [i, row] of rows.entries()) {
+      const line = `run ${row.map(quoted).join(" ")} img`;
+      // The flag and its value quoted as one word.
+      const last = row[row.length - 1];
+      const words = last.startsWith("-") ? [`'${last}'`, `"${last}"`] : [];
+      const whole = words.map((w) => `run ${[...row.slice(0, -1).map(quoted), w].join(" ")} img`).join("; ");
+      saveLibraryMcp(`q${i}`, { transport: "stdio", command: "sh", args: ["-c", whole], env: {} });
+      saveLibraryMcp(`a${i}`, { transport: "stdio", command: "run", args: row, env: {} });
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      saveLibraryMcp(`c${i}`, { transport: "stdio", command: line, args: [], env: {} });
+      for (const n of [`a${i}`, `s${i}`, `c${i}`, `q${i}`]) {
+        if (/madeup|sekrit/.test(await everything(`mcp:${n}`))) leaked.push(`${n[0]} ${JSON.stringify(row)}`);
+      }
+    }
+    expect(leaked).toEqual([]);
+  }, 60_000);
+
   it("aligns its help lines", async () => {
     expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
   });

@@ -233,8 +233,20 @@ function flagged(flag: string, name: string, bare: string): RegExp {
   );
 }
 
-const HEADER_IN_TEXT = flagged(String.raw`-[A-Za-z]*?H=?\s*|--header(?:=|\s+)`, String.raw`[^:"'\s]+:\s*`, String.raw`(?!\s-|[;|&])[^"'\\]`);
-const ENV_IN_TEXT = flagged(String.raw`-e=?\s*|--env(?:=|\s+)`, String.raw`[A-Za-z_]\w*=`, String.raw`[^\s"';|&\\]`);
+/*
+ * Short flags ending in `H` (`-H`, `-sH`, `-4sH`, `-#H`). A token starting
+ * `-e` is an env flag, whatever its variable's name holds (`-eOAUTH`).
+ */
+const H_CLUSTER = String.raw`-(?!e)[A-Za-z0-9#]*?H`;
+const HEADER_FLAGS = String.raw`${H_CLUSTER}=?\s*|--header(?:=|\s+)`;
+const HEADER_NAME = String.raw`[^:="'\s]+:\s*`;
+const ENV_FLAGS = String.raw`-e=?\s*|--env(?:=|\s+)`;
+const ENV_NAME = String.raw`[A-Za-z_]\w*=`;
+const HEADER_IN_TEXT = flagged(HEADER_FLAGS, HEADER_NAME, String.raw`(?!\s-|[;|&])[^"'\\]`);
+const ENV_IN_TEXT = flagged(ENV_FLAGS, ENV_NAME, String.raw`[^\s"';|&\\]`);
+/** A flag quoted together with its value (`'-eNAME=v'`); unquoted ones are left as they are. */
+const QUOTED_HEADER = flagged("", `(?:${HEADER_FLAGS})${HEADER_NAME}`, "(?!)");
+const QUOTED_ENV = flagged("", `(?:${ENV_FLAGS})${ENV_NAME}`, "(?!)");
 
 function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
   const [flag, dQuote, dName, dValue, sQuote, sName, sValue, end, glued, name, value] = groups;
@@ -248,6 +260,8 @@ function scrubText(s: string): string {
   const whole = /^((?:--?[\w-]+=)?)([a-z][a-z0-9+.-]*:\/\/\S*)$/i.exec(s);
   if (whole !== null) return whole[1] + scrubUrl(whole[2]);
   return s
+    .replace(QUOTED_HEADER, hideFlagged)
+    .replace(QUOTED_ENV, hideFlagged)
     .replace(HEADER_IN_TEXT, hideFlagged)
     .replace(ENV_IN_TEXT, hideFlagged)
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:<redacted>|[^\s<>])+/gi, (found) => {
@@ -257,18 +271,22 @@ function scrubText(s: string): string {
     });
 }
 
+const HEADER_FLAG = new RegExp(`^(?:${H_CLUSTER}|--header)$`);
+const HEADER_ATTACHED = new RegExp(String.raw`^(${H_CLUSTER}=?|--header=)([^-\s=][\s\S]*)$`);
+/** `Name: value`; a `=` before the `:` means it is not one. */
+const HEADER_SHAPE = /^[^:=]*:/;
+
 /** Header and env values given as arguments, which the literal-secret check does not all know. */
 function scrubArgs(args: string[]): string[] {
   return args.map((a, i) => {
-    const before = args[i - 1];
-    // `-H` may be the last of combined short flags (`-sH`).
-    if (/^(-[A-Za-z]*H|--header)$/.test(before ?? "")) return headerLine(a);
-    if (before === "-e" || before === "--env") return envLine(a);
+    const before = args[i - 1] ?? "";
+    if (HEADER_FLAG.test(before) && HEADER_SHAPE.test(a)) return headerLine(a);
+    if ((before === "-e" || before === "--env") && /^[^=\s]+=/.test(a)) return envLine(a);
     // The value attached to its flag: the rest of the argument is the value.
-    const header = /^(-[A-Za-z]*?H=?|--header=)([^-\s=][\s\S]*)$/.exec(a);
-    if (header !== null) return header[1] + headerLine(header[2]);
     const env = /^(-e=?|--env=)([A-Za-z_]\w*=[\s\S]*)$/.exec(a);
     if (env !== null) return env[1] + envLine(env[2]);
+    const header = HEADER_ATTACHED.exec(a);
+    if (header !== null && HEADER_SHAPE.test(header[2])) return header[1] + headerLine(header[2]);
     return scrubText(a);
   });
 }
