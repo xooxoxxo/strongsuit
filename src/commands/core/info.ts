@@ -125,7 +125,7 @@ function readText(file: string): { content: string; truncated: boolean; descript
 function fileDetails({ kind, name }: Ref, at: string, where: "library" | "available"): Details {
   const root = fs.realpathSync(at);
   const single = fs.statSync(root).isFile();
-  const entries = walkTree(root, single ? { logicalName: `${name}.md` } : {});
+  const entries = walkTree(root, { sizeOnly: true, ...(single ? { logicalName: `${name}.md` } : {}) });
   const files: { path: string; size: number }[] = [];
   for (const e of entries) {
     if (e.type === "file") files.push({ path: e.path, size: e.size! });
@@ -144,7 +144,7 @@ function fileDetails({ kind, name }: Ref, at: string, where: "library" | "availa
     path: homeShown(at),
     files: files.slice(0, MAX_FILES).map((f) => ({ path: redactTokens(f.path), size: f.size })),
     moreFiles: Math.max(0, files.length - MAX_FILES),
-    ...(read === undefined ? {} : { text: { path: main!, content: read.content, truncated: read.truncated } }),
+    ...(read === undefined ? {} : { text: { path: redactTokens(main!), content: read.content, truncated: read.truncated } }),
   };
 }
 
@@ -160,16 +160,45 @@ function itemDetails(ref: Ref): Details {
 }
 
 const HIDDEN = "<redacted>";
-/** A `${…}` reference is a name, not a value. */
-const hide = (v: string): string => (v === "" || /^\$\{[^}]+\}$/.test(v) ? v : HIDDEN);
+/** A plain `${VAR}` or `${keychain:…}` is a name, not a value. */
+const REF = /^\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\}$/;
+const hide = (v: string): string => (v === "" || REF.test(v) ? v : HIDDEN);
 
-/** Every address in `s` without its user, query values and fragment. */
-function scrubUrls(s: string): string {
-  return s.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) =>
-    url
-      .replace(/^([^:]+:\/\/)([^/?#]*)@/, (_, scheme: string, user: string) => `${scheme}${hide(user)}@`)
-      .replace(/([?&][^=&#]*=)([^&#]*)/g, (_, key: string, value: string) => key + hide(value))
-      .replace(/#(?!\{)(.+)$/, (_, fragment: string) => `#${hide(fragment)}`),
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** A path segment that looks like a key rather than a word. */
+function isOpaque(segment: string): boolean {
+  if (UUID.test(segment)) return true;
+  const s = segment.replace(/\$\{[^}]*\}/g, "");
+  if (s.length < 16) return false;
+  // Short words and numbers joined up (`server-filesystem-v2`) are a name.
+  if (s.split(/[-_.]/).every((w) => /^([a-z]{1,12}|[A-Z]?[a-z]{1,11}|[0-9]{1,8}|v[0-9]+)$/.test(w))) return false;
+  return /[0-9]/.test(s) || (/[a-z]/.test(s) && /[A-Z]/.test(s)) || s.length >= 32;
+}
+
+/** One whole address without its user, query values, fragment and key-like path parts. */
+function scrubUrl(url: string): string {
+  if (url === HIDDEN || REF.test(url)) return url;
+  const parts = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/i.exec(url);
+  // An address that doesn't parse can't be taken apart safely (a `/` or `?` in a password).
+  if (parts === null || !URL.canParse(url.replace(/\$\{[^}]*\}|<redacted>/g, "1"))) return HIDDEN;
+  const [, scheme, authority, route, query, fragment] = parts;
+  const at = authority.lastIndexOf("@");
+  const host = at === -1 ? authority : `${hide(authority.slice(0, at))}${authority.slice(at)}`;
+  const pathname = route
+    .split("/")
+    .map((s) => (isOpaque(s) ? HIDDEN : s))
+    .join("/");
+  const search = query
+    ?.slice(1)
+    .split("&")
+    .map((pair) => {
+      const eq = pair.indexOf("=");
+      return eq === -1 ? hide(pair) : pair.slice(0, eq + 1) + hide(pair.slice(eq + 1));
+    })
+    .join("&");
+  return (
+    scheme + host + pathname + (search === undefined ? "" : `?${search}`) + (fragment === undefined ? "" : `#${hide(fragment.slice(1))}`)
   );
 }
 
@@ -178,16 +207,57 @@ const headerLine = (s: string): string => s.replace(/^([^:]*:\s*)([\s\S]*)$/, (_
 /** `NAME=value` with the value hidden. */
 const envLine = (s: string): string => s.replace(/^([^=]*=)([\s\S]*)$/, (_, n: string, v: string) => n + hide(v));
 
+/** A header or env flag inside a shell string, then its value: quoted whole, or bare. */
+const HEADER_IN_TEXT =
+  /((?:^|[\s;|&(])(?:-H=?\s*|--header(?:=|\s+)))(?:(\\?["'])([^:"'\s]+:\s*)([\s\S]*?)(\2|$)|([^:"'\s]+:\s*)((?:"[^"]*"?|'[^']*'?|(?!\s-|[;|&])[^"'])*))/g;
+const ENV_IN_TEXT =
+  /((?:^|[\s;|&(])(?:-e=?\s*|--env(?:=|\s+)))(?:(\\?["'])([A-Za-z_]\w*=)([\s\S]*?)(\2|$)|([A-Za-z_]\w*=)((?:"[^"]*"?|'[^']*'?|[^\s"';|&])*))/g;
+
+function hideFlagged(_: string, flag: string, quote?: string, name?: string, value?: string, end?: string, bare?: string, rest?: string): string {
+  return quote === undefined ? flag + bare! + hide(rest!) : flag + quote + name! + hide(value!) + end!;
+}
+
+/** Free text (a command, or a shell string): flagged values and every address in it. */
+function scrubText(s: string): string {
+  const whole = /^((?:--?[\w-]+=)?)([a-z][a-z0-9+.-]*:\/\/\S*)$/i.exec(s);
+  if (whole !== null) return whole[1] + scrubUrl(whole[2]);
+  return s
+    .replace(HEADER_IN_TEXT, hideFlagged)
+    .replace(ENV_IN_TEXT, hideFlagged)
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:<redacted>|[^\s<>])+/gi, (found) => {
+      // Closing quotes and punctuation belong to the text around the address.
+      const tail = /["'`)\];,\\]*$/.exec(found)![0];
+      return scrubUrl(found.slice(0, found.length - tail.length)) + tail;
+    });
+}
+
 /** Header and env values given as arguments, which the literal-secret check does not all know. */
 function scrubArgs(args: string[]): string[] {
   return args.map((a, i) => {
     const before = args[i - 1];
     if (before === "-H" || before === "--header") return headerLine(a);
     if (before === "-e" || before === "--env") return envLine(a);
-    const joined = /^(--header=|--env=)([\s\S]*)$/.exec(a);
-    if (joined !== null) return joined[1] + (joined[1] === "--env=" ? envLine : headerLine)(joined[2]);
-    return scrubUrls(a);
+    // The value attached to its flag: the rest of the argument is the value.
+    const header = /^(-H=?|--header=)([^-\s=][\s\S]*)$/.exec(a);
+    if (header !== null) return header[1] + headerLine(header[2]);
+    const env = /^(-e=?|--env=)([A-Za-z_]\w*=[\s\S]*)$/.exec(a);
+    if (env !== null) return env[1] + envLine(env[2]);
+    return scrubText(a);
   });
+}
+
+/** Shorter env and header values (`1`, `true`) are too common to blank wherever they occur. */
+const MIN_VALUE = 6;
+
+/** Replaces the server's own literal env and header values, wherever else they were written. */
+function withoutValues(server: McpServerV2): (s: string) => string {
+  const own = Object.values(server.transport === "stdio" ? server.env : server.headers);
+  const values = own
+    .flatMap((v) => [v, v.replace(/^(Bearer|Basic|Token)\s+/i, "")])
+    .filter((v) => v.length >= MIN_VALUE && !REF.test(v))
+    .flatMap((v) => [v, encodeURIComponent(v)])
+    .sort((a, b) => b.length - a.length);
+  return (s) => values.reduce((text, v) => text.replaceAll(v, HIDDEN), s);
 }
 
 /** What may be shown of a server: the names of its values, and the rest redacted. */
@@ -207,15 +277,17 @@ function shown(name: string, server: McpServerV2): Omit<NonNullable<InfoJson["mc
     x: {},
   };
   const safe = redact(manifest, findLiteralSecrets(manifest)).mcp[name];
-  const text = (s: string): string => redactTokens(scrubUrls(s));
+  const clean = withoutValues(server);
   if (safe.transport !== "stdio") {
-    return { transport: safe.transport, url: text(safe.url), envNames: [], headerNames: Object.keys(safe.headers).map(redactTokens) };
+    const url = redactTokens(scrubUrl(clean(safe.url)));
+    return { transport: safe.transport, url, envNames: [], headerNames: Object.keys(safe.headers).map(redactTokens) };
   }
+  const cwd = safe.cwd === undefined ? undefined : clean(safe.cwd);
   return {
     transport: safe.transport,
-    command: text(safe.command),
-    args: scrubArgs(safe.args).map(redactTokens),
-    ...(safe.cwd === undefined ? {} : { cwd: text(homeShown(safe.cwd)) }),
+    command: redactTokens(scrubText(clean(safe.command))),
+    args: scrubArgs(safe.args.map(clean)).map(redactTokens),
+    ...(cwd === undefined ? {} : { cwd: redactTokens(path.isAbsolute(cwd) ? homeShown(cwd) : cwd) }),
     envNames: Object.keys(safe.env).map(redactTokens),
     headerNames: [],
   };
@@ -291,8 +363,10 @@ export async function cmdInfo(refArg: string, o: { json?: boolean }): Promise<nu
     else print(info);
     return EXIT.ok;
   } catch (e) {
-    if (o.json === true) out(JSON.stringify({ state: "error", message: message(e) }));
-    else err(escapeText(message(e)));
+    // A walk or file error quotes entry names and link targets.
+    const text = redactTokens(message(e));
+    if (o.json === true) out(JSON.stringify({ state: "error", message: text }));
+    else err(escapeText(text));
     return EXIT.error;
   }
 }

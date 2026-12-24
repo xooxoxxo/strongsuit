@@ -1,8 +1,9 @@
 /** `suit info <kind:name> [--json]`: one item's details. */
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { InfoJson } from "../../src/commands/core/info.js";
 import { libraryDir } from "../../src/core/home.js";
 import { saveLibraryMcp } from "../../src/core/mcp-library.js";
@@ -174,5 +175,113 @@ describe("suit info", () => {
       expect(r.code).toBe(1);
       expect(JSON.parse(r.stdout)).toMatchObject({ state: "error" });
     }
+  });
+
+  it("redacts a token in the main file's path and in errors", async () => {
+    syntheticClaudeHome({});
+    writeLibraryFile("commands", "dir", { [`${TOKEN}.md`]: "x" });
+    expect((await info("commands:dir")).text?.path).toBe("<token>.md");
+    expect(await everything("commands:dir")).not.toContain(TOKEN);
+    const root = writeLibraryFile("skills", "dangling", { "SKILL.md": "x" });
+    fs.symlinkSync(TOKEN, path.join(root, TOKEN));
+    for (const argv of [["info", "skills:dangling", "--json"], ["info", "skills:dangling"]]) {
+      const r = await runCli(argv);
+      expect(r.code).toBe(1);
+      expect(r.stdout + r.stderr).toContain("<token>");
+      expect(r.stdout + r.stderr).not.toContain(TOKEN);
+    }
+  });
+
+  it("sizes files without reading them", async () => {
+    syntheticClaudeHome({});
+    const root = writeLibraryFile("skills", "heavy", { "SKILL.md": "x", blob: "" });
+    // Sparse, and over what a whole-file read accepts.
+    fs.truncateSync(path.join(root, "blob"), 3 * 1024 ** 3);
+    expect((await info("skills:heavy")).files).toEqual([{ path: "SKILL.md", size: 1 }, { path: "blob", size: 3 * 1024 ** 3 }]);
+  });
+
+  it("prints a folder that is not absolute as it is", async () => {
+    syntheticClaudeHome({});
+    // A relative folder resolves against the process's own, here the home.
+    vi.spyOn(process, "cwd").mockReturnValue(os.homedir());
+    onTestFinished(() => vi.restoreAllMocks());
+    const cwds = ["${X}/y", "rel/dir", `/x/${TOKEN}`, path.join(os.homedir(), "work")];
+    const shown: (string | undefined)[] = [];
+    for (const [i, cwd] of cwds.entries()) {
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "node", args: [], env: {}, cwd });
+      shown.push((await info(`mcp:s${i}`)).mcp?.cwd);
+    }
+    expect(shown).toEqual(["${X}/y", "rel/dir", "<redacted>", "~/work"]);
+  });
+
+  it("redacts values attached to short flags and inside shell strings", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("flat", {
+      transport: "stdio",
+      command: "curl -HX-Thing:lit-cmd -eNAME=lit-env",
+      args: ["-HAuthorization: Bearer lit-one", "-H=X-Thing: lit-two", "-eNAME=lit-three", "-e=NAME=lit four"],
+      env: {},
+    });
+    saveLibraryMcp("shell", {
+      transport: "stdio",
+      command: "sh",
+      args: [
+        "-c",
+        "curl -H 'X-Thing: lit a' -H\"X-Other: lit b\" -HX-Third:lit-c --header=X-Four:lit-d https://h.test && docker run -e NAME=lit-e -eB=\"lit f\" -e 'C=lit g' --env=D=lit-h img",
+      ],
+      env: {},
+    });
+    expect((await info("mcp:flat")).mcp?.args).toEqual([
+      "-HAuthorization: <redacted>",
+      "-H=X-Thing: <redacted>",
+      "-eNAME=<redacted>",
+      "-e=NAME=<redacted>",
+    ]);
+    const all = (await everything("mcp:flat")) + (await everything("mcp:shell"));
+    expect(all).not.toContain("lit");
+    expect((await info("mcp:shell")).mcp?.args?.[1]).toContain("docker run -e NAME=<redacted>");
+  });
+
+  it("redacts opaque path segments of an address and keeps words", async () => {
+    syntheticClaudeHome({});
+    const opaque = ["3f2b8c1e-9a4d-4e7b-b1c2-0d5e6f7a8b9c", "Zk9qLm2Xc7Vb4Nh8Tr1Yw6", "0123456789abcdef0123", "QwErTyUiOpAsDfGhJkLzXc"];
+    const words = "api/v1/server-filesystem-v2/mcp";
+    saveLibraryMcp("p", { transport: "http", url: `https://h.test/${words}/${opaque.join("/")}`, headers: {} });
+    saveLibraryMcp("q", { transport: "stdio", command: "npx", args: [`--url=https://h.test/s/${opaque[1]}/sse`], env: {} });
+    expect((await info("mcp:p")).mcp?.url).toBe(`https://h.test/${words}/${opaque.map(() => "<redacted>").join("/")}`);
+    expect((await info("mcp:q")).mcp?.args).toEqual(["--url=https://h.test/s/<redacted>/sse"]);
+  });
+
+  it("hides the server's own env and header values wherever they recur", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("e", {
+      transport: "stdio",
+      command: "run own-value-1",
+      args: ["--x", "pre-own-value-1-post", "a"],
+      env: { A: "own-value-1", B: "a" },
+      cwd: "/srv/own-value-1",
+    });
+    saveLibraryMcp("h", { transport: "http", url: "https://h.test/own-value-2/x", headers: { Authorization: "Bearer own-value-2" } });
+    expect((await info("mcp:e")).mcp).toMatchObject({
+      command: "run <redacted>",
+      args: ["--x", "pre-<redacted>-post", "a"],
+      cwd: "/srv/<redacted>",
+    });
+    expect((await info("mcp:h")).mcp?.url).toBe("https://h.test/<redacted>/x");
+    expect((await everything("mcp:e")) + (await everything("mcp:h"))).not.toContain("own-value");
+  });
+
+  it("parses a whole address, quotes and odd fragments included", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("u", { transport: "http", url: "https://lit-a\"b@h.test/p?q=lit-c'd\"e&lit-bare#lit-f\"g", headers: {} });
+    saveLibraryMcp("v", { transport: "http", url: "https://h.test/p#section=lit-frag", headers: {} });
+    saveLibraryMcp("w", { transport: "stdio", command: "node", args: ["https://h.test/?q=lit-h\"i", "go 'https://lit\"j@h.test/'"], env: {} });
+    expect((await info("mcp:u")).mcp?.url).toBe("https://<redacted>@h.test/p?q=<redacted>&<redacted>#<redacted>");
+    expect((await info("mcp:v")).mcp?.url).toBe("https://h.test/p#<redacted>");
+    expect((await everything("mcp:u")) + (await everything("mcp:v")) + (await everything("mcp:w"))).not.toContain("lit");
+  });
+
+  it("aligns its help lines", async () => {
+    expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
   });
 });

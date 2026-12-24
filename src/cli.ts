@@ -66,7 +66,7 @@ const HELP = `
     library [--json]            Every library item, skills only in ~/.claude/skills, and MCP servers, with the suits naming them
     library remove <kind:name> [--json]   Delete from the library; refused while a suit has it
     info <kind:name> [--json]   One item: files, main text, suits and notes; never a server's env or header values
-    note <kind:name> [--json]Set your note on an item from stdin; empty removes it
+    note <kind:name> [--json]   Set your note on an item from stdin; empty removes it
     describe <suit> [--json]    Set a suit's description from stdin; empty removes it
     edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--copy name] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory

@@ -38,6 +38,8 @@ export interface WalkOptions {
    * recorded as a `symlink` entry, never followed, instead of refused.
    */
   recordExternalLinks?: boolean;
+  /** For listing only: files carry their size and mode, are not read, and have no `sha256`. */
+  sizeOnly?: boolean;
 }
 
 const toPosix = (p: string): string => (path.sep === "/" ? p : p.split(path.sep).join("/"));
@@ -59,7 +61,7 @@ function byteOrder(a: string, b: string): number {
  * O_NONBLOCK (POSIX) keeps a FIFO swapped in after lstat from blocking the
  * open; fstat then refuses it.
  */
-function fileEntry(abs: string, rel: string): TreeEntry {
+function fileEntry(abs: string, rel: string, sizeOnly: boolean): TreeEntry {
   const nofollow = fs.constants.O_NOFOLLOW ?? 0;
   const nonblock = fs.constants.O_NONBLOCK ?? 0;
   let fd: number;
@@ -71,11 +73,13 @@ function fileEntry(abs: string, rel: string): TreeEntry {
   try {
     const st = fs.fstatSync(fd);
     if (!st.isFile()) throw new TreeError(rel, "changed type during the walk (not a regular file)");
+    const mode = st.mode & 0o111 ? "755" : "644";
+    if (sizeOnly) return { path: rel, type: "file", mode, size: st.size };
     const data = fs.readFileSync(fd);
     return {
       path: rel,
       type: "file",
-      mode: st.mode & 0o111 ? "755" : "644",
+      mode,
       sha256: sha256Hex(data),
       size: data.length,
     };
@@ -157,6 +161,7 @@ function walkDir(
   record: boolean,
   out: TreeEntry[],
   dirLinks: DirLink[],
+  sizeOnly: boolean,
 ): void {
   for (const name of fs.readdirSync(dir).sort(byteOrder)) {
     const abs = path.join(dir, name);
@@ -169,9 +174,9 @@ function walkDir(
       out.push({ path: rel, type: "symlink", target: toPosix(target) });
     } else if (st.isDirectory()) {
       out.push({ path: rel, type: "dir" });
-      walkDir(realRoot, abs, rel, record, out, dirLinks);
+      walkDir(realRoot, abs, rel, record, out, dirLinks, sizeOnly);
     } else if (st.isFile()) {
-      out.push(fileEntry(abs, rel));
+      out.push(fileEntry(abs, rel, sizeOnly));
     } else {
       throw new TreeError(rel, "is a special file (not a regular file, directory or link)");
     }
@@ -191,11 +196,12 @@ export function walkTree(root: string, opts: WalkOptions = {}): TreeEntry[] {
     throw new TreeError(root, `can't be resolved (${(err as NodeJS.ErrnoException).code ?? String(err)})`);
   }
   const st = fs.statSync(realRoot);
-  if (st.isFile()) return [fileEntry(realRoot, opts.logicalName ?? path.basename(root))];
+  const sizeOnly = opts.sizeOnly === true;
+  if (st.isFile()) return [fileEntry(realRoot, opts.logicalName ?? path.basename(root), sizeOnly)];
   if (!st.isDirectory()) throw new TreeError(root, "is a special file (not a regular file or directory)");
   const out: TreeEntry[] = [];
   const dirLinks: DirLink[] = [];
-  walkDir(realRoot, realRoot, "", opts.recordExternalLinks === true, out, dirLinks);
+  walkDir(realRoot, realRoot, "", opts.recordExternalLinks === true, out, dirLinks, sizeOnly);
   refuseDirLinkCycles(dirLinks);
   return out;
 }
