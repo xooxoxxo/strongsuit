@@ -17,6 +17,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { LockConflictError } from "../../core/lock.js";
 import { defaultLegacyRoot } from "../../core/migrate.js";
 import { discardStage } from "../../core/stage.js";
 import { listSuitNames } from "../../core/suits.js";
@@ -130,8 +131,10 @@ async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promis
   try {
     const unknown = unknownSuit(name);
     if (unknown !== undefined) return fail(unknown);
+    const answer = await readAnswer();
+    // Only now: the suit may be edited while stdin is waited for.
     scrub = suitScrubber(name);
-    const { state, revision, inactive, warnings, approved } = await reviewSuit(name, { answer: await readAnswer() });
+    const { state, revision, inactive, warnings, approved } = await reviewSuit(name, { answer });
     out(
       JSON.stringify({
         state,
@@ -148,7 +151,8 @@ async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promis
       for (const l of formatOutcome(e)) err(scrub(l));
       return EXIT.refused;
     }
-    return fail(message(e), e instanceof PlanChangedError ? "changed" : "error");
+    // Either way the app has to plan again: another review may have committed first.
+    return fail(message(e), e instanceof PlanChangedError || e instanceof LockConflictError ? "changed" : "error");
   }
 }
 

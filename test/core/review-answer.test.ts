@@ -10,12 +10,13 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
+import { setDefaultResolver, type IntegrityResolver } from "../../src/core/deps/resolve.js";
 import { libraryDir, stagingDir, strongsuitHome } from "../../src/core/home.js";
 import { readLockV2, recordLocalOrigin, recordRemoteOrigin, type SuitLock } from "../../src/core/lock.js";
 import type { ReviewPlanJson } from "../../src/core/review/plan-json.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import {
+  fakeResolver,
   FIXTURE_SERVER_MJS,
   makeWritableRecursive,
   outsideDir,
@@ -194,6 +195,32 @@ describe("suit review --answer", { timeout: 30_000 }, () => {
       await reviewSuit("s", { contentOnly: true, print: () => {} });
       expect(entry()!.revision).toBe(rev + 1);
     });
+  });
+
+  it("a commit that lost a race is changed, so the app plans again", async () => {
+    await reviewedLocal("s", `mcp:\n${server("one")}`, {});
+    doc(`mcp:\n${server("one")}${server("two")}`);
+    const p = await plan();
+    // Another review commits while this one is staging.
+    const resolver: IntegrityResolver = {
+      resolve: (deps, o) => {
+        const file = path.join(strongsuitHome(), "suit.lock");
+        const lock = JSON.parse(fs.readFileSync(file, "utf8"));
+        lock.suits.s.revision += 1;
+        fs.writeFileSync(file, JSON.stringify(lock));
+        setDefaultResolver(fakeResolver);
+        return fakeResolver.resolve(deps, o);
+      },
+    };
+    const restore = withStdin(Readable.from([Buffer.from(JSON.stringify({ fingerprint: p.fingerprint, answers: { "mcp:two": true } }))]));
+    try {
+      const r = await runCli(["review", "s", "--answer", "--json"], { resolver });
+      expect(r.code, r.stdout).toBe(1);
+      expect(JSON.parse(r.stdout)).toEqual({ state: "changed", message: expect.stringContaining("review again") });
+    } finally {
+      restore();
+    }
+    expect(entry()!.items).not.toHaveProperty("mcp:two");
   });
 
   it("a missing answer and an unknown key are refused", async () => {
@@ -509,6 +536,31 @@ describe("suit review --answer never prints an env or header value", { timeout: 
     expect(JSON.stringify(r.doc) + r.stderr).not.toContain("SECRETSEG77");
     // The terminal review shows it, as before.
     expect((await runCli(["review", "s"], { tty: true })).stdout).toContain("is in skills:SECRETSEG77, which");
+  });
+
+  it("of a suit edited while the answers are still coming in", async () => {
+    local(`mcp:\n${server("one")}`);
+    let edited = false;
+    const late = new Readable({
+      read() {
+        if (!edited) doc(`mcp:\n${server("one", env)}`);
+        edited = true;
+        this.push(Buffer.from(`{"fingerprint":"x","answers":{}}`));
+        this.push(null);
+      },
+    });
+    const resolver: IntegrityResolver = {
+      resolve: () => {
+        throw new Error(`boom '${SECRET}'`);
+      },
+    };
+    const restore = withStdin(late);
+    try {
+      const r = await runCli(["review", "s", "--answer", "--json"], { resolver });
+      expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: "boom '<hidden>'" });
+    } finally {
+      restore();
+    }
   });
 
   it("when the answer refuses the suit", async () => {

@@ -143,7 +143,7 @@ export async function main(argv: string[]): Promise<number> {
         allowYoungDeps: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         plan: { type: "boolean", default: false },
-      answer: { type: "boolean", default: false },
+        answer: { type: "boolean", default: false },
         project: { type: "boolean", default: false },
         as: { type: "string" },
         kind: { type: "string" },
