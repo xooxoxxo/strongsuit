@@ -32,7 +32,17 @@ const TAGS: Record<string, Tag> = {
   table: "table", thead: "thead", tbody: "tbody", tr: "tr", th: "th", td: "td",
 };
 
-const isWeb = (address: string): boolean => /^https?:\/\//i.test(address) && URL.canParse(address);
+/** Longer than this and an address is not looked into: parsing one can take seconds. */
+const MAX_ADDRESS = 8 * 1024;
+
+/**
+ * The address a web link opens, as it will be followed (punycode host, escapes
+ * in the host read); `undefined` for anything that is not to be opened.
+ */
+function webAddress(to: string): string | undefined {
+  if (to.length > MAX_ADDRESS || !/^https?:\/\//i.test(to) || !URL.canParse(to)) return undefined;
+  return new URL(to).href;
+}
 
 /** Not to be seen, or reordering what is around it. */
 const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
@@ -47,8 +57,10 @@ export const plain = (s: string): string => s.replace(HIDDEN, spelled);
 /** The same for running text, whose line breaks and tabs stay. */
 const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" || c === "\t" ? c : spelled(c)));
 
-/** A link's text as a reader sees it. */
-const seen = (label: string): string => label.normalize("NFKC").replace(/\s+/g, " ").replace(HIDDEN, "").trim();
+/** Nothing in it that a reader would see. */
+const unseen = (label: string): boolean => label.replace(HIDDEN, "").trim() === "";
+/** The address after a label that is there, seen or not. */
+const after = (label: string, address: string): string => (label === "" ? address : ` ${address}`);
 
 /** An address as written, not percent-encoded. */
 const written = (address: string): string => plain(parser.normalizeLinkText(address));
@@ -62,18 +74,19 @@ function image(token: Token): string {
 }
 
 /**
- * What follows a link's text: where it goes, as it is followed (punycode host,
- * percent-encoded), unless the text is exactly that. No guessing at which texts
- * mislead. `clickable`: the link could be built.
+ * What follows a link's text: where it goes, unless the text is exactly that.
+ * No guessing at which texts mislead. `opens`: the address of the link that was
+ * built, `undefined` when there is none to click.
  */
-function afterLink(link: Token, label: string, clickable: boolean): string {
-  const to = link.attrGet("href") ?? "";
+function afterLink(link: Token, label: string, opens: string | undefined): string {
+  const to = opens ?? link.attrGet("href") ?? "";
   const bare = (s: string) => s.replace(/\/$/, "");
-  const empty = seen(label) === "";
-  let after = "";
-  // A built web link with no text of its own already shows the address as its text.
-  if (to !== "" && bare(label) !== bare(to) && !(clickable && empty)) after = empty ? plain(to) : ` (${plain(to)})`;
-  return after + titled(link);
+  let added = "";
+  // A built link with no text of its own already shows the address as its text.
+  if (to !== "" && bare(label) !== bare(to) && !(opens !== undefined && unseen(label))) {
+    added = unseen(label) ? after(label, plain(to)) : ` (${plain(to)})`;
+  }
+  return added + titled(link);
 }
 
 function build(tokens: Token[]): Node[] {
@@ -88,25 +101,25 @@ function build(tokens: Token[]): Node[] {
     open.push(node);
   };
   // The links that are open, each with the text seen in it so far.
-  const links: { token: Token; label: string; clickable: boolean }[] = [];
+  const links: { token: Token; label: string; opens: string | undefined }[] = [];
   const say = (text: string) => {
     add(links.length > 0 ? plainText(text) : text);
     for (const link of links) link.label += text;
   };
   const one = (token: Token): void => {
     if (token.type === "link_open") {
-      const to = token.attrGet("href") ?? "";
-      const span = isWeb(to) ? el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: plain(to) }) : undefined;
+      const to = webAddress(token.attrGet("href") ?? "");
+      const span = to === undefined ? undefined : el("span", { class: "md-link", role: "link", tabindex: "0", "data-action": "open-link", "data-href": to, title: plain(to) });
       enter(span);
-      links.push({ token, label: "", clickable: span !== undefined && top() === span });
+      // Too deep to build, and there is nothing to click.
+      links.push({ token, label: "", opens: span !== undefined && top() === span ? to : undefined });
     } else if (token.type === "link_close") {
-      const { token: link, label, clickable } = links.pop()!;
-      const to = link.attrGet("href") ?? "";
+      const { token: link, label, opens } = links.pop()!;
       // With no text to click, a web link shows its address instead.
-      if (clickable && seen(label) === "") add(plain(to));
+      if (opens !== undefined && unseen(label)) add(after(label, plain(opens)));
       open.pop();
-      const after = afterLink(link, label, clickable);
-      if (after !== "") add(after);
+      const added = afterLink(link, label, opens);
+      if (added !== "") add(added);
     } else if (token.nesting === 1) {
       const tag = token.hidden ? undefined : TAGS[token.tag];
       const node = tag === undefined ? undefined : el(tag);
