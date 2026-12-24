@@ -207,14 +207,34 @@ const headerLine = (s: string): string => s.replace(/^([^:]*:\s*)([\s\S]*)$/, (_
 /** `NAME=value` with the value hidden. */
 const envLine = (s: string): string => s.replace(/^([^=]*=)([\s\S]*)$/, (_, n: string, v: string) => n + hide(v));
 
-/** A header or env flag inside a shell string, then its value: quoted whole, or bare. */
-const HEADER_IN_TEXT =
-  /((?:^|[\s;|&(])(?:-H=?\s*|--header(?:=|\s+)))(?:(\\?["'])([^:"'\s]+:\s*)([\s\S]*?)(\2|$)|([^:"'\s]+:\s*)((?:"[^"]*"?|'[^']*'?|(?!\s-|[;|&])[^"'])*))/g;
-const ENV_IN_TEXT =
-  /((?:^|[\s;|&(])(?:-e=?\s*|--env(?:=|\s+)))(?:(\\?["'])([A-Za-z_]\w*=)([\s\S]*?)(\2|$)|([A-Za-z_]\w*=)((?:"[^"]*"?|'[^']*'?|[^\s"';|&])*))/g;
+/*
+ * A header or env flag inside a shell string, then its value: quoted, or bare.
+ * Escapes are read in pairs, so `\"` or `\ ` doesn't end a value, and whatever
+ * is glued after a closing quote (`'a'\''b'`) is part of it.
+ */
+const ESC = String.raw`\\[\s\S]`;
+const DQUOTED = String.raw`"(?:${ESC}|[^"\\])*"?`;
+/** From an opening quote to the matching one, then anything glued on; groups: value, end, glued. */
+const INSIDE = String.raw`((?:(?!\2)(?:${ESC}|[^\\]))*)`;
+const CLOSE = String.raw`(\2|\\?$)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*)`;
+const HEADER_IN_TEXT = new RegExp(
+  String.raw`((?:^|[\s;|&(])(?:-H=?\s*|--header(?:=|\s+)))(?:(\\?["'])([^:"'\s]+:\s*)` +
+    INSIDE +
+    CLOSE +
+    String.raw`|([^:"'\s]+:\s*)((?:${ESC}|${DQUOTED}|'[^']*'?|(?!\s-|[;|&])[^"'\\])*))`,
+  "g",
+);
+const ENV_IN_TEXT = new RegExp(
+  String.raw`((?:^|[\s;|&(])(?:-e=?\s*|--env(?:=|\s+)))(?:(\\?["'])([A-Za-z_]\w*=)` +
+    INSIDE +
+    CLOSE +
+    String.raw`|([A-Za-z_]\w*=)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*))`,
+  "g",
+);
 
-function hideFlagged(_: string, flag: string, quote?: string, name?: string, value?: string, end?: string, bare?: string, rest?: string): string {
-  return quote === undefined ? flag + bare! + hide(rest!) : flag + quote + name! + hide(value!) + end!;
+function hideFlagged(_: string, flag: string, quote?: string, name?: string, value?: string, end?: string, glued?: string, bare?: string, rest?: string): string {
+  if (quote === undefined) return flag + bare! + hide(rest!);
+  return flag + quote + name! + (glued ? HIDDEN : hide(value!)) + end!;
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
@@ -249,15 +269,48 @@ function scrubArgs(args: string[]): string[] {
 /** Shorter env and header values (`1`, `true`) are too common to blank wherever they occur. */
 const MIN_VALUE = 6;
 
-/** Replaces the server's own literal env and header values, wherever else they were written. */
-function withoutValues(server: McpServerV2): (s: string) => string {
+/** `v` as it would be written in an address; nothing for a lone surrogate, which can't be. */
+function encoded(v: string): string[] {
+  try {
+    return [encodeURIComponent(v)];
+  } catch {
+    return [];
+  }
+}
+
+/** Replaces every run of `MIN_VALUE` or more characters of `text` that `value` also has. */
+function blankPieces(text: string, value: string): string {
+  let result = "";
+  for (let i = 0; i < text.length; ) {
+    let j = i;
+    while (j < text.length && value.includes(text.slice(i, j + 1))) j++;
+    if (j - i >= MIN_VALUE) {
+      result += HIDDEN;
+      i = j;
+    } else result += text[i++];
+  }
+  return result;
+}
+
+/**
+ * Replaces the server's own literal env and header values, wherever else they
+ * were written. It takes the text before and after the other redaction: it
+ * works on the result, so an address is taken apart while it is still whole,
+ * and when that hid only a part of a value, the parts left over go too.
+ */
+function withoutValues(server: McpServerV2): (before: string, after: string) => string {
   const own = Object.values(server.transport === "stdio" ? server.env : server.headers);
   const values = own
     .flatMap((v) => [v, v.replace(/^(Bearer|Basic|Token)\s+/i, "")])
     .filter((v) => v.length >= MIN_VALUE && !REF.test(v))
-    .flatMap((v) => [v, encodeURIComponent(v)])
+    .flatMap((v) => [v, ...encoded(v)])
     .sort((a, b) => b.length - a.length);
-  return (s) => values.reduce((text, v) => text.replaceAll(v, HIDDEN), s);
+  const count = (s: string, v: string): number => s.split(v).length - 1;
+  return (before, after) =>
+    values.reduce((text, v) => {
+      const replaced = text.replaceAll(v, HIDDEN);
+      return count(before, v) > count(after, v) ? blankPieces(replaced, v) : replaced;
+    }, after);
 }
 
 /** What may be shown of a server: the names of its values, and the rest redacted. */
@@ -279,15 +332,16 @@ function shown(name: string, server: McpServerV2): Omit<NonNullable<InfoJson["mc
   const safe = redact(manifest, findLiteralSecrets(manifest)).mcp[name];
   const clean = withoutValues(server);
   if (safe.transport !== "stdio") {
-    const url = redactTokens(scrubUrl(clean(safe.url)));
+    const url = clean(safe.url, redactTokens(scrubUrl(safe.url)));
     return { transport: safe.transport, url, envNames: [], headerNames: Object.keys(safe.headers).map(redactTokens) };
   }
-  const cwd = safe.cwd === undefined ? undefined : clean(safe.cwd);
+  const args = scrubArgs(safe.args).map(redactTokens);
+  const { cwd } = safe;
   return {
     transport: safe.transport,
-    command: redactTokens(scrubText(clean(safe.command))),
-    args: scrubArgs(safe.args.map(clean)).map(redactTokens),
-    ...(cwd === undefined ? {} : { cwd: redactTokens(path.isAbsolute(cwd) ? homeShown(cwd) : cwd) }),
+    command: clean(safe.command, redactTokens(scrubText(safe.command))),
+    args: args.map((a, i) => clean(safe.args[i], a)),
+    ...(cwd === undefined ? {} : { cwd: clean(cwd, redactTokens(path.isAbsolute(cwd) ? homeShown(cwd) : cwd)) }),
     envNames: Object.keys(safe.env).map(redactTokens),
     headerNames: [],
   };

@@ -281,6 +281,36 @@ describe("suit info", () => {
     expect((await everything("mcp:u")) + (await everything("mcp:v")) + (await everything("mcp:w"))).not.toContain("lit");
   });
 
+  it("blanks own values without undoing the address scrub", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("pre", {
+      transport: "stdio",
+      command: "node",
+      args: ["https://h.test/?sig=madeup1", "-HX-A: https://h.test", "https://h.test/seg/part-two-here?k=madeup2"],
+      env: { U: "https://h.test", P: "h.test/seg/part-two-here?k=madeup2" },
+    });
+    const args = (await info("mcp:pre")).mcp?.args;
+    expect(args?.slice(0, 2)).toEqual(["<redacted>/?sig=<redacted>", "-HX-A: <redacted>"]);
+    expect(await everything("mcp:pre")).not.toMatch(/madeup|part-two|h\.test/);
+  });
+
+  it("does not choke on a lone surrogate in a value", async () => {
+    syntheticClaudeHome({});
+    writeSuit("s", 'version: 2\nname: s\nmcp:\n  odd: {command: node, env: {A: "madeup\\uD800value"}}\n');
+    expect((await info("mcp:odd")).mcp?.command).toBe("node");
+  });
+
+  it("hides a flagged value to its end past escapes", async () => {
+    syntheticClaudeHome({});
+    const script = [
+      String.raw`curl -H "X: aa\"lit1" -HY:aa\ lit2 h; run -e A=made\ lit3 -e B="aa\"lit4" -e "C=aa\"lit5" -e D='aa'\''lit6' img`,
+      String.raw`curl -H 'X: aa'\''lit7' -H \"Z: aa lit8\" h`,
+    ].join("; ");
+    saveLibraryMcp("esc", { transport: "stdio", command: "sh", args: ["-c", script], env: {} });
+    expect(await everything("mcp:esc")).not.toContain("lit");
+    expect((await info("mcp:esc")).mcp?.args?.[1]).toContain("-e A=<redacted> -e B=<redacted>");
+  });
+
   it("aligns its help lines", async () => {
     expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
   });
