@@ -43,6 +43,11 @@ export interface PanelView {
  * `OpenContent` call, and there call `host.redraw()` when the answer comes.
  */
 export interface PanelContent {
+  /**
+   * `true` while there is no answer to draw: the panel shows one loading shape
+   * in place of the name, `lead`, the tabs and the body or full page.
+   */
+  loading?(view: PanelView): boolean;
   tabs?(full: boolean): readonly string[];
   /** Under the name, above the tabs. */
   lead?(view: PanelView): Node[];
@@ -74,6 +79,22 @@ function kindOf(grid: Grid, at: Selection): { word: string; icon: IconName } {
   if (at.type === "suit") return { word: "Suit", icon: "suit" };
   if (rowOf(grid, at)?.available) return { word: "New skill", icon: "New skills" };
   return { word: KIND_WORDS[at.kind], icon: KIND_ICONS[at.kind] };
+}
+
+const bone = (kind = ""): HTMLElement => el("span", { class: `bone ${kind}`.trim(), "aria-hidden": "true" });
+
+/** What stands for the name, the tabs and the blocks while they are read. */
+function skeleton(type: Selection["type"], full: boolean, token: number): HTMLElement {
+  const headline = () => el("div", { class: "headline" }, bone("title"), bone("lead-line"));
+  const block = () => el("div", { class: "block" }, bone("head"), bone(), bone("short"));
+  const tabs = () => el("div", { class: "tabs" }, bone("tab-name"), bone("tab-name"), bone("tab-name"));
+  // A suit starts with its description, which is a field.
+  const first = () => (type === "suit" ? el("div", { class: "block" }, bone("head"), bone("field"), bone("short")) : block());
+  const shape = full
+    ? [el("div", { class: "split" }, el("div", { class: "reader" }, headline(), block(), block()), el("div", { class: "context" }, first(), block(), block()))]
+    : [headline(), tabs(), first(), block(), block()];
+  // Keyed by the selection, so that the next one is held back anew.
+  return el("div", { class: `panel-body skeleton ${type}`, "data-key": `loading ${token} ${full}`, role: "status" }, el("span", { class: "sr" }, "Loading…"), ...shape);
 }
 
 const WIDTH_KEY = "strongsuit.panelWidth";
@@ -222,6 +243,12 @@ export class Panel {
     const view: PanelView = { tab, full, grid: this.grid! };
 
     patchChildren(this.bar, this.barNodes(at, full));
+    if (content.loading?.(view)) {
+      this.scroll.classList.toggle("paged", full);
+      patchChildren(this.scroll, [skeleton(at.type, full, token)]);
+      this.keep(`${token} loading`, focused);
+      return;
+    }
     const own = full ? content.fullPage?.(view) : undefined;
     this.scroll.classList.toggle("paged", own !== undefined);
     if (own !== undefined) {

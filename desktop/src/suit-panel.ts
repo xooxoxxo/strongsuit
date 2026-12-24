@@ -201,7 +201,7 @@ export const suitContent =
 
     function sessionBlocks(): Node[] {
       const warning = failed === undefined ? [] : [el("p", { class: "warned", "data-key": "failed" }, `Could not read the sessions. ${plain(failed)}`)];
-      if (sessions === undefined) return failed === undefined ? [el("p", { class: "dim", "data-key": "loading" }, "Loading sessions…")] : warning;
+      if (sessions === undefined) return warning;
       if (sessions.length === 0) {
         const how = [el("p", {}, "Start the first one in a terminal."), el("code", { class: "box" }, `suit run ${plain(current())}`)];
         return [...warning, block("no-sessions", "No sessions yet", how)];
@@ -228,6 +228,7 @@ export const suitContent =
     load();
 
     return {
+      loading: () => sessions === undefined && failed === undefined,
       tabs: (full) => (full ? [] : ["Overview", "Items", "Sessions"]),
       lead: (view) => state(view),
       body({ tab, grid }) {

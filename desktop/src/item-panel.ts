@@ -300,10 +300,9 @@ export const itemContent =
     const warning = (): Node[] =>
       failed === undefined ? [] : [el("p", { class: "warned", "data-key": "failed" }, `Could not read this item. ${readable(failed)}`)];
 
-    /** What stands in for everything while there is no answer. */
+    /** What stands in for everything while there is no answer: the panel's loading shape, or why. */
     function waiting(): Node[] | undefined {
-      if (info !== undefined) return undefined;
-      return failed === undefined ? [el("p", { class: "dim", "data-key": "loading" }, "Loading…")] : warning();
+      return info === undefined ? warning() : undefined;
     }
 
     function tabbed(tab: string | undefined, view: PanelView): Node[] {
@@ -329,6 +328,11 @@ export const itemContent =
     load();
 
     return {
+      loading(view) {
+        // Followed from the start: a tick made meanwhile is newer than the read on its way.
+        follow(view);
+        return info === undefined && failed === undefined;
+      },
       tabs: () => ["Overview", kind === "mcp" ? "Connection" : "Content", "Notes"],
       lead: () => heading(),
       body(view) {

@@ -178,7 +178,30 @@ describe("the item content", () => {
     infos["skills:x"] = { description: "late answer" };
     const o = await open("skills", "x", false);
     expect(text(o.view())).not.toContain("late answer");
-    expect(text(o.view())).toContain("Loading");
+    expect(o.content.loading!({ tab: "Overview", full: false, grid: { columns: [], groups: [] } })).toBe(true);
+  });
+
+  it("is loading until there is an answer or a failure", async () => {
+    const { ledger, open } = await setup();
+    const view = () => ({ tab: "Overview", full: false, grid: ledger.grid()! as Grid });
+    expect((await open("skills", "x", false)).content.loading!(view())).toBe(true);
+    expect((await open("skills", "x")).content.loading!(view())).toBe(false);
+    failures.set("info", "there is no skills:y");
+    expect((await open("skills", "y")).content.loading!(view())).toBe(false);
+  });
+
+  it("reads again when a tick lands while it is still loading", async () => {
+    const { ledger, open } = await setup();
+    const o = await open("skills", "x", false);
+    const view = () => ({ tab: "Overview", full: false, grid: ledger.grid()! as Grid });
+    o.content.loading!(view());
+    holding.web = ["x"];
+    await ledger.reload();
+    const reads = () => log.filter((l) => l === "info skills:x").length;
+    const before = reads();
+    o.content.loading!(view());
+    await settle();
+    expect(reads()).toBe(before + 1);
   });
 
   it("lists the suits and keeps Delete off, with the reason, while one has the item", async () => {

@@ -16,6 +16,25 @@ export class FakeNode {
     setProperty: (name: string, value: string) => this.setAttribute("style", `${name}: ${value};`),
   };
 
+  hidden = false;
+  readonly classList = {
+    toggle: (name: string, on: boolean) => {
+      const names = new Set((this.getAttribute("class") ?? "").split(" ").filter((n) => n !== ""));
+      if (on) names.add(name);
+      else names.delete(name);
+      this.setAttribute("class", [...names].join(" "));
+    },
+  };
+  get parentElement(): FakeNode | null {
+    return this.parent ?? null;
+  }
+  addEventListener(): void {}
+  /** Only the `[attribute="value"]` selector. */
+  querySelector(selector: string): FakeNode | null {
+    const [, name = "", value] = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector) ?? [];
+    return this.all().find((n) => n.getAttribute(name) === value) ?? null;
+  }
+
   constructor(readonly nodeName: string, data = "") {
     this.text = data;
   }

@@ -149,6 +149,15 @@ function type(o: Open, value: string): void {
 const count = (command: string) => log.filter((l) => l.startsWith(`${command} `)).length;
 
 describe("the suit content", () => {
+  it("is loading until the sessions are read or have failed", async () => {
+    const view = { tab: "Overview", full: false, grid: { columns: [], groups: [] } };
+    const held = await setup(() => new Promise<SessionsJson>(() => {}));
+    expect((await held.open()).content.loading!(view)).toBe(true);
+    expect((await (await setup()).open()).content.loading!(view)).toBe(false);
+    failures.set("sessions", "busy");
+    expect((await (await setup()).open()).content.loading!(view)).toBe(false);
+  });
+
   it("has its tabs docked and none on the full page", async () => {
     const { open } = await setup();
     const o = await open();
