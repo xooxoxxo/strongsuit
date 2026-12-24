@@ -145,6 +145,56 @@ describe("suit usage", () => {
     ]);
   });
 
+  it("looks for typed skills and commands in CLAUDE_CONFIG_DIR", async () => {
+    const config = path.join(user, "config");
+    process.env.CLAUDE_CONFIG_DIR = config;
+    for (const rel of ["skills/moved/SKILL.md", "skills/own/SKILL.md", "commands/own.md"]) {
+      fs.mkdirSync(path.dirname(path.join(config, rel)), { recursive: true });
+      fs.writeFileSync(path.join(config, rel), "x");
+    }
+    fs.mkdirSync(path.join(config, "projects", "p"), { recursive: true });
+    fs.writeFileSync(path.join(config, "projects", "p", "a.jsonl"), typed("2026-03-10", "moved") + typed("2026-03-10", "own"));
+    const items = (await usage("--refresh")).doc.items.map((i: { kind: string; name: string }) => `${i.kind} ${i.name}`);
+    expect(items).toEqual(["skills moved", "commands own"]);
+  });
+
+  it("joins a typed name to a skill the logs know, unless a command file has the name", async () => {
+    fs.mkdirSync(path.join(user, ".claude", "commands"), { recursive: true });
+    fs.writeFileSync(path.join(user, ".claude", "commands", "cmd.md"), "x");
+    log("p/a.jsonl", typed("2026-03-10", "bundled") + typed("2026-03-10", "cmd"));
+    log("p/b.jsonl", skill("2026-03-11", "bundled", 6) + skill("2026-03-11", "cmd", 2));
+    const items = (await usage("--refresh")).doc.items.map((i: { kind: string; name: string; uses: number; outputTokens?: number }) => [
+      i.kind,
+      i.name,
+      i.uses,
+      i.outputTokens,
+    ]);
+    expect(items).toEqual([
+      ["skills", "bundled", 2, 6],
+      ["commands", "cmd", 1, undefined],
+      ["skills", "cmd", 1, 2],
+    ]);
+  });
+
+  it("refresh with no logs on disk reports 0 of 0", async () => {
+    const r = await usage("--refresh");
+    expect(r.stderr).toBe("progress 0 0\n");
+    expect(r.doc.logs).toEqual({ read: 0, total: 0 });
+  });
+
+  it("refresh counts only the logs on disk, not deleted ones still in the index", async () => {
+    log("p/a.jsonl", skill("2026-03-10", "a"));
+    await usage("--refresh");
+    fs.rmSync(path.join(user, ".claude", "projects", "p", "a.jsonl"));
+    const r = await usage("--refresh");
+    expect(r.stderr).toBe("progress 0 0\n");
+    expect(r.doc).toMatchObject({ logs: { read: 0, total: 0 }, items: [{ name: "a", uses: 1 }] });
+  });
+
+  it("says no uses found after a refresh that found none", async () => {
+    expect((await runCli(["usage", "--refresh"])).stdout).toBe("no uses found\n");
+  });
+
   it("gives the saved index with busy true while another refresh runs", async () => {
     log("p/a.jsonl", skill("2026-03-10", "a"));
     await usage("--refresh");

@@ -126,6 +126,16 @@ describe("readLog", () => {
     });
   });
 
+  it("a server name over 128 characters is not a name", async () => {
+    const most = "s".repeat(128);
+    const over = "o".repeat(129);
+    write(
+      reply("r1", 3, { server: over, content: [use("t1", `mcp__${over}__go`)] }),
+      reply("r2", 4, { server: most, content: [use("t2", `mcp__${most}__go`)] }),
+    );
+    expect((await read()).counts).toEqual({ [`mcp:${most}`]: { [DAY]: [1, 4] } });
+  });
+
   it("suit-abc:tdd is tdd and other:tdd is nothing", async () => {
     write(
       reply("r1", 8, { skill: "suit-abc:tdd", content: [use("t1", "Skill", { skill: "suit-abc:tdd" })] }),

@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { libraryDir, userHome } from "../../core/home.js";
+import { claudeConfigDir, libraryDir } from "../../core/home.js";
 import { escapeText } from "../../core/review/plan.js";
 import { listSuitNames, loadSuitDoc } from "../../core/suits.js";
 import { readUsage, type UsageIndex } from "../../core/usage/index-file.js";
@@ -51,12 +51,16 @@ function isDir(p: string): boolean {
   }
 }
 
-/** A name typed as `/name` that is a skill and not also a command. */
-function isTypedSkill(name: string): boolean {
-  const claude = path.join(userHome(), ".claude");
+/**
+ * A name typed as `/name` that is a skill and not also a command. `used`: the
+ * logs know a skill of this name, so it need not be in a skills folder (a
+ * project's or a bundled one is not).
+ */
+function isTypedSkill(name: string, used: boolean): boolean {
+  const claude = claudeConfigDir();
   const command = [path.join(libraryDir(), "commands", name), path.join(libraryDir(), "commands", `${name}.md`), path.join(claude, "commands", `${name}.md`)];
   if (command.some((p) => fs.existsSync(p))) return false;
-  return isDir(path.join(libraryDir(), "skills", name)) || isDir(path.join(claude, "skills", name));
+  return used || isDir(path.join(libraryDir(), "skills", name)) || isDir(path.join(claude, "skills", name));
 }
 
 /** Names of the library's and every loadable suit's MCP servers. */
@@ -96,11 +100,12 @@ interface Sum {
 function summarise(index: UsageIndex): UsageItem[] {
   const sums = new Map<string, Sum>();
   const typed = new Map<string, boolean>();
+  const used = new Set(index.logs.flatMap((log) => Object.keys(log.counts)));
   const skillFor = (key: string): string => {
     if (!key.startsWith("commands:")) return key;
     const name = key.slice("commands:".length);
     let is = typed.get(name);
-    if (is === undefined) typed.set(name, (is = isTypedSkill(name)));
+    if (is === undefined) typed.set(name, (is = isTypedSkill(name, used.has(`skills:${name}`))));
     return is ? `skills:${name}` : key;
   };
   for (const log of index.logs) {
@@ -151,6 +156,11 @@ async function buildUsage(refresh: boolean): Promise<UsageJson> {
       },
     });
     busy = result.busy === true;
+    // No log on disk, so the scan reported nothing; the index may still hold deleted ones.
+    if (!busy && !progress) {
+      progress = { read: 0, total: 0 };
+      err("progress 0 0");
+    }
   }
   const index = readUsage();
   return {
@@ -186,6 +196,9 @@ export async function cmdUsage(o: { refresh?: boolean; json?: boolean }): Promis
   }
   if (usage.busy) err("another refresh is running; this is what is saved so far");
   if (usage.items.length > 0) table(usage.items).forEach(out);
-  else out(usage.updatedAt === null ? "no usage saved yet: suit usage --refresh" : "no uses found");
+  else {
+    const refreshed = o.refresh === true && !usage.busy;
+    out(usage.updatedAt === null && !refreshed ? "no usage saved yet: suit usage --refresh" : "no uses found");
+  }
   return EXIT.ok;
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { withFileLock } from "../fslock.js";
-import { userHome } from "../home.js";
+import { claudeConfigDir } from "../home.js";
 import { allSessions, pidAlive } from "../launch/sessions.js";
 import { appendEntry, compactIndex, loadIndex, removeLeftovers, usageDir, type LogEntry } from "./index-file.js";
 import { readLog, type LogCounts } from "./parse.js";
@@ -111,8 +111,7 @@ async function scan(o: RefreshOptions): Promise<void> {
     afterTorn = false;
   }
 
-  const config = process.env.CLAUDE_CONFIG_DIR || path.join(userHome(), ".claude");
-  const logs = logFiles(path.join(config, "projects"));
+  const logs = logFiles(path.join(claudeConfigDir(), "projects"));
   const changed = logs
     .filter((log) => {
       const old = entries.get(log.path);

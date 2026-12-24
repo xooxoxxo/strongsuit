@@ -119,7 +119,14 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 How often each skill, command, agent and MCP server was used, most used first. It shows the saved index; `--refresh` reads what is new in the logs first and reports `progress <read> <total>` on stderr. If another refresh is running, it shows what is saved so far.
 
 - **What is read:** Claude Code's session logs, in `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`. Codex sessions are not read.
-- **What is stored:** for each log file, names, days, counts and output tokens, in `~/.strongsuit/usage/logs.jsonl` (`STRONGSUIT_HOME` moves it). No prompt or reply text. A deleted log keeps its counts.
+- **What is stored:** in `~/.strongsuit/usage/logs.jsonl` (`STRONGSUIT_HOME` moves it), for each log file:
+  - its path relative to `projects/`, which includes the project folder's name (made from the project's path) and the session id
+  - its size, its modified time and how far it was read
+  - the last request id in it, with the output tokens already counted for that request
+  - whether it ran in a suit
+  - the names of the skills, commands, agents and MCP servers used, with days, counts and output tokens
+
+  No prompt or reply text. A deleted log keeps its entry.
 - **How to delete it:** remove `~/.strongsuit/usage`.
 
 Counts are by name, in any Claude Code session, launched by `suit` or not. A skill typed as a slash command counts as the skill. Rules leave no mark in a log, so they are not counted.

@@ -31,7 +31,7 @@ function itemName(raw: unknown): string | undefined {
  * "claude.ai Context7" or "plugin:a:b", tools say `claude_ai_Context7`, `plugin_a_b`.
  */
 function serverKey(raw: unknown): string | undefined {
-  if (typeof raw !== "string" || raw === "") return undefined;
+  if (typeof raw !== "string" || raw === "" || raw.length > 128) return undefined;
   return `mcp:${raw.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
