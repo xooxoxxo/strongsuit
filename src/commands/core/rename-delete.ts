@@ -10,8 +10,8 @@
  *
  * Rename moves the dir with one `renameSync`, then rewrites the manifest's
  * `name` (loadSuitDoc requires it to match the dir) and moves the lock entry
- * (origin kept, pins reset: see `renameSuitLock`). A failed step rolls the
- * earlier ones back. `--json` prints one document on stdout, errors included
+ * (origin kept, pins reset: see `renameSuitLock`), and session records name
+ * `to` where they named `from`. A failed step rolls the earlier ones back. `--json` prints one document on stdout, errors included
  * (`{"state":"error","message"}`, exit 1).
  */
 
@@ -20,6 +20,7 @@ import path from "node:path";
 import { lstatOrNull } from "../../fsutil.js";
 import { lockFilePath } from "../../core/home.js";
 import { LockUnreadableError, readLockV2, removeSuitLock, renameSuitLock } from "../../core/lock.js";
+import { renameSuitInSessions } from "../../core/launch/sessions.js";
 import { checkName } from "../../core/manifest/types.js";
 import { keepServer } from "../../core/mcp-library.js";
 import { escapeText } from "../../core/review/plan.js";
@@ -92,12 +93,16 @@ export async function cmdRename(from: string, to: string, o: { json?: boolean })
     const newDir = path.dirname(toFile);
     const original = fs.readFileSync(doc.file);
     fs.renameSync(oldDir, newDir);
+    let restoreSessions: (() => void) | undefined;
     try {
       // saveSuitV2 loads an existing file back and needs name and dir to agree, so write fresh.
       fs.rmSync(toFile);
       saveSuitV2({ ...doc.manifest, name: to });
+      // Before the lock: the sessions can be put back, the lock's pins can't.
+      restoreSessions = renameSuitInSessions(from, to);
       renameSuitLock(from, to);
     } catch (e) {
+      restoreSessions?.();
       fs.rmSync(toFile, { force: true });
       fs.writeFileSync(path.join(newDir, "suit.yaml"), original);
       fs.renameSync(newDir, oldDir);

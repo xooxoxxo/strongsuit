@@ -57,7 +57,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="new import show list library info note describe edit rename delete status run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
+  local commands="new import show list library info note describe edit rename delete status sessions run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -106,6 +106,10 @@ _suit_completion() {
     import|legacy-import)
       # File/directory completion (default behavior)
       ;;
+    --suit)
+      local suits=\$(suit completion --list-suits 2>/dev/null)
+      COMPREPLY=($(compgen -W "\$suits" -- "\$cur"))
+      ;;
     --kind)
       COMPREPLY=($(compgen -W "skills commands agents rules" -- "\$cur"))
       ;;
@@ -144,6 +148,7 @@ _suit_completion() {
     'rename:Rename a suit'
     'delete:Remove a suit (not the library)'
     'status:Sessions suit run started in this directory'
+    'sessions:Every launched session and whether it is running'
     'sets:Show defined sets and which one (if any) is active'
     'tailor:Edit a legacy suit'
     'legacy-show:Show a legacy suit manifest'
@@ -216,6 +221,10 @@ _suit_completion() {
             local sets=\$(suit completion --list-sets 2>/dev/null)
             _values 'sets' \$(echo "\$sets" | tr '\n' ' ')
           fi
+          ;;
+        sessions)
+          local suits=\$(suit completion --list-suits 2>/dev/null)
+          _arguments '--suit[only sessions wearing this suit]:suit:('"\$(echo "\$suits" | tr '\\n' ' ')"')' '--json[print one JSON document]'
           ;;
         import|legacy-import)
           # File/directory completion

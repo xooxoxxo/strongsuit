@@ -22,6 +22,7 @@ import { cmdReview } from "./commands/core/review.js";
 import { cmdNew } from "./commands/core/new.js";
 import { cmdShow } from "./commands/core/show.js";
 import { cmdStatus } from "./commands/core/status.js";
+import { cmdSessions } from "./commands/core/sessions.js";
 import { cmdEdit } from "./commands/core/edit.js";
 import { cmdDelete, cmdRename } from "./commands/core/rename-delete.js";
 import { cmdLibrary } from "./commands/core/library.js";
@@ -70,6 +71,7 @@ const HELP = `
     describe <suit> [--json]    Set a suit's description from stdin; empty removes it
     edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--copy name] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
+    sessions [--suit <s>] [--json]   Every launched session, newest first, and whether it is running
     review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
     resume [session-id]         Resume a suit-launched conversation in the suit it was born with
@@ -96,11 +98,12 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status: print one JSON document
+    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status/sessions: print one JSON document
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
     --as <name>               import: the name in the library
+    --suit <suit>             sessions: only those wearing this suit
     --kind <kind>             import: skills (default), commands, agents or rules
     --continue                run: resume the latest suit-launched session here
     --strict                  run: a convenience warning is an error
@@ -152,6 +155,7 @@ export async function main(argv: string[]): Promise<number> {
         json: { type: "boolean", default: false },
         project: { type: "boolean", default: false },
         as: { type: "string" },
+        suit: { type: "string" },
         kind: { type: "string" },
         yes: { type: "boolean", default: false },
         approveCodeExecution: { type: "boolean", default: false },
@@ -249,6 +253,8 @@ export async function main(argv: string[]): Promise<number> {
           return EXIT.usage;
         }
         return await cmdStatus({ json: cli.flags.json });
+      case "sessions":
+        return await cmdSessions({ json: cli.flags.json, ...(cli.flags.suit === undefined ? {} : { suit: cli.flags.suit }) });
       case "legacy-status":
         runStatus(scope, { short: cli.flags.short });
         break;

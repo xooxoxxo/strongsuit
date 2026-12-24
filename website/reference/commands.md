@@ -82,6 +82,13 @@ Every suit, with its origin (`local`, `remote`, `unknown`) and review state. Wit
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
 
+### `suit sessions [--suit <suit>] [--json]`
+Every session `suit run` started, in any directory, newest first. `--suit` keeps those wearing that suit, alone or as part of `a+b`.
+
+`--json` prints `{"state":"ok","sessions":[{"id":"…","suits":["a","b"],"harness":"claude","cwd":"/path","startedAt":"2026-12-01T10:00:00.000Z","running":false}]}`. `startedAt` is when the session was first launched; a resume keeps it. `running` means the recorded process is alive and started when the record says, so a reused process number doesn't count. A record from an older `suit` has no start time, and counts as running only when `ps` shows a process named after the harness. Without `ps`, sessions show as not running. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+`suit rename` rewrites the old name in every session record, so a renamed suit keeps its sessions.
+
 ### `suit library [--json]`
 Every item in the library (skills, commands, agents, rules), every skill in `~/.claude/skills` that is not in the library yet (`available`), and every MCP server in the library or defined by a suit. Each line shows the kind, the name and the suits that name it, or `-`. Works before the strongsuit home exists. A suit that cannot be loaded is skipped.
 
@@ -140,7 +147,7 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 
 `added` and `removed` list the `kind:name` refs actually applied. `kept` lists each removed MCP server with the library name holding its settings (`{"server":"db","as":"db-from-web"}`). On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
-`--json` on `show`, `list`, `library`, `info`, `edit`, `note`, `describe`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
+`--json` on `show`, `list`, `library`, `info`, `edit`, `note`, `describe`, `new`, `rename`, `delete`, `status` and `sessions` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 
