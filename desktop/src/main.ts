@@ -6,10 +6,11 @@ import "@fontsource/space-mono/400.css";
 import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
-import { onQuit, quit, setUnsaved } from "./api";
-import { askName, chooseDonor, confirmDelete, confirmForget, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
+import { onQuit, openLink, quit, setUnsaved } from "./api";
+import { askName, chooseDonor, confirmDelete, confirmForget, confirmRemoveItem, menuAfterRedraw, openMenu, showDetails } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
+import { type InfoJson, itemContent } from "./item-panel";
 import { nameAndKind, Panel } from "./panel";
 import { itemOrder, type Selection, suitOrder } from "./panel-state";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
@@ -102,10 +103,20 @@ const ledger = new Ledger({
   unsaved: (any) => void setUnsaved(any),
 });
 
+const openItem = itemContent({
+  read: (ref) => ledger.read(["info", ref]) as Promise<InfoJson>,
+  remove: (ref) => ledger.removeItem(ref),
+  confirmRemove: (word, name) => answered(confirmRemoveItem(word, name)),
+  openLink: (url) => {
+    status.clear();
+    openLink(url).catch((e: unknown) => status.show("error", String(e)));
+  },
+});
+
 const panel = new Panel({
   aside,
   divider,
-  content: nameAndKind,
+  content: (host) => (host.selection.type === "item" ? openItem(host) : nameAndKind(host)),
   drafts: ledger,
   renamedTo: (name) => ledger.renamedTo(name),
   order: (type) => {

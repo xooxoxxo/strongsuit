@@ -55,6 +55,11 @@ export async function confirmDelete(name: string, servers: string[]): Promise<bo
   return (await modal(`Delete suit “${name}”?`, body, [submit("Delete", "ok", "danger")])) === "ok";
 }
 
+export async function confirmRemoveItem(word: string, name: string): Promise<boolean> {
+  const text = "This deletes the library’s copy and can’t be undone from the app. If it is a link, only the link goes. Your note on it is kept.";
+  return (await modal(`Delete “${name}” from the library?`, [el("p", {}, `${word}. ${text}`)], [submit("Delete from library", "ok", "danger")])) === "ok";
+}
+
 export async function confirmForget(target: string, server: string): Promise<boolean> {
   const text = el("p", {}, `No other suit defines ${server}. Its server settings in ${target} will be deleted and can't be restored from the app.`);
   return (await modal(`Delete the MCP server “${server}”?`, [text], [submit("Delete", "ok", "danger")])) === "ok";

@@ -18,9 +18,16 @@ function patchElement(old: Element, next: Element): void {
 
 export function patchChildren(parent: Node, next: ChildNode[]): void {
   const pool = new Map<string, ChildNode[]>();
-  for (const node of parent.childNodes) pool.set(keyOf(node), [...(pool.get(keyOf(node)) ?? []), node]);
+  for (const node of parent.childNodes) {
+    const key = keyOf(node);
+    const same = pool.get(key);
+    if (same === undefined) pool.set(key, [node]);
+    else same.push(node);
+  }
+  // Each list is taken from its end: a long text's page has thousands alike.
+  for (const same of pool.values()) same.reverse();
   const nodes = next.map((built) => {
-    const old = pool.get(keyOf(built))?.shift();
+    const old = pool.get(keyOf(built))?.pop();
     if (old === undefined) return built;
     if (old.nodeType === 1) patchElement(old as Element, built as Element);
     else if ((old as Text).data !== (built as Text).data) (old as Text).data = (built as Text).data;

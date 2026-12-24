@@ -776,3 +776,24 @@ describe("drafts", () => {
     expect(l.draft(NOTE)).toBe("new");
   });
 });
+
+describe("delete from library", () => {
+  it("drops the unwritten note and takes no new one until a read shows it gone", async () => {
+    const ledger = new Ledger({ changed: () => {}, status: () => {}, chooseDonor: async () => undefined, confirmForget: async () => true, unsaved: () => {} });
+    await ledger.reload();
+    ledger.type(["note", "skills:x"], "text");
+    held.set("library", []);
+    const removed = ledger.removeItem("skills:x");
+    await tick();
+    release("library"); // the remove; the read after it is now held
+    await tick();
+    ledger.type(["note", "skills:x"], "more");
+    expect(ledger.draft(["note", "skills:x"])).toBeUndefined();
+    const waiting = held.get("library")!;
+    held.delete("library");
+    waiting.forEach((go) => go());
+    await expect(removed).resolves.toBe(true);
+    expect(log).toContain("library remove skills:x");
+    expect(log.filter((l) => l.startsWith("note "))).toEqual([]);
+  });
+});

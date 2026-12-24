@@ -48,6 +48,15 @@ export class FakeNode {
     if (this.attrs.delete(name)) changes.push(this);
   }
 
+  get dataset(): Record<string, string> {
+    const camel = (name: string) => name.slice(5).replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+    return Object.fromEntries([...this.attrs].filter(([n]) => n.startsWith("data-")).map(([n, v]) => [camel(n), v]));
+  }
+  /** Only the `[attribute]` selector. */
+  closest(selector: string): FakeNode | null {
+    return this.hasAttribute(selector.slice(1, -1)) ? this : (this.parent?.closest(selector) ?? null);
+  }
+
   get tabIndex(): number {
     return Number(this.getAttribute("tabindex") ?? -1);
   }

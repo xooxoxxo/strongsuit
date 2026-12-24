@@ -133,6 +133,8 @@ export class Ledger implements Drafts {
    * has shown yet: until one does, the grid and the panel say the old name.
    */
   private readonly moved = new Map<string, string | null>();
+  /** Items deleted from the library that no read has shown yet. */
+  private readonly removed = new Set<string>();
   /** Set by `close`: no new write is taken. */
   private closing: { saved: Promise<boolean>; settle: (saved: boolean) => void; failed: boolean } | undefined;
 
@@ -148,9 +150,14 @@ export class Ledger implements Drafts {
   reload(): Promise<void> {
     this.waitingRead ??= this.queue.push(async () => {
       this.waitingRead = undefined;
-      await this.read();
+      await this.readGrid();
     });
     return this.waitingRead;
+  }
+
+  /** A read in turn with the writes, so that its answer is not older than one. */
+  read(args: string[]): Promise<unknown> {
+    return new Promise((resolve, reject) => void this.queue.push(() => suit(args).then(resolve, reject)));
   }
 
   /**
@@ -245,7 +252,7 @@ export class Ledger implements Drafts {
       this.written(ok);
       this.pending.splice(this.pending.indexOf(edit), 1);
       this.hooks.changed();
-      await this.read();
+      await this.readGrid();
     });
   }
 
@@ -260,6 +267,11 @@ export class Ledger implements Drafts {
 
   remove(name: string): Promise<boolean> {
     return this.write(["delete", name], name);
+  }
+
+  /** Deletes an item from the library; its unwritten note goes with it. */
+  removeItem(ref: string): Promise<boolean> {
+    return this.write(["library", "remove", ref]);
   }
 
   /** The row of a cell that may be written, else `undefined`. */
@@ -294,8 +306,9 @@ export class Ledger implements Drafts {
       .map((row) => row.name);
   }
 
-  /** Where the draft of `args` is kept, under the suit's name of now. `undefined`: the suit is deleted. */
+  /** Where the draft of `args` is kept, under the suit's name of now. `undefined`: what it is about is deleted. */
   private keyOf(args: string[]): string | undefined {
+    if (args[0] === "note" && this.removed.has(args[1]!)) return undefined;
     if (args[0] !== "describe") return JSON.stringify(args);
     const name = this.renamedTo(args[1]!) ?? args[1]!;
     return this.moved.get(name) === null ? undefined : JSON.stringify(["describe", name]);
@@ -363,11 +376,15 @@ export class Ledger implements Drafts {
           this.moveDrafts(name);
           this.moved.set(name, null);
         } else if (command === "new") this.moved.delete(name);
+        else if (command === "library") {
+          this.drafts.delete(JSON.stringify(["note", to!]));
+          this.removed.add(to!);
+        }
       } catch (e) {
         this.hooks.status("error", messageOf(e));
       }
       this.written(ok);
-      await this.read();
+      await this.readGrid();
       if (holds !== undefined) {
         this.busy.splice(this.busy.indexOf(holds), 1);
         this.hooks.changed();
@@ -406,7 +423,7 @@ export class Ledger implements Drafts {
     settle(!failed);
   }
 
-  private async read(): Promise<void> {
+  private async readGrid(): Promise<void> {
     // A quit does not wait for a read, and nothing would be left to show it.
     if (this.closing) return;
     let fresh = false;
@@ -418,6 +435,9 @@ export class Ledger implements Drafts {
     }
     this.hooks.changed();
     // Shown now, so the panel has followed: the old names are done with.
-    if (fresh) this.moved.clear();
+    if (fresh) {
+      this.moved.clear();
+      this.removed.clear();
+    }
   }
 }
