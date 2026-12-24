@@ -311,6 +311,15 @@ describe("suit info", () => {
     expect((await info("mcp:esc")).mcp?.args?.[1]).toContain("-e A=<redacted> -e B=<redacted>");
   });
 
+  it("ends a single-quoted value at the next quote, backslash or not", async () => {
+    syntheticClaudeHome({});
+    const env = String.raw`run -e 'A=x\' -e 'B=madeupsecret' img`;
+    const headers = String.raw`curl -H 'X-A: x\' -H 'X-B: madeupsecret' h; curl -H \'X-C: x\' -H \'X-D: madeupsecret\' h`;
+    saveLibraryMcp("sq", { transport: "stdio", command: env, args: ["-c", env, headers], env: {} });
+    expect(await everything("mcp:sq")).not.toContain("madeup");
+    expect((await info("mcp:sq")).mcp?.args?.[1]).toBe("run -e 'A=<redacted>' -e 'B=<redacted>' img");
+  });
+
   it("aligns its help lines", async () => {
     expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
   });

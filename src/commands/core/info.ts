@@ -209,32 +209,36 @@ const envLine = (s: string): string => s.replace(/^([^=]*=)([\s\S]*)$/, (_, n: s
 
 /*
  * A header or env flag inside a shell string, then its value: quoted, or bare.
- * Escapes are read in pairs, so `\"` or `\ ` doesn't end a value, and whatever
- * is glued after a closing quote (`'a'\''b'`) is part of it.
+ * As in a shell, escapes are read in pairs inside `"` (so `\"` doesn't end a
+ * value) but a backslash is literal inside `'`. Whatever is glued after the
+ * closing quote (`'a'\''b'`) is part of the value.
  */
 const ESC = String.raw`\\[\s\S]`;
 const DQUOTED = String.raw`"(?:${ESC}|[^"\\])*"?`;
-/** From an opening quote to the matching one, then anything glued on; groups: value, end, glued. */
-const INSIDE = String.raw`((?:(?!\2)(?:${ESC}|[^\\]))*)`;
-const CLOSE = String.raw`(\2|\\?$)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*)`;
-const HEADER_IN_TEXT = new RegExp(
-  String.raw`((?:^|[\s;|&(])(?:-H=?\s*|--header(?:=|\s+)))(?:(\\?["'])([^:"'\s]+:\s*)` +
-    INSIDE +
-    CLOSE +
-    String.raw`|([^:"'\s]+:\s*)((?:${ESC}|${DQUOTED}|'[^']*'?|(?!\s-|[;|&])[^"'\\])*))`,
-  "g",
-);
-const ENV_IN_TEXT = new RegExp(
-  String.raw`((?:^|[\s;|&(])(?:-e=?\s*|--env(?:=|\s+)))(?:(\\?["'])([A-Za-z_]\w*=)` +
-    INSIDE +
-    CLOSE +
-    String.raw`|([A-Za-z_]\w*=)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*))`,
-  "g",
-);
 
-function hideFlagged(_: string, flag: string, quote?: string, name?: string, value?: string, end?: string, glued?: string, bare?: string, rest?: string): string {
-  if (quote === undefined) return flag + bare! + hide(rest!);
-  return flag + quote + name! + (glued ? HIDDEN : hide(value!)) + end!;
+/**
+ * Groups: flag; `"` quote, name, value; `'` quote, name, value; closing quote,
+ * glued on; bare name, value. Only one quote group matches, and the other's
+ * backreference is empty, so `\2\5` is the quote that opened.
+ */
+function flagged(flag: string, name: string, bare: string): RegExp {
+  return new RegExp(
+    String.raw`((?:^|[\s;|&(])(?:${flag}))(?:` +
+      String.raw`(?:(\\?")(${name})((?:(?!\2)(?:${ESC}|[^\\]))*)|(\\?')(${name})([^']*?))` +
+      String.raw`(\2\5|\\?$)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*)` +
+      String.raw`|(${name})((?:${ESC}|${DQUOTED}|'[^']*'?|${bare})*))`,
+    "g",
+  );
+}
+
+const HEADER_IN_TEXT = flagged(String.raw`-H=?\s*|--header(?:=|\s+)`, String.raw`[^:"'\s]+:\s*`, String.raw`(?!\s-|[;|&])[^"'\\]`);
+const ENV_IN_TEXT = flagged(String.raw`-e=?\s*|--env(?:=|\s+)`, String.raw`[A-Za-z_]\w*=`, String.raw`[^\s"';|&\\]`);
+
+function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
+  const [flag, dQuote, dName, dValue, sQuote, sName, sValue, end, glued, name, value] = groups;
+  const quote = dQuote ?? sQuote;
+  if (quote === undefined) return flag! + name! + hide(value!);
+  return flag! + quote + (dName ?? sName)! + (glued ? HIDDEN : hide((dValue ?? sValue)!)) + end!;
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
