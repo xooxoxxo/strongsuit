@@ -31,6 +31,7 @@ import { cmdInfo } from "./commands/core/info.js";
 import { cmdNote } from "./commands/core/note.js";
 import { cmdDescribe } from "./commands/core/describe.js";
 import { cmdList } from "./commands/core/list.js";
+import { cmdUsage } from "./commands/core/usage.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./commands/core/import.js";
 import { cmdPrune } from "./commands/core/prune.js";
 import { cmdMigrate } from "./commands/core/migrate.js";
@@ -71,6 +72,7 @@ const HELP = `
     describe <suit> [--json]    Set a suit's description from stdin; empty removes it
     edit <suit> [--add kind:name]... [--remove kind:name]... [--from suit] [--copy name] [--json]   Add or remove skills, commands, agents, rules or mcp servers
     status [--json]             The sessions 'suit run' started in this directory
+    usage [--refresh] [--json]  How often skills, commands, agents and MCP servers were used (Claude Code logs)
     sessions [--suit <s>] [--json]   Every launched session, newest first, and whether it is running
     review <suit>               Review a suit's changes and approve or refuse them
     run <suit> [harness] [-- <args>]   Launch one session wearing the suit (claude by default, or codex; reviews what changed first)
@@ -98,7 +100,8 @@ const HELP = `
     use <set> = up    ·    add/remove <set> <skill> = tailor --add/--remove
 
   ${chalk.bold("Flags")}
-    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status/sessions: print one JSON document
+    --json                    review/show/list/library/info/edit/note/describe/new/rename/delete/status/sessions/usage: print one JSON document
+    --refresh                 usage: read what is new in the session logs first
     --no-input                Never ask: what needs an answer waits (run/resume/review) or fails
     --dry-run                 prune: list what would go, remove nothing; migrate: print the plan, write nothing
     --skills a,b,c            new: the suit's skills; tailor: replace the skill list (validated, no prompt)
@@ -168,6 +171,7 @@ export async function main(argv: string[]): Promise<number> {
         to: { type: "string" },
         short: { type: "boolean", default: false },
         dryRun: { type: "boolean", default: false },
+        refresh: { type: "boolean", default: false },
       },
     }
   );
@@ -238,6 +242,8 @@ export async function main(argv: string[]): Promise<number> {
         });
       case "prune":
         return cmdPrune({ dryRun: cli.flags.dryRun });
+      case "usage":
+        return await cmdUsage({ refresh: cli.flags.refresh, json: cli.flags.json });
       case "legacy-list":
         runList(scope);
         break;
