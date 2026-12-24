@@ -368,11 +368,16 @@ describe("suit info", () => {
       const last = row[row.length - 1];
       const words = last.startsWith("-") ? [`'${last}'`, `"${last}"`] : [];
       const whole = words.map((w) => `run ${[...row.slice(0, -1).map(quoted), w].join(" ")} img`).join("; ");
+      // The flag quoted as its own word, before a quoted or bare value.
+      const own = ["'", '"']
+        .map((q) => `run ${row.map((a, j) => (j < row.length - 1 ? `${q}${a}${q}` : quoted(a))).join(" ")} img`)
+        .join("; ");
+      if (row.length > 1) saveLibraryMcp(`o${i}`, { transport: "stdio", command: "sh", args: ["-c", own], env: {} });
       saveLibraryMcp(`q${i}`, { transport: "stdio", command: "sh", args: ["-c", whole], env: {} });
       saveLibraryMcp(`a${i}`, { transport: "stdio", command: "run", args: row, env: {} });
       saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
       saveLibraryMcp(`c${i}`, { transport: "stdio", command: line, args: [], env: {} });
-      for (const n of [`a${i}`, `s${i}`, `c${i}`, `q${i}`]) {
+      for (const n of [`a${i}`, `s${i}`, `c${i}`, `q${i}`, ...(row.length > 1 ? [`o${i}`] : [])]) {
         if (/madeup|sekrit/.test(await everything(`mcp:${n}`))) leaked.push(`${n[0]} ${JSON.stringify(row)}`);
       }
     }

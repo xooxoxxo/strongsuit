@@ -238,9 +238,11 @@ function flagged(flag: string, name: string, bare: string): RegExp {
  * `-e` is an env flag, whatever its variable's name holds (`-eOAUTH`).
  */
 const H_CLUSTER = String.raw`-(?!e)[A-Za-z0-9#]*?H`;
-const HEADER_FLAGS = String.raw`${H_CLUSTER}=?\s*|--header(?:=|\s+)`;
+/** A flag quoted as its own word (`'-H' 'X: v'`), up to its value. */
+const ownWord = (flag: string): string => String.raw`\\?["'](?:${flag})\\?["'](?:=|\s+)`;
+const HEADER_FLAGS = String.raw`${ownWord(`${H_CLUSTER}|--header`)}|${H_CLUSTER}=?\s*|--header(?:=|\s+)`;
 const HEADER_NAME = String.raw`[^:="'\s]+:\s*`;
-const ENV_FLAGS = String.raw`-e=?\s*|--env(?:=|\s+)`;
+const ENV_FLAGS = String.raw`${ownWord("-e|--env")}|-e=?\s*|--env(?:=|\s+)`;
 const ENV_NAME = String.raw`[A-Za-z_]\w*=`;
 const HEADER_IN_TEXT = flagged(HEADER_FLAGS, HEADER_NAME, String.raw`(?!\s-|[;|&])[^"'\\]`);
 const ENV_IN_TEXT = flagged(ENV_FLAGS, ENV_NAME, String.raw`[^\s"';|&\\]`);
