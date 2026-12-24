@@ -34,9 +34,9 @@ svg { flex: none; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 header { flex: none; display: flex; align-items: center; gap: 26px; height: 70px; padding: 0 var(--side); border-bottom: 1px solid var(--soft); }
-.brand { display: flex; flex: none; align-items: center; gap: 9px; }
-.brand .jacket { width: auto; height: 20px; }
-.brand .wordmark { width: auto; height: 16px; }
+.brand { display: flex; flex: none; align-items: center; gap: 10px; }
+.brand .jacket { width: auto; height: 25px; }
+.brand .wordmark { width: auto; height: 20px; }
 .search {
   display: flex;
   align-items: center;
@@ -282,7 +282,7 @@ dialog .wrong { color: var(--ss-error); }
   .search { margin-left: 0; }
 }
 @media (max-width: 880px) {
-  .search { width: 180px; }
+  .search { flex: none; width: 180px; }
   #notice span { max-width: 22ch; }
   .tools { gap: 10px; height: 64px; }
   main { --first: 182px; }
