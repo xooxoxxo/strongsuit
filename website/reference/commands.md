@@ -77,7 +77,7 @@ Review states, also used by `suit list`:
 ### `suit list [--json]`
 Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
 
-`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly" }] }`. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
+`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly", "description" }] }`. `description` is absent when the suit has none. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
 
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
@@ -97,6 +97,15 @@ Every item in the library (skills, commands, agents, rules), every skill in `~/.
 ```
 
 `kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. For MCP entries, `inLibrary` says the library has a file for the server, `copies` lists former copies of it (`<name>-from-<suit>`), and `error` is present when the library file can't be read. A former copy that no suit uses under its own name appears only in `copies`. The server's settings are never printed. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+### `suit library remove <kind:name> [--json]`
+Deletes an item from the library. It exits 1, deleting nothing, while a suit names the item (the message lists those suits), when any suit can't be loaded (the message names it), or when the item is not in the library. A linked item loses only the link; its target stays. Your note on the item stays, so adding it back finds it. `--json` prints `{"state":"ok","kind":"skills","name":"alpha"}`, or the error document.
+
+### `suit note <kind:name> [--json]`
+Sets your note on an item, read from stdin (UTF-8, 64 KiB at most): `echo "for drafts" | suit note skills:alpha`. Blank input removes the note. The item must be in the library, in `~/.claude/skills`, or be a server a suit defines. Notes are kept in `notes/` in the strongsuit home, so they never make a suit need review. `--json` prints `{"state":"ok","kind":"skills","name":"alpha","notes":"for drafts\n"}`, or the error document.
+
+### `suit describe <suit> [--json]`
+Sets the suit's `description`, read from stdin (UTF-8, 2 KiB at most): `echo "writing work" | suit describe web`. Line breaks become spaces and the ends are trimmed; blank input removes it. The suit does not need a new review. Saving rewrites `suit.yaml` as `suit edit` does, so YAML comments are not kept. Exits 1 for a read-only suit. `--json` prints `{"state":"ok","suit":"web","description":"writing work"}`, or the error document.
 
 ### `suit edit <suit> [--add <kind:name>]... [--remove <kind:name>]... [--from <suit>] [--copy <name>] [--json]`
 Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `agents:x`, `rules:x` or `mcp:x`; repeat `--add` and `--remove` for several. Removes run before adds. The suit is read once and written once, so a failed edit changes nothing.
@@ -118,7 +127,7 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 
 `added` and `removed` list the `kind:name` refs actually applied. `kept` lists each removed MCP server with the library name holding its settings (`{"server":"db","as":"db-from-web"}`). On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
-`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
+`--json` on `show`, `list`, `library`, `edit`, `note`, `describe`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

@@ -22,6 +22,7 @@ import path from "node:path";
 import { libraryDir, userHome } from "../../core/home.js";
 import { resolveLayers } from "../../core/layers.js";
 import type { McpServerV2 } from "../../core/manifest/mcp.js";
+import type { RefKind } from "../../core/notes.js";
 import { checkName, type FileKind, type ManifestV2 } from "../../core/manifest/types.js";
 import { formerCopies, keepServer, listLibraryMcp, readLibraryMcp, sameServer, saveLibraryMcp } from "../../core/mcp-library.js";
 import { escapeText } from "../../core/review/plan.js";
@@ -29,7 +30,7 @@ import { listSuitNames, loadSuitDoc, saveSuitV2, type SuitDoc } from "../../core
 import { err, EXIT, message, out } from "./format.js";
 import { cmdImport, FILE_KINDS, isFileKind } from "./import.js";
 
-export type RefKind = FileKind | "mcp";
+export type { RefKind };
 export interface Ref {
   kind: RefKind;
   name: string;
@@ -51,7 +52,7 @@ export class EditError extends Error {}
 const refText = (r: Ref): string => `${r.kind}:${r.name}`;
 
 /** Splits on the first `:`. Throws `EditError` on an unknown kind or a name `checkName` refuses. */
-export function parseRef(s: string): Ref {
+export function parseRef(s: string, command = "suit edit"): Ref {
   const i = s.indexOf(":");
   if (i < 0) throw new EditError(`'${s}' is not <kind>:<name> (kinds: ${[...FILE_KINDS, "mcp"].join(", ")})`);
   const kind = s.slice(0, i);
@@ -60,7 +61,7 @@ export function parseRef(s: string): Ref {
     throw new EditError(`unknown kind '${kind}' in '${s}' (kinds: ${[...FILE_KINDS, "mcp"].join(", ")})`);
   }
   try {
-    checkName(name, "name", "suit edit");
+    checkName(name, "name", command);
   } catch (e) {
     throw new EditError(`'${s}': ${message(e)}`);
   }
@@ -229,8 +230,8 @@ export async function cmdEdit(
   let result: EditJson;
   try {
     if (o.add.length === 0 && o.remove.length === 0) throw new EditError("nothing to do: give --add <kind:name> and/or --remove <kind:name>");
-    const add = o.add.map(parseRef);
-    const remove = o.remove.map(parseRef);
+    const add = o.add.map((s) => parseRef(s));
+    const remove = o.remove.map((s) => parseRef(s));
     const mcpAdds = add.filter((r) => r.kind === "mcp").length;
     if (o.copy !== undefined && mcpAdds !== 1) throw new EditError("--copy needs exactly one --add mcp:<name>");
     if (o.copy !== undefined && o.from !== undefined) throw new EditError("give --copy or --from, not both");
@@ -258,11 +259,11 @@ export async function cmdEdit(
       hooks.afterImport?.();
       // Library first: a failed suit write leaves an extra copy and nothing lost.
       const kept: EditJson["kept"] = [];
-      for (const r of applied.removed.map(parseRef)) {
+      for (const r of applied.removed.map((s) => parseRef(s))) {
         if (r.kind === "mcp") kept.push({ server: r.name, as: keepServer(suit, r.name, doc.manifest.mcp[r.name]) });
       }
       if (from !== undefined) {
-        for (const r of applied.added.map(parseRef)) if (r.kind === "mcp") saveIfNew(r.name, applied.manifest.mcp[r.name]);
+        for (const r of applied.added.map((s) => parseRef(s))) if (r.kind === "mcp") saveIfNew(r.name, applied.manifest.mcp[r.name]);
       }
       saveSuitV2(applied.manifest, doc.rawHash);
       result = { state: "ok", suit, added: applied.added, removed: applied.removed, notes: applied.notes, kept };

@@ -57,7 +57,7 @@ _suit_completion() {
   words=("\${COMP_WORDS[@]}")
   cword=\${COMP_CWORD}
 
-  local commands="new import show list library edit rename delete status run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
+  local commands="new import show list library note describe edit rename delete status run resume review prune migrate init restore install sync sets tailor use up off enable disable add remove adopt legacy-show legacy-status legacy-list legacy-import legacy-migrate completion"
 
   # Complete command name if we're at position 1
   if [ \$cword -eq 1 ]; then
@@ -78,12 +78,15 @@ _suit_completion() {
       local sets=\$(suit completion --list-sets 2>/dev/null)
       COMPREPLY=($(compgen -W "\$sets" -- "\$cur"))
       ;;
+    library)
+      COMPREPLY=($(compgen -W "remove" -- "\$cur"))
+      ;;
     enable|disable)
       # Complete skill names
       local skills=\$(suit completion --list-skills 2>/dev/null)
       COMPREPLY=($(compgen -W "\$skills" -- "\$cur"))
       ;;
-    run|review|show)
+    run|review|show|describe)
       # Complete suit names
       local suits=\$(suit completion --list-suits 2>/dev/null)
       COMPREPLY=($(compgen -W "\$suits" -- "\$cur"))
@@ -134,6 +137,8 @@ _suit_completion() {
     'show:Show a suit'"'"'s components, review state and pins'
     'list:List suits with origin and review state'
     'library:Library items, available skills and MCP servers with their suits'
+    'note:Set your note on an item'
+    'describe:Set a suit'"'"'s description'
     'edit:Add or remove items of a suit'
     'rename:Rename a suit'
     'delete:Remove a suit (not the library)'
@@ -178,6 +183,9 @@ _suit_completion() {
           local sets=\$(suit completion --list-sets 2>/dev/null)
           _values 'sets' \$(echo "\$sets" | tr '\n' ' ')
           ;;
+        library)
+          _values 'library commands' remove
+          ;;
         enable|disable)
           # Complete with skill names
           local skills=\$(suit completion --list-skills 2>/dev/null)
@@ -191,7 +199,7 @@ _suit_completion() {
             _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
           fi
           ;;
-        review|show)
+        review|show|describe)
           # Complete with suit names
           local suits=\$(suit completion --list-suits 2>/dev/null)
           _values 'suits' \$(echo "\$suits" | tr '\n' ' ')
