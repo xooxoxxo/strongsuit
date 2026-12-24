@@ -93,7 +93,8 @@ export interface ReviewSuitOptions {
    */
   reconsiderRefused?: boolean;
   /**
-   * The owner's answers to a `--plan`, in place of prompts. Refused items are
+   * The owner's answers to a `--plan`, in place of prompts. Nothing is printed;
+   * the outcome, refusals and errors are unscrubbed (`suitScrubber`). Refused items are
    * asked again, as `suit review` does. Can't be combined with `yes`,
    * `contentOnly`, `update` or `allowYoungDeps`; `confirm` and
    * `confirmBatch` are never called.
@@ -548,7 +549,6 @@ async function answeredDecisions(
   entry: SuitLock | undefined,
   pending: Pending[],
   answer: ReviewAnswer,
-  print: (l: string) => void,
 ): Promise<(DecisionV2 & { from?: "app" })[]> {
   const plan = planStaged(stage, entry);
   if (answer.fingerprint !== plan.fingerprint) throw new PlanChangedError();
@@ -573,7 +573,8 @@ async function answeredDecisions(
   const rest = pending.filter((p) => !waiting.has(p.item.key));
   const stray = rest.find((p) => !automatic.has(p.item.key));
   if (stray !== undefined) throw new Error(`${stray.item.key}: neither listed as waiting nor as automatic`);
-  const own = new Map((await decide(rest, { name: stage.suit, origin: stage.origin, interactive: false, print })).map((d) => [d.item.key, d]));
+  // `decide` prints what it takes, in full and with env values: nothing of it may be written.
+  const own = new Map((await decide(rest, { name: stage.suit, origin: stage.origin, interactive: false, print: () => {} })).map((d) => [d.item.key, d]));
 
   return pending.map((p) => {
     const key = p.item.key;
@@ -665,7 +666,7 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
     if (opts.print !== undefined) decideOpts.print = opts.print;
     const deciding = contentOnly ? pending.filter((p) => isContent(p, origin.kind)) : pending;
     const decisions: (DecisionV2 & { from?: "app" })[] =
-      answer === undefined ? await decide(deciding, decideOpts) : await answeredDecisions(stage, entry, pending, answer, opts.print ?? (() => {}));
+      answer === undefined ? await decide(deciding, decideOpts) : await answeredDecisions(stage, entry, pending, answer);
     const approved = answer === undefined ? {} : { approved: decisions.filter((d) => d.from === "app" && d.approved).map((d) => d.item.key) };
 
     // 5. A rejected restriction, or a rejected manifest item (ruling 19b), refuses the suit.

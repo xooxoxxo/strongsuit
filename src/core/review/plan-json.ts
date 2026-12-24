@@ -22,6 +22,7 @@ import { lockFilePath } from "../home.js";
 import { LockUnreadableError, readLockV2, type LockRead, type SuitLock } from "../lock.js";
 import { HARNESSES, type Harness, type ManifestV2 } from "../manifest/types.js";
 import { nativeHookElements, nativeHookIds, nativeItem } from "../native-hooks.js";
+import { loadSnapshot } from "../snapshot.js";
 import { discardStage, type Stage, type StagedTree } from "../stage.js";
 import { loadSuitDoc } from "../suits.js";
 import { isContent, type ItemState, type Pending } from "./decide.js";
@@ -88,43 +89,26 @@ const at = (v: unknown, k: string): unknown => (isObject(v) && Object.hasOwn(v, 
 /** The values hidden so far, so a reason that quotes one can't print it either. */
 type Hiding = Set<string>;
 
-/** Told each value `hide` masks: where it sits and what it is, both as JSON. */
-type Masked = (path: string, value: string) => void;
-
 /**
  * `v` with every value under an env or headers key hidden. `before` is the
  * approved counterpart when there is one: a value that differs from it says so,
  * without saying what it is.
  */
-function hide(
-  v: unknown,
-  before: unknown,
-  compare: boolean,
-  seen: Hiding,
-  inside = false,
-  parent = "",
-  masked?: Masked,
-  where: (string | number)[] = [],
-): unknown {
-  if (Array.isArray(v)) {
-    return v.map((x, i) => hide(x, Array.isArray(before) ? before[i] : undefined, compare, seen, inside, parent, masked, [...where, i]));
-  }
+function hide(v: unknown, before: unknown, compare: boolean, seen: Hiding, inside = false, parent = ""): unknown {
+  if (Array.isArray(v)) return v.map((x, i) => hide(x, Array.isArray(before) ? before[i] : undefined, compare, seen, inside, parent));
   if (isObject(v)) {
     // Codex's `shell_environment_policy.set` is env entries under another name.
     const isPrivate = (k: string): boolean => PRIVATE.test(k) || (parent === "shell_environment_policy" && k === "set");
-    return Object.fromEntries(
-      Object.entries(v).map(([k, x]) => [k, hide(x, at(before, k), compare, seen, inside || isPrivate(k), k, masked, [...where, k])]),
-    );
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, hide(x, at(before, k), compare, seen, inside || isPrivate(k), k)]));
   }
   if (!inside || (typeof v === "string" && REFERENCE.test(v))) return v;
   seen.add(String(v));
-  masked?.(JSON.stringify(where), JSON.stringify(v));
   return compare && v !== before ? "<hidden, changed>" : "<hidden>";
 }
 
-/** What item `key` of manifest `m` is made of, as far as it can hold a hidden value; `inside`: all of it is private. */
-function definitionOf(suit: string, m: ManifestV2, xHookIds: Stage["xHookIds"], key: string): { def: unknown; inside: boolean } {
-  if (key.startsWith("mcp:")) return { def: at(m.mcp, key.slice("mcp:".length)), inside: false };
+/** What item `key` of manifest `m` is made of, as far as it can hold a hidden value. */
+function definitionOf(suit: string, m: ManifestV2, xHookIds: Stage["xHookIds"], key: string): unknown {
+  if (key.startsWith("mcp:")) return at(m.mcp, key.slice("mcp:".length));
   for (const h of HARNESSES) {
     const block = m.x[h as Harness];
     if (block === undefined) continue;
@@ -135,19 +119,24 @@ function definitionOf(suit: string, m: ManifestV2, xHookIds: Stage["xHookIds"], 
       delete rest.hooks;
       if (isObject(hooks)) rest.hooks = Object.fromEntries(Object.entries(hooks).filter(([, v]) => !Array.isArray(v)));
       else if (hooks !== undefined && !Array.isArray(hooks)) rest.hooks = hooks;
-      return { def: rest, inside: false };
+      return rest;
     }
     const ids = xHookIds[h] ?? nativeHookIds(suit, hooks);
     const found = nativeHookElements(hooks).find((_e, n) => nativeItem(h, ids[n]) === key);
-    if (found !== undefined) return { def: found.el, inside: found.event !== undefined && PRIVATE.test(found.event) };
+    if (found !== undefined) return found.el;
   }
-  return { def: undefined, inside: false };
+  return undefined;
 }
 
-/** The values hidden in that definition, path → value. */
-function maskedValues({ def, inside }: { def: unknown; inside: boolean }): Map<string, string> {
-  const out = new Map<string, string>();
-  hide(def, undefined, false, new Set(), inside, "", (path, value) => out.set(path, value));
+/**
+ * The values of `real` that `hidden` (its copy from `hideManifest`, which the
+ * text is made of) doesn't show, path → value. Read off that copy, so what
+ * counts as hidden can't differ from what is hidden.
+ */
+function maskedValues(real: unknown, hidden: unknown, where: (string | number)[] = [], out = new Map<string, string>()): Map<string, string> {
+  if (Array.isArray(real)) real.forEach((x, i) => maskedValues(x, Array.isArray(hidden) ? hidden[i] : undefined, [...where, i], out));
+  else if (isObject(real)) for (const [k, x] of Object.entries(real)) maskedValues(x, at(hidden, k), [...where, k], out);
+  else if (real !== hidden) out.set(JSON.stringify(where), JSON.stringify(real));
   return out;
 }
 
@@ -157,15 +146,24 @@ function maskedValues({ def, inside }: { def: unknown; inside: boolean }): Map<s
  * definition of this item (pinned, not refused, and in the previous snapshot
  * with the pinned hash). A hidden text whose values can't be found counts too.
  */
-function hidesUnapproved(stage: Stage, entry: SuitLock | undefined, previous: Previous, p: Pending, masked: boolean): boolean {
+function hidesUnapproved(
+  stage: Stage,
+  shown: ManifestV2,
+  entry: SuitLock | undefined,
+  previous: Previous,
+  p: Pending,
+  masked: boolean,
+): boolean {
   const key = p.item.key;
-  const now = maskedValues(definitionOf(stage.suit, stage.manifest, stage.xHookIds, key));
+  const values = (suit: string, real: ManifestV2, hidden: ManifestV2, ids: Stage["xHookIds"]): Map<string, string> =>
+    maskedValues(definitionOf(suit, real, ids, key), definitionOf(suit, hidden, ids, key));
+  const now = values(stage.suit, stage.manifest, shown, stage.xHookIds);
   if (now.size === 0) return masked;
   const pin = entry !== undefined && Object.hasOwn(entry.items, key) ? entry.items[key] : undefined;
   const snap = previous.snap;
   const approved = snap !== undefined && pin !== undefined && pin.via !== "refused" && previous.plan.get(key)?.hash === pin.hash;
   const before = approved
-    ? maskedValues(definitionOf(snap.ref.suit, snap.body.manifest, snap.body.xHookIds ?? {}, key))
+    ? values(snap.ref.suit, snap.body.manifest, hideManifest(snap.body.manifest, undefined, new Set()), snap.body.xHookIds ?? {})
     : new Map<string, string>();
   return [...now].some(([path, value]) => before.get(path) !== value);
 }
@@ -186,11 +184,44 @@ function hideManifest(m: ManifestV2, before: ManifestV2 | undefined, seen: Hidin
   return { ...m, mcp, x: x as ManifestV2["x"] };
 }
 
+/**
+ * A launch rule's reason quotes the value it refuses (`env P '<path>'`): each
+ * quoted value in `seen`, as it is or already through `escapeText`, is hidden.
+ */
+function scrubberOf(seen: Hiding): (s: string) => string {
+  const forms = [...seen].filter((v) => v !== "").flatMap((v) => [v, escapeText(v)]);
+  return (s) => forms.reduce((out, v) => out.replaceAll(`'${v}'`, "'<hidden>'"), s);
+}
+
+/**
+ * The scrub for what is written about suit `name`: every env and header value
+ * of its suit file and of its approved snapshot. Take it before a review,
+ * which replaces that snapshot. What doesn't load has no values to hide: an
+ * error about it names fields and paths, never values.
+ */
+export function suitScrubber(name: string): (s: string) => string {
+  const seen: Hiding = new Set();
+  try {
+    hideManifest(loadSuitDoc(name).manifest, undefined, seen);
+  } catch {
+    // See above.
+  }
+  try {
+    const read = readLockV2();
+    const ref = read.state === "ok" && Object.hasOwn(read.lock.suits, name) ? read.lock.suits[name].snapshot : undefined;
+    if (ref !== undefined) hideManifest(loadSnapshot(ref).body.manifest, undefined, seen);
+  } catch {
+    // See above.
+  }
+  return scrubberOf(seen);
+}
+
 /** The entry for each pending item, its texts taken from the hidden copies. */
 function entriesOf(stage: Stage, entry: SuitLock | undefined, pending: Pending[], previous: Previous, seen: Hiding): PlanEntry[] {
   const snap = previous.snap;
   const byKey = (items: ReviewItemV2[]): Map<string, ReviewItemV2> => new Map(items.map((i) => [i.key, i]));
-  const now = byKey(buildPlan({ ...stage, manifest: hideManifest(stage.manifest, snap?.body.manifest, seen) }));
+  const shown = hideManifest(stage.manifest, snap?.body.manifest, seen);
+  const now = byKey(buildPlan({ ...stage, manifest: shown }));
   const before = byKey(
     snap === undefined ? [] : planOfSnapshot({ ...snap, body: { ...snap.body, manifest: hideManifest(snap.body.manifest, undefined, seen) } }),
   );
@@ -213,7 +244,7 @@ function entriesOf(stage: Stage, entry: SuitLock | undefined, pending: Pending[]
       const found = now.get(item.key);
       if (found === undefined) throw new Error(`${item.key}: no text to show`);
       text = found.detail;
-      hidden = hidesUnapproved(stage, entry, previous, p, text !== item.detail);
+      hidden = hidesUnapproved(stage, shown, entry, previous, p, text !== item.detail);
     }
     const e: PlanEntry = {
       key: item.key,
@@ -270,8 +301,7 @@ export function planStaged(stage: Stage, entry: SuitLock | undefined): Omit<Revi
   const warnings = [...stage.warnings];
   if (previous.warning !== undefined) warnings.push(previous.warning);
   if (seen.size > 0) warnings.push(`env and header values are hidden here; 'suit review ${stage.suit}' in a terminal shows them`);
-  // A launch rule's reason quotes the value it refuses (`env P '<path>'`).
-  const scrub = (s: string): string => [...seen].reduce((out, v) => out.replaceAll(`'${v}'`, "'<hidden>'"), s);
+  const scrub = scrubberOf(seen);
   const shown = (l: { key: string; reason: string }[]): { key: string; reason: string }[] =>
     l.map((i) => ({ key: i.key, reason: escapeText(scrub(i.reason)) }));
 

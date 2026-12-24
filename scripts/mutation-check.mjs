@@ -285,6 +285,14 @@ const MUTATIONS = [
     testFile: "test/core/review-answer.test.ts",
     test: "refused inside a suit session",
   },
+  {
+    file: "src/core/review/review-suit.ts",
+    what: "a yes accepted for an item whose values were hidden",
+    find: "if (unshown.length > 0) {",
+    replace: "if (false) {",
+    testFile: "test/core/review-answer.test.ts",
+    test: "a new server with an env value can only be refused",
+  },
 ];
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();

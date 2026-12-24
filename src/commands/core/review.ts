@@ -20,7 +20,7 @@ import path from "node:path";
 import { defaultLegacyRoot } from "../../core/migrate.js";
 import { discardStage } from "../../core/stage.js";
 import { listSuitNames } from "../../core/suits.js";
-import { planReview } from "../../core/review/plan-json.js";
+import { planReview, suitScrubber } from "../../core/review/plan-json.js";
 import { escapeText } from "../../core/review/plan.js";
 import { PlanChangedError, RejectedRestrictionError, reviewSuit, type ReviewSuitOptions } from "../../core/review/review-suit.js";
 import { readAnswer } from "./answer-input.js";
@@ -78,6 +78,7 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
   const unknown = unknownSuit(name);
   if (unknown !== undefined) return fail(unknown);
 
+  const scrub = suitScrubber(name);
   const dirs: string[] = [];
   const stop = (signal: keyof typeof SIGNAL_EXIT): void => {
     for (const dir of dirs) {
@@ -95,7 +96,7 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
     out(JSON.stringify(await planReview(name, { onStage: (dir) => dirs.push(dir) })));
     return EXIT.ok;
   } catch (e) {
-    return fail(message(e).split("\n").map(escapeText).join("\n"));
+    return fail(scrub(message(e)).split("\n").map(escapeText).join("\n"));
   } finally {
     // A signal that arrived during the synchronous work is handled now, not swallowed.
     await new Promise(setImmediate);
@@ -109,8 +110,10 @@ async function cmdReviewPlan(name: string | undefined, o: ReviewFlags): Promise<
  * the whole of the owner's say, so a session wearing a suit can't send them.
  */
 async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promise<number> {
+  // Env and header values never leave the CLI: all that is written about the suit goes through this.
+  let scrub = (s: string): string => s;
   const fail = (why: string, state: "error" | "changed" = "error"): number => {
-    out(JSON.stringify({ state, message: why.split("\n").map(escapeText).join("\n") }));
+    out(JSON.stringify({ state, message: scrub(why).split("\n").map(escapeText).join("\n") }));
     return EXIT.error;
   };
   if (o.plan === true) return fail("--answer can't be combined with --plan");
@@ -127,14 +130,22 @@ async function cmdReviewAnswer(name: string | undefined, o: ReviewFlags): Promis
   try {
     const unknown = unknownSuit(name);
     if (unknown !== undefined) return fail(unknown);
-    const outcome = await reviewSuit(name, { answer: await readAnswer(), print: err });
-    const { state, revision, inactive, warnings, approved } = outcome;
-    out(JSON.stringify({ state, revision, inactive, warnings, approved }));
+    scrub = suitScrubber(name);
+    const { state, revision, inactive, warnings, approved } = await reviewSuit(name, { answer: await readAnswer() });
+    out(
+      JSON.stringify({
+        state,
+        revision,
+        inactive: inactive.map((i) => ({ key: i.key, reason: scrub(i.reason) })),
+        warnings: warnings.map(scrub),
+        approved,
+      }),
+    );
     return EXIT.ok;
   } catch (e) {
     if (e instanceof RejectedRestrictionError) {
       out(JSON.stringify({ state: "refused", refused: e.keys }));
-      for (const l of formatOutcome(e)) err(l);
+      for (const l of formatOutcome(e)) err(scrub(l));
       return EXIT.refused;
     }
     return fail(message(e), e instanceof PlanChangedError ? "changed" : "error");

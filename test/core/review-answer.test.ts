@@ -10,12 +10,14 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { stagingDir, strongsuitHome } from "../../src/core/home.js";
+import type { IntegrityResolver } from "../../src/core/deps/resolve.js";
+import { libraryDir, stagingDir, strongsuitHome } from "../../src/core/home.js";
 import { readLockV2, recordLocalOrigin, recordRemoteOrigin, type SuitLock } from "../../src/core/lock.js";
 import type { ReviewPlanJson } from "../../src/core/review/plan-json.js";
 import { reviewSuit } from "../../src/core/review/review-suit.js";
 import {
   FIXTURE_SERVER_MJS,
+  makeWritableRecursive,
   outsideDir,
   reviewedLocal,
   runCli,
@@ -445,5 +447,100 @@ describe("suit review --answer and hidden values", { timeout: 30_000 }, () => {
     const second = await plan();
     expect(second.waiting.map((e) => e.text)).toEqual(first.waiting.map((e) => e.text));
     expect(second.fingerprint).not.toBe(first.fingerprint);
+  });
+});
+
+describe("suit review --answer and __proto__ keys", { timeout: 30_000 }, () => {
+  it("a __proto__ or constructor answer key is refused", async () => {
+    local(`mcp:\n${server("one")}`);
+    const fingerprint = (await plan()).fingerprint;
+    for (const key of ["__proto__", "constructor"]) {
+      await refused(`{"fingerprint":"${fingerprint}","answers":{"mcp:one":true,"${key}":true}}`, key);
+    }
+  });
+});
+
+describe("suit review --answer never prints an env or header value", { timeout: 30_000 }, () => {
+  const SECRET = "VISIBLEVALUE123";
+  const env = `, env: {PLAIN: ${SECRET}}`;
+  /** A value the launch rules refuse, quoting it: a path inside the strongsuit home. */
+  const inHome = (): string => `, env: {DIR: '${path.join(strongsuitHome(), SECRET)}'}`;
+  const silent = (r: Result): void => {
+    expect(JSON.stringify(r.doc)).not.toContain(SECRET);
+    expect(r.stderr).not.toContain(SECRET);
+  };
+
+  it("of a server that is removed", async () => {
+    await reviewedLocal("s", `mcp:\n${server("one", env)}`, {});
+    doc("");
+    const r = await answer();
+    expect(r.doc.state).toBe("updated");
+    silent(r);
+  });
+
+  it("of a server the stage holds inactive", async () => {
+    local(`mcp:\n${server("one", inHome())}${server("two")}`);
+    const r = await answer();
+    expect(r.doc.inactive).toEqual([{ key: "mcp:one", reason: expect.stringContaining("env DIR '<hidden>'") }]);
+    silent(r);
+  });
+
+  it("of a server dropped because a skill it needs was refused", async () => {
+    writeLibraryFile("skills", "a", { "SKILL.md": "first", [SECRET]: "x" });
+    const value = path.join(libraryDir(), "skills", "a", SECRET);
+    doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${value}'}`)}`);
+    recordRemoteOrigin("s", "github:x/y");
+    expect((await runCli(["review", "s"], { tty: true, answers: [true, true] })).code).toBe(0);
+    writeLibraryFile("skills", "a", { "SKILL.md": "second" });
+    const r = await answer(["skills:a"]);
+    expect(r.doc.inactive).toContainEqual({ key: "mcp:one", reason: expect.stringContaining("env P '<hidden>'") });
+    silent(r);
+  });
+
+  it("when the answer refuses the suit", async () => {
+    await reviewedLocal("s", `mcp:\n${server("one", env)}`, {});
+    doc(`permissions: {shell: allow}\nmcp:\n${server("two", inHome())}`);
+    const r = await answer(["permissions"]);
+    expect(r.doc.state).toBe("refused");
+    silent(r);
+  });
+
+  it("in an error that quotes it, from --answer or --plan", async () => {
+    local(`mcp:\n${server("one", env)}`);
+    const resolver: IntegrityResolver = {
+      resolve: () => {
+        throw new Error(`boom '${SECRET}'`);
+      },
+    };
+    const restore = withStdin(Readable.from([Buffer.from(`{"fingerprint":"x","answers":{}}`)]));
+    try {
+      for (const argv of [
+        ["review", "s", "--answer", "--json"],
+        ["review", "s", "--plan"],
+      ]) {
+        const r = await runCli(argv, { resolver });
+        expect(r.code).toBe(1);
+        expect(JSON.parse(r.stdout)).toEqual({ state: "error", message: "boom '<hidden>'" });
+        expect(r.stderr).not.toContain(SECRET);
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("an approved value doesn't count when the previous snapshot is gone or tampered with", async () => {
+    for (const harm of ["gone", "tampered"] as const) {
+      const name = `s`;
+      fs.rmSync(path.join(strongsuitHome(), "suit.lock"), { force: true });
+      const { outcome } = await reviewedLocal(name, `mcp:\n${server("one", env, harm)}`, {});
+      doc(`mcp:\n${server("one", env, "edited")}`);
+      expect(entryOf(await plan(), "mcp:one")).not.toHaveProperty("hiddenValues");
+      const dir = path.join(strongsuitHome(), "snapshots", outcome.snapshot.suit, outcome.snapshot.id);
+      expect(fs.existsSync(dir), dir).toBe(true);
+      makeWritableRecursive(dir);
+      if (harm === "gone") fs.rmSync(dir, { recursive: true });
+      else fs.writeFileSync(path.join(dir, "extra"), "x");
+      expect(entryOf(await plan(), "mcp:one")).toMatchObject({ hiddenValues: true });
+    }
   });
 });
