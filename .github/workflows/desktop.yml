@@ -1,0 +1,56 @@
+# Builds and tests the desktop app. macOS only: the app uses Unix file modes and
+# is built for macOS. Rust is the runner's preinstalled toolchain.
+name: desktop
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/desktop.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+
+      - name: Build
+        run: npm run build
+
+      # Before cargo: Tauri's generate_context! reads desktop/dist at compile time.
+      - name: Build the desktop UI
+        run: npm run build
+        working-directory: desktop
+
+      - name: Run desktop UI tests
+        run: npm test
+        working-directory: desktop
+
+      - name: Run desktop Rust tests
+        run: cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml

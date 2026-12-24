@@ -29,6 +29,13 @@ describe("complete-tree walk and library lookup (plan Task 10)", () => {
     expect(entries.find((e) => e.path === "scripts")).toEqual({ path: "scripts", type: "dir" });
   });
 
+  it("with sizeOnly, records sizes without hashing and keeps the link rules", () => {
+    const root = writeLibraryFile("skills", "s", { "SKILL.md": "abc" });
+    expect(walkTree(root, { sizeOnly: true })).toEqual([{ path: "SKILL.md", type: "file", mode: expect.any(String), size: 3 }]);
+    fs.symlinkSync("missing.md", path.join(root, "gone"));
+    expect(() => walkTree(root, { sizeOnly: true })).toThrow(/broken/);
+  });
+
   it("stores POSIX paths, sorted, with absent optionals omitted", () => {
     const root = writeLibraryFile("skills", "s", { "SKILL.md": "x", "b/c/d.md": "y", "a.md": "z" });
     const entries = walkTree(root);

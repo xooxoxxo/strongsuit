@@ -56,7 +56,7 @@ Creates `suits/<name>/suit.yaml` (a version 2 manifest) and records the suit as 
 Renames `suits/<from>/` to `suits/<to>/`, keeping every file in it, and rewrites the `name` in `suit.yaml` (saving normalizes key order and drops YAML comments, as `suit edit` does). The suit's lock entry moves too and keeps its origin (`local` or `remote`); its pins and snapshot are dropped, so the suit needs `suit review <to>` again. Exits 1, changing nothing, when `<to>` exists, when another suit's `extends` names `<from>` (the message names those suits), when the suit is a link or a version 1 manifest, or when it does not exist. `--json` prints `{"state":"ok","from":"…","to":"…"}`, or the error document.
 
 ### `suit delete <suit> [--json]`
-Removes `suits/<suit>/` and the suit's lock entry, so the name can be created again. The library is not touched; cached builds, snapshots and package copies stay until `suit prune`. Exits 1, changing nothing, when another suit's `extends` names it (the message names those suits), when the suit is a link, or when it does not exist. `--json` prints `{"state":"ok","suit":"…"}`, or the error document.
+Removes `suits/<suit>/` and the suit's lock entry, so the name can be created again. The suit's own MCP servers are first kept in the library, as `suit edit --remove` does; nothing in the library is removed, and cached builds, snapshots and package copies stay until `suit prune`. Exits 1, changing nothing, when another suit's `extends` names it (the message names those suits), when the suit is a link, or when it does not exist. It also refuses, with `suit.yaml can't be read, so its MCP settings can't be kept; fix it or remove the folder yourself`, when the file does not load. `--json` prints `{"state":"ok","suit":"…","kept":[{"server":"db","as":"db-from-web"}]}` (`kept` is empty for a suit without MCP servers), or the error document.
 
 ### `suit import <path> [--as <name>] [--kind skills|commands|agents|rules]`
 Copies a directory, or a `.md` file for kinds other than skills, into `library/<kind>/<name>`. The default kind is `skills`, and a skill needs `SKILL.md`. It never moves or links: a link is copied from its target. A name already in the library exits 1.
@@ -77,13 +77,20 @@ Review states, also used by `suit list`:
 ### `suit list [--json]`
 Every suit, with its origin (`local`, `remote`, `unknown`) and review state. With no suits, prints `no suits yet: suit new <name>`.
 
-`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly" }] }`. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
+`--json` prints `{ "suits": [{ "name", "origin", "review", "state", "extends", "readOnly", "description" }] }`. `description` is absent when the suit has none. `extends` lists the suits this one extends (`[]` for none). `readOnly` is `true` for a version 1 suit or a linked suit dir. A suit that can't be loaded shows `extends: []` and `readOnly: true`.
 
 ### `suit status [--json]`
 The sessions `suit run` started in this directory, latest first, up to 5, with suit, harness and start time. When `STRONGSUIT_SESSION_ID` is set (it is inside a suit-launched session), the current session is named and marked.
 
+### `suit sessions [--suit <suit>] [--json]`
+Every session `suit run` started, in any directory, newest first. `--suit` keeps those wearing that suit, alone or as part of `a+b`.
+
+`--json` prints `{"state":"ok","sessions":[{"id":"…","suits":["a","b"],"harness":"claude","cwd":"/path","startedAt":"2026-12-01T10:00:00.000Z","running":false}]}`. `startedAt` is when the session was first launched; a resume keeps it. `running` means the recorded process is alive and started when the record says, so a reused process number doesn't count. A record from an older `suit` has no start time, and counts as running only when `ps` shows a process named after the harness. Without `ps`, sessions show as not running. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+`suit rename` rewrites the old name in every session record, so a renamed suit keeps its sessions.
+
 ### `suit library [--json]`
-Every item in the library (skills, commands, agents, rules), every skill in `~/.claude/skills` that is not in the library yet (`available`), and every MCP server name a suit defines. Each line shows the kind, the name and the suits that name it, or `-`. Works before the strongsuit home exists. A suit that cannot be loaded is skipped.
+Every item in the library (skills, commands, agents, rules), every skill in `~/.claude/skills` that is not in the library yet (`available`), and every MCP server in the library or defined by a suit. Each line shows the kind, the name and the suits that name it, or `-`. Works before the strongsuit home exists. A suit that cannot be loaded is skipped.
 
 `--json` prints:
 
@@ -92,28 +99,53 @@ Every item in the library (skills, commands, agents, rules), every skill in `~/.
   "items": [
     { "kind": "skills", "name": "alpha", "description": "…", "state": "library", "suits": ["web"] }
   ],
-  "mcp": [{ "name": "stitch", "suits": ["a", "b"] }]
+  "mcp": [{ "name": "db", "suits": ["web"], "inLibrary": true, "copies": [{ "name": "db-from-api", "suit": "api" }] }]
 }
 ```
 
-`kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. MCP entries carry the name and suits only, never the server's settings. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+`kind` is `skills`, `commands`, `agents` or `rules`; items sort by kind, then name. `state` is `library` or `available` (kind `skills` only). `description` comes from the item's frontmatter and is absent when there is none. `suits` lists the suits that name the item themselves, not through `extends`. For MCP entries, `inLibrary` says the library has a file for the server, `copies` lists former copies of it (`<name>-from-<suit>`), and `error` is present when the library file can't be read. A former copy that no suit uses under its own name appears only in `copies`. The server's settings are never printed. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
 
-### `suit edit <suit> [--add <kind:name>]... [--remove <kind:name>]... [--from <suit>] [--json]`
+### `suit library remove <kind:name> [--json]`
+Deletes an item from the library. It exits 1, deleting nothing, while a suit names the item (the message lists those suits), when any suit can't be loaded (the message names it), or when the item is not in the library. A linked item loses only the link; its target stays. When the library folder or a kind's folder (`library/skills`, `library/mcp`, …) is a link, it exits 1: delete the item in the link's target yourself. It takes one item at a time. Your note on the item stays, so adding it back finds it. `--json` prints `{"state":"ok","kind":"skills","name":"alpha"}`, or the error document.
+
+### `suit info <kind:name> [--json]`
+One item: where it is, its description, files, main text, the suits that have it and your note. A ref is as in `suit edit`. It reads nothing outside the item's own folder: a link inside it that leads out, or nowhere, is an error.
+
+`--json` prints:
+
+```json
+{ "state": "ok", "kind": "skills", "name": "alpha", "where": "library", "description": "…", "path": "~/.strongsuit/library/skills/alpha",
+  "files": [{ "path": "SKILL.md", "size": 47 }], "moreFiles": 0, "text": { "path": "SKILL.md", "content": "…", "truncated": false },
+  "suits": [{ "name": "web", "from": "base" }], "notes": "" }
+```
+
+`where` is `library`, `available` (a skill only in `~/.claude/skills`) or `suits` (a server only suits define). `files` lists 500 at most; `moreFiles` counts the rest. `text` is `SKILL.md` or the item's `.md`, without its frontmatter, the first 256 KiB; it is absent for a binary file. `suits[].from` is the parent a suit inherits the item from. A server has no `text` and adds `"mcp": {"transport", "command", "args", "cwd", "url", "envNames", "headerNames", "differsIn"}`: the library's settings, or without a library copy those of the first suit that defines it. Values of env entries and headers are never printed, and literal secrets in the command, arguments, folder and address show as `<redacted>`. So do the server's own env and header values where they recur (6 characters or more), values given to `-H` and `-e`, and in any address the user, query values, fragment and key-like path parts. `differsIn` names the suits whose copy differs from the library's. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+### `suit note <kind:name> [--json]`
+Sets your note on an item, read from stdin (UTF-8, 64 KiB at most): `echo "for drafts" | suit note skills:alpha`. Blank input removes the note. The item must be in the library, in `~/.claude/skills`, or be a server a suit defines. Notes are kept in `notes/` in the strongsuit home, so they never make a suit need review. `--json` prints `{"state":"ok","kind":"skills","name":"alpha","notes":"for drafts\n"}`, or the error document.
+
+### `suit describe <suit> [--json]`
+Sets the suit's `description`, read from stdin (UTF-8, 2 KiB at most): `echo "writing work" | suit describe web`. Line breaks become spaces and the ends are trimmed; blank input removes it. The suit does not need a new review. Saving rewrites `suit.yaml` as `suit edit` does, so YAML comments are not kept. Exits 1 for a read-only suit. `--json` prints `{"state":"ok","suit":"web","description":"writing work"}`, or the error document.
+
+### `suit edit <suit> [--add <kind:name>]... [--remove <kind:name>]... [--from <suit>] [--copy <name>] [--json]`
 Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `agents:x`, `rules:x` or `mcp:x`; repeat `--add` and `--remove` for several. Removes run before adds. The suit is read once and written once, so a failed edit changes nothing.
 
 - A skill that is only in `~/.claude/skills` is copied into the library first (the original stays), then added. Any other item must already be in the library.
 - Adding an item the suit already names, or gets through `extends`, changes nothing and adds a note (`skills:a already in base`). Removing an item only a parent gives exits 1: `skills:a comes from base; edit base`. Removing an item the suit does not have changes nothing and adds a note.
-- `--add mcp:<name> --from <suit>` copies that server entry from the other suit; without `--from`, or when that suit lacks the server, it exits 1. `--remove mcp:<name>` deletes the server. Server settings are never printed.
+- `--add mcp:<name>` takes the server from the MCP library (`library/mcp/<name>.yaml` in the strongsuit home). With no library copy it exits 1 and names the suits that define the server.
+- `--from <suit>` copies the server entry from that suit instead, and saves it to the library if the library has none under that name. It exits 1 when that suit lacks the server.
+- `--copy <library name>`, with exactly one `--add mcp:<name>`, takes `<name>` or a former copy `<name>-from-…`. If the suit used other settings for the server before and neither `--copy` nor `--from` is given, it exits 1: `web used other settings for db before: choose --copy db-from-web or --copy db`.
+- `--remove mcp:<name>` removes the server from the suit and keeps its settings in the library: under `<name>`, or as `<name>-from-<suit>` (then `-2`, `-3`) when `<name>` holds other settings. Server settings are never printed.
 - A read-only suit (a link, or a version 1 manifest) exits 1. If the file changed after `suit edit` read it, nothing is written and it exits 1 with a message containing `changed`; run it again. If the skill was copied and the save then fails, the library keeps the copy.
 - The edit leaves the suit needing review. Saving rewrites `suit.yaml` from the parsed manifest, so key order is normalized and YAML comments in a hand-written file are not kept. A run that changes nothing leaves the file untouched.
 
 `--json` prints:
 
 ```json
-{ "state": "ok", "suit": "web", "added": ["skills:b"], "removed": ["skills:a"], "notes": [] }
+{ "state": "ok", "suit": "web", "added": ["skills:b"], "removed": ["skills:a"], "notes": [], "kept": [] }
 ```
 
-`added` and `removed` list the `kind:name` refs actually applied. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
+`added` and `removed` list the `kind:name` refs actually applied. `kept` lists each removed MCP server with the library name holding its settings (`{"server":"db","as":"db-from-web"}`). On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
 ### `suit usage [--refresh] [--json]`
 How often each skill, command, agent and MCP server was used, most used first. It shows the saved index; `--refresh` reads what is new in the logs first and reports `progress <read> <total>` on stderr. If another refresh is running, it shows what is saved so far.
@@ -141,7 +173,7 @@ Counts are by name, in any Claude Code session, launched by `suit` or not. A ski
 
 `kind` is `skills`, `commands`, `agents` or `mcp`. `usesInSuits` counts uses in sessions `suit run` started. `days` holds the last 30 days with a use; dates are local. `outputTokens` is only there for skills and MCP servers. `updatedAt` is when the index was last written, `null` if never. `busy` is `true` when another refresh was running. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
 
-`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete`, `status` and `usage` prints one JSON document on stdout and nothing else.
+`--json` on `show`, `list`, `library`, `info`, `edit`, `note`, `describe`, `new`, `rename`, `delete`, `status`, `sessions` and `usage` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 
