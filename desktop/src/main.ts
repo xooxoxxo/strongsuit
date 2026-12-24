@@ -491,9 +491,7 @@ kindSelect.addEventListener("change", () => {
 document.addEventListener("keydown", (event) => {
   // The review screen has the window: the grid and panel keys are not for it.
   if (review.isOpen) {
-    // Its own dialog has its own use for Esc.
-    const inDialog = (event.target as Element).closest("dialog") !== null;
-    if (event.key === "Escape" && !event.defaultPrevented && !event.repeat && !inDialog) review.escape();
+    review.escapeKey(event);
     return;
   }
   if (event.key === "Escape" && !event.defaultPrevented) {

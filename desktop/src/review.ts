@@ -95,6 +95,18 @@ export class ReviewScreen {
     this.deps.closed(state.target);
   }
 
+  /**
+   * The window's keydown while the screen is open. An Esc that is taken is used
+   * up: left alone, it would go on to cancel the dialog opened here.
+   */
+  escapeKey(event: KeyboardEvent): void {
+    if (event.key !== "Escape" || event.defaultPrevented || event.repeat) return;
+    // Its own dialog has its own use for Esc.
+    if ((event.target as Element).closest("dialog") !== null) return;
+    event.preventDefault();
+    this.escape();
+  }
+
   /** Esc: as `leave`, but answers already given are not thrown away unasked. */
   escape(): void {
     const state = this.state;

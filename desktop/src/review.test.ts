@@ -422,3 +422,27 @@ describe("the result", () => {
     expect(shown()).not.toContain("is ready.");
   });
 });
+
+describe("the Esc key", () => {
+  const press = (target: object = { closest: () => null }, more: object = {}) => {
+    const preventDefault = vi.fn();
+    screen.escapeKey({ key: "Escape", target, preventDefault, ...more } as unknown as KeyboardEvent);
+    return preventDefault.mock.calls.length;
+  };
+
+  // Else the same key press goes on to cancel the dialog it has just opened.
+  it("is used up, so it cannot close the question it opens", async () => {
+    await open();
+    click(button("Approve")!);
+    expect(press()).toBe(1);
+    expect(asked).toBe(1);
+  });
+
+  it("is left to a dialog, to a held key and to whoever used it already", async () => {
+    await open();
+    click(button("Approve")!);
+    expect([press({ closest: () => ({}) }), press(undefined, { repeat: true }), press(undefined, { defaultPrevented: true })]).toEqual([0, 0, 0]);
+    expect(press(undefined, { key: "a" })).toBe(0);
+    expect(asked).toBe(0);
+  });
+});
