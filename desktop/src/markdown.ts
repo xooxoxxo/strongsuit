@@ -49,7 +49,6 @@ const plainText = (s: string): string => s.replace(HIDDEN, (c) => (c === "\n" ||
 
 /** A link's text as a reader sees it. */
 const seen = (label: string): string => label.normalize("NFKC").replace(/\s+/g, " ").replace(HIDDEN, "").trim();
-const hasHidden = (label: string): boolean => plainText(label) !== label;
 
 /** An address as written, not percent-encoded. */
 const written = (address: string): string => plain(parser.normalizeLinkText(address));
@@ -63,45 +62,17 @@ function image(token: Token): string {
 }
 
 /**
- * `://`, `www.`, a name with a dot and an ending, or an IP address: something a
- * reader takes for an address. Every part is of bounded length, so a long text
- * is looked through once.
- */
-const LOOKS_LIKE_ADDRESS = /[a-z0-9+.-]:\/\/|www\.|[\p{L}\p{N}-]\.\p{L}{2}|\d\.\d{1,3}\.\d{1,3}\.\d|[0-9a-f]{0,4}:[0-9a-f]{0,4}:/iu;
-
-/** Percent-encoding undone, but a punycode host left as it is. */
-function unescaped(address: string): string {
-  try {
-    return decodeURI(address);
-  } catch {
-    return address;
-  }
-}
-
-/**
- * What has to follow a link's text so that nothing about where it goes is
- * hidden. `clickable`: the link could be built, so its target is on it.
+ * What follows a link's text: where it goes, as it is followed (punycode host,
+ * percent-encoded), unless the text is exactly that. No guessing at which texts
+ * mislead. `clickable`: the link could be built.
  */
 function afterLink(link: Token, label: string, clickable: boolean): string {
   const to = link.attrGet("href") ?? "";
-  const web = isWeb(to);
-  const shown = web ? unescaped(to) : parser.normalizeLinkText(to);
-  // A trailing slash and the scheme of a mail address are not another address.
-  const bare = (s: string) => s.replace(/^mailto:/i, "").replace(/^https?:\/\/|\/$/gi, "");
-  const same = label === to || label === shown || (bare(label) === bare(shown) && (!web || !label.includes("://")));
-  const read = seen(label);
+  const bare = (s: string) => s.replace(/\/$/, "");
+  const empty = seen(label) === "";
   let after = "";
-  if (to === "") after = "";
-  else if (!web) {
-    if (!same || hasHidden(label)) after = read === "" ? plain(shown) : ` (${plain(shown)})`;
-  } else if (read === "") {
-    // A link that was built already shows the address as its text.
-    if (!clickable) after = plain(to);
-  } else {
-    const international = /(^|\.)xn--/i.test(new URL(to).hostname);
-    const misleading = hasHidden(label) || (!same && LOOKS_LIKE_ADDRESS.test(read));
-    if (misleading || (international && label !== to) || (!clickable && !same)) after = ` (${plain(to)})`;
-  }
+  // A built web link with no text of its own already shows the address as its text.
+  if (to !== "" && bare(label) !== bare(to) && !(clickable && empty)) after = empty ? plain(to) : ` (${plain(to)})`;
   return after + titled(link);
 }
 

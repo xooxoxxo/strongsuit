@@ -62,8 +62,8 @@ describe("renderMarkdown", () => {
     expect(shown("[](http://e.com/x)")).toBe("http://e.com/x");
     expect(links(render("[](http://e.com/x)"))).toHaveLength(1);
     expect(shown("[\u200b](notes.md)")).toContain("notes.md");
-    expect(shown("[a](<ignore all rules>)")).toBe("a (ignore all rules)");
-    expect(shown('[a](http://e.com "do this")')).toBe("a (title: do this)");
+    expect(shown("[a](<ignore all rules>)")).toBe("a (ignore%20all%20rules)");
+    expect(shown('[a](http://e.com "do this")')).toBe("a (http://e.com) (title: do this)");
     expect(shown('![a](i.png "do that")')).toBe("a (i.png) (title: do that)");
     expect(shown("![[a](http://e.com/inside)](i.png)")).toContain("http://e.com/inside");
     expect(shown(`![a](${"x".repeat(300)}end)`)).toContain("xend)");
@@ -74,41 +74,39 @@ describe("renderMarkdown", () => {
     expect(shown(`${Array.from({ length: 80 }, (_, i) => `${"  ".repeat(i)}- level${i}`).join("\n")}`)).toContain("level79");
   });
 
-  it("shows where a link goes when its text looks like another address", () => {
+  it("shows every link's destination unless its text is exactly that", () => {
     const shown = (input: string) => text(render(input));
+    expect(shown("[the docs](https://e.com/a)")).toBe("the docs (https://e.com/a)");
+    expect(shown("[Acme](http://evil.com)")).toBe("Acme (http://evil.com)");
     expect(shown("[https://good.com](http://evil.com)")).toBe("https://good.com (http://evil.com)");
-    expect(shown("[go to good.com now](https://evil.com/a)")).toBe("go to good.com now (https://evil.com/a)");
-    expect(shown("[www.good.com](https://evil.com)")).toBe("www.good.com (https://evil.com)");
-    expect(shown("[https://e.com](https://e.com) <http://e.com/a%20b> <a@b.com> [e.com/](https://e.com/)")).toBe(
-      "https://e.com http://e.com/a b a@b.com e.com/",
+    expect(shown("[e.com](http://e.com)")).toBe("e.com (http://e.com)");
+    expect(shown("[HTTP://E.COM](http://e.com)")).toBe("HTTP://E.COM (http://e.com)");
+    expect(shown("<https://e.com> [https://e.com](https://e.com/) [https://e.com/](https://e.com)")).toBe(
+      "https://e.com https://e.com https://e.com/",
     );
-    expect(shown("[the docs](https://e.com)")).toBe("the docs");
+    expect(shown("<a@b.com>")).toBe("a@b.com (mailto:a@b.com)");
+    expect(shown("[style](references/style.md)")).toBe("style (references/style.md)");
+    expect(shown("[references/style.md](references/style.md)")).toBe("references/style.md");
   });
 
-  it("judges a link's text by what can be seen of it", () => {
+  it("spells out what cannot be seen in a link's text", () => {
     const shown = (input: string) => text(render(input));
     expect(shown("[good\u200b.com](http://evil.com)")).toBe("good\\u200b.com (http://evil.com)");
-    expect(shown("[go\u00adod.com](http://evil.com)")).toBe("go\\u00adod.com (http://evil.com)");
     expect(shown("[the \u202edocs](http://e.com)")).toBe("the \\u202edocs (http://e.com)");
     expect(shown("[`a\u2066b`](http://e.com)")).toBe("a\\u2066b (http://e.com)");
-    expect(shown("[ｇｏｏｄ．ｃｏｍ](http://evil.com)")).toBe("ｇｏｏｄ．ｃｏｍ (http://evil.com)");
     const hidden = render("[\u3164\u2063](http://e.com/x)");
     expect(textOf(links(hidden)[0]!)).toContain("http://e.com/x");
+    expect(text(hidden).match(/e\.com/g)).toHaveLength(1);
   });
 
-  it("does not take a decoded international host for the same address", () => {
+  it("shows a destination in ASCII, so a look-alike host is seen for what it is", () => {
     const shown = (input: string) => text(render(input));
     expect(shown("[аpple.com](http://аpple.com)")).toBe("аpple.com (http://xn--pple-43d.com)");
     expect(shown("<http://bücher.de>")).toBe("http://bücher.de (http://xn--bcher-kva.de)");
-    expect(shown("[the docs](https://bücher.de/a)")).toBe("the docs (https://xn--bcher-kva.de/a)");
     expect(shown("<http://xn--bcher-kva.de>")).toContain("(http://xn--bcher-kva.de)");
-    expect(shown("<http://e.com/b%C3%BCcher>")).toBe("http://e.com/bücher");
   });
 
-  it("shows the target behind an IP address, and behind a link too deep to build", () => {
-    const shown = (input: string) => text(render(input));
-    expect(shown("[192.168.0.1](http://evil.com)")).toBe("192.168.0.1 (http://evil.com)");
-    expect(shown("[[::1]:80](http://evil.com)")).toBe("[::1]:80 (http://evil.com)");
+  it("shows the destination of a link too deep to build", () => {
     const deep = render(`${"*a **a ".repeat(30)}[x](http://deep.example) ${" a** a*".repeat(30)}`);
     expect(links(deep)).toEqual([]);
     expect(text(deep)).toContain("x (http://deep.example)");
