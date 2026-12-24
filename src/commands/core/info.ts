@@ -220,18 +220,20 @@ const DQUOTED = String.raw`"(?:${ESC}|[^"\\])*"?`;
  * Groups: flag; `"` quote, name, value; `'` quote, name, value; closing quote,
  * glued on; bare name, value. Only one quote group matches, and the other's
  * backreference is empty, so `\2\5` is the quote that opened.
+ * A `'` value ends at that same opener only: `'` at the next `'`, `\'` at the
+ * next `\'` or the end of the string.
  */
 function flagged(flag: string, name: string, bare: string): RegExp {
   return new RegExp(
     String.raw`((?:^|[\s;|&(])(?:${flag}))(?:` +
-      String.raw`(?:(\\?")(${name})((?:(?!\2)(?:${ESC}|[^\\]))*)|(\\?')(${name})([^']*?))` +
+      String.raw`(?:(\\?")(${name})((?:(?!\2)(?:${ESC}|[^\\]))*)|(\\?')(${name})((?:(?!\5)[\s\S])*?))` +
       String.raw`(\2\5|\\?$)((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\])*)` +
       String.raw`|(${name})((?:${ESC}|${DQUOTED}|'[^']*'?|${bare})*))`,
     "g",
   );
 }
 
-const HEADER_IN_TEXT = flagged(String.raw`-H=?\s*|--header(?:=|\s+)`, String.raw`[^:"'\s]+:\s*`, String.raw`(?!\s-|[;|&])[^"'\\]`);
+const HEADER_IN_TEXT = flagged(String.raw`-[A-Za-z]*?H=?\s*|--header(?:=|\s+)`, String.raw`[^:"'\s]+:\s*`, String.raw`(?!\s-|[;|&])[^"'\\]`);
 const ENV_IN_TEXT = flagged(String.raw`-e=?\s*|--env(?:=|\s+)`, String.raw`[A-Za-z_]\w*=`, String.raw`[^\s"';|&\\]`);
 
 function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
@@ -259,10 +261,11 @@ function scrubText(s: string): string {
 function scrubArgs(args: string[]): string[] {
   return args.map((a, i) => {
     const before = args[i - 1];
-    if (before === "-H" || before === "--header") return headerLine(a);
+    // `-H` may be the last of combined short flags (`-sH`).
+    if (/^(-[A-Za-z]*H|--header)$/.test(before ?? "")) return headerLine(a);
     if (before === "-e" || before === "--env") return envLine(a);
     // The value attached to its flag: the rest of the argument is the value.
-    const header = /^(-H=?|--header=)([^-\s=][\s\S]*)$/.exec(a);
+    const header = /^(-[A-Za-z]*?H=?|--header=)([^-\s=][\s\S]*)$/.exec(a);
     if (header !== null) return header[1] + headerLine(header[2]);
     const env = /^(-e=?|--env=)([A-Za-z_]\w*=[\s\S]*)$/.exec(a);
     if (env !== null) return env[1] + envLine(env[2]);

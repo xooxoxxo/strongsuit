@@ -166,7 +166,11 @@ function keepAs(name: string, s: McpServerV2): boolean {
 
 /** Keeps a suit's server. Returns the library name now holding exactly these settings. */
 export function keepServer(suit: string, name: string, s: McpServerV2): string {
-  if (keepAs(name, s)) return name;
+  return keepAs(name, s) ? name : keepCopy(suit, name, s);
+}
+
+/** Keeps `s` as `suit`'s copy of `name`, never as `name` itself. Returns the library name. */
+export function keepCopy(suit: string, name: string, s: McpServerV2): string {
   const own = `${name}-from-${suit}`;
   for (let n = 1; ; n++) {
     const candidate = n === 1 ? own : `${own}-${n}`;
@@ -193,4 +197,17 @@ export function formerCopies(name: string): { name: string; suit: string }[] {
       const suit = numbered !== null && held.has(prefix + numbered[1]) ? numbered[1] : rest;
       return { name: e.name, suit };
     });
+}
+
+/**
+ * Every entry named `<server>-from-<suit>[-n]`, readable or not. By name, not by
+ * parsed suit: `-from-web-2` can be suit `web-2`'s copy or `web`'s second one.
+ */
+export function suitCopies(suit: string): { name: string; server: string; error?: string }[] {
+  const literal = suit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const own = new RegExp(`^(.+)-from-${literal}(?:-(?:[2-9]|[1-9]\\d+))?$`);
+  return listLibraryMcp().flatMap((e) => {
+    const server = own.exec(e.name)?.[1];
+    return server === undefined ? [] : [{ ...e, server }];
+  });
 }

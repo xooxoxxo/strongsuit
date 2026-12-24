@@ -292,6 +292,19 @@ describe("suit edit with the MCP library", () => {
     expect(command("web")).toBe("lib");
   });
 
+  it("a former copy that can't be read stops the add and is named", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("db", stdio("lib"));
+    const file = path.join(libraryDir(), "mcp", "db-from-web.yaml");
+    fs.writeFileSync(file, "command: [madeupsecret\n");
+    writeSuit("web", "version: 2\nname: web\n");
+    const r = await edit(["web", "--add", "mcp:db"]);
+    expect(r.code).toBe(1);
+    expect(r.json.message).toContain(file);
+    expect(r.stdout).not.toContain("madeup");
+    expect(command("web")).toBeUndefined();
+  });
+
   it("--copy picks the former copy", async () => {
     syntheticClaudeHome({});
     saveLibraryMcp("db", stdio("lib"));

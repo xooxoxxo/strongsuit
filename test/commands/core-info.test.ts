@@ -320,6 +320,31 @@ describe("suit info", () => {
     expect((await info("mcp:sq")).mcp?.args?.[1]).toBe("run -e 'A=<redacted>' -e 'B=<redacted>' img");
   });
 
+  it("ends a value opened by \\' only at the next \\', or the end", async () => {
+    syntheticClaudeHome({});
+    const closed = String.raw`curl -H \'X: a'madeupsecret\' h`;
+    const open = String.raw`curl -H \'X: madeupsecret' h`;
+    saveLibraryMcp("eq", { transport: "stdio", command: closed, args: ["-c", closed, open], env: {} });
+    expect(await everything("mcp:eq")).not.toContain("madeup");
+    expect((await info("mcp:eq")).mcp?.args?.[1]).toBe(String.raw`curl -H \'X: <redacted>\' h`);
+  });
+
+  it("hides header values after combined short flags", async () => {
+    syntheticClaudeHome({});
+    saveLibraryMcp("c1", { transport: "stdio", command: "curl", args: ["-sH", "X-K: hunter2zz", "-fsSLH", "X-L: hunter3zz"], env: {} });
+    saveLibraryMcp("c2", { transport: "stdio", command: "curl", args: ["-sHX-K: hunter2zz", "-fsSLH=X-L: hunter3zz"], env: {} });
+    saveLibraryMcp("c3", {
+      transport: "stdio",
+      command: "curl -fsSLH 'X-C: hunter4zz' u",
+      args: ["-c", "curl -sH 'X-K: hunter2zz' u; curl -fsSLHX-M:hunter5zz u"],
+      env: {},
+    });
+    expect((await info("mcp:c1")).mcp?.args).toEqual(["-sH", "X-K: <redacted>", "-fsSLH", "X-L: <redacted>"]);
+    expect((await info("mcp:c2")).mcp?.args).toEqual(["-sHX-K: <redacted>", "-fsSLH=X-L: <redacted>"]);
+    expect((await everything("mcp:c1")) + (await everything("mcp:c2")) + (await everything("mcp:c3"))).not.toContain("hunter");
+    expect((await info("mcp:c3")).mcp?.args?.[1]).toBe("curl -sH 'X-K: <redacted>' u; curl -fsSLHX-M:<redacted>");
+  });
+
   it("aligns its help lines", async () => {
     expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
   });

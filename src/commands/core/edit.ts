@@ -24,7 +24,7 @@ import { resolveLayers } from "../../core/layers.js";
 import type { McpServerV2 } from "../../core/manifest/mcp.js";
 import type { RefKind } from "../../core/notes.js";
 import { checkName, type FileKind, type ManifestV2 } from "../../core/manifest/types.js";
-import { formerCopies, keepServer, listLibraryMcp, readLibraryMcp, sameServer, saveLibraryMcp } from "../../core/mcp-library.js";
+import { keepServer, listLibraryMcp, mcpLibraryDir, readLibraryMcp, sameServer, saveLibraryMcp, suitCopies } from "../../core/mcp-library.js";
 import { escapeText } from "../../core/review/plan.js";
 import { listSuitNames, loadSuitDoc, saveSuitV2, type SuitDoc } from "../../core/suits.js";
 import { err, EXIT, message, out } from "./format.js";
@@ -195,11 +195,16 @@ function serverToAdd(suit: string, name: string, o: { from?: ManifestV2; copy?: 
     const who = by.length === 0 ? "no suit defines it" : `defined by: ${by.join(", ")}`;
     throw new EditError(`mcp:${name} is not in the library; give --from <suit> (${who})`);
   }
-  // By name, not by the parsed suit: `-from-web-2` can be suit `web-2`'s copy or `web`'s second one.
-  const own = `${name}-from-${suit}`;
-  const others = formerCopies(name)
-    .filter((c) => c.name === own || (c.name.startsWith(`${own}-`) && /^([2-9]|[1-9]\d+)$/.test(c.name.slice(own.length + 1))))
-    .filter((c) => !sameServer(readLibraryMcp(c.name)!, lib));
+  const others = suitCopies(suit)
+    .filter((c) => c.server === name)
+    .filter((c) => {
+      // A copy that can't be read may differ: taking the library's would hide that.
+      if (c.error !== undefined) {
+        const file = path.join(mcpLibraryDir(), `${c.name}.yaml`);
+        throw new EditError(`can't read ${file}, a former copy of ${name}: fix or remove it`);
+      }
+      return !sameServer(readLibraryMcp(c.name)!, lib);
+    });
   if (others.length > 0) {
     const choices = others.map((c) => `--copy ${c.name}`).join(", ");
     throw new EditError(`${suit} used other settings for ${name} before: choose ${choices} or --copy ${name}`);
