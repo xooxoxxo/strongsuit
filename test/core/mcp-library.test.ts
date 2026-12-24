@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   formerCopies,
   keepServer,
@@ -111,6 +111,64 @@ describe("mcp library", () => {
   it("refuses a name that is not a name", () => {
     expect(() => saveLibraryMcp("../up", stdio("node"))).toThrow(/invalid name/);
     expect(() => readLibraryMcp("../up")).toThrow(/invalid name/);
+  });
+
+  it("a yaml warning does not print the source line", () => {
+    fs.mkdirSync(mcpLibraryDir(), { recursive: true });
+    fs.writeFileSync(file("db"), "command: !x FAKEVALUE123\n");
+    const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+    try {
+      expect(readLibraryMcp("db")).toBeDefined();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  // A made-up token in each place a rejected file can hold one, a name included.
+  const token = "sk-FAKEtoken0123456789abcdefABCDEF";
+  it.each([
+    ["an env value", `command: node\nenv: {T: "${token} \${bad name}"}\n`],
+    ["an env name", `command: node\nenv: {"T=${token}": x}\n`],
+    ["a header value", `type: http\nurl: https://example.test\nheaders: {Authorization: "Bearer ${token} \${bad name}"}\n`],
+    ["a header name", `type: http\nurl: https://example.test\nheaders: {"Authorization: ${token}": x}\n`],
+    ["a field name", `command: node\n"${token}": 1\n`],
+    ["a type", `type: "${token}"\ncommand: node\n`],
+    ["a non-string env value", `command: node\nenv: {T: ["${token}"]}\n`],
+    ["an alias", `command: *${token}\n`],
+  ])("a rejected file with a token as %s does not show it", (_, text) => {
+    fs.mkdirSync(mcpLibraryDir(), { recursive: true });
+    fs.writeFileSync(file("db"), text);
+    const [entry] = listLibraryMcp();
+    expect(entry.error).toBeDefined();
+    expect(entry.error).not.toContain(token);
+    let message = "";
+    try {
+      readLibraryMcp("db");
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).not.toBe("");
+    expect(message).not.toContain(token);
+    expect(keepServer("web", "db", stdio("node"))).toBe("db-from-web");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable file is an error, not a different server", () => {
+    saveLibraryMcp("db", stdio("node"));
+    fs.chmodSync(file("db"), 0o000);
+    try {
+      expect(() => keepServer("web", "db", stdio("node"))).toThrow(/EACCES/);
+      expect(fs.existsSync(file("db-from-web"))).toBe(false);
+    } finally {
+      fs.chmodSync(file("db"), 0o600);
+    }
+  });
+
+  it("saves a server with an unset cwd a second time", () => {
+    const s = { ...stdio("node"), cwd: undefined };
+    saveLibraryMcp("db", s);
+    saveLibraryMcp("db", s);
+    expect(keepServer("web", "db", s)).toBe("db");
   });
 
   it("lists former copies by suit", () => {

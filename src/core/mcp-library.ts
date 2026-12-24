@@ -14,10 +14,31 @@ import { canonicalJson } from "./hash.js";
 import { libraryDir } from "./home.js";
 import { parseMcpMap, type McpServerV2 } from "./manifest/mcp.js";
 import { serializeMcp } from "./manifest/serialize.js";
-import { checkName } from "./manifest/types.js";
+import { checkName, ManifestError } from "./manifest/types.js";
 import { yamlErrorText } from "./suits.js";
 
 const EXT = ".yaml";
+const FIELDS: readonly string[] = ["type", "command", "args", "env", "cwd", "gateway", "url", "headers"];
+
+/** A server that does not parse or validate. Its message never carries anything from the file. */
+class InvalidServer extends Error {}
+
+/**
+ * Validates one server document. The validator's own messages quote names from
+ * the file (a mistyped env, header or field name can be a secret), so only a
+ * known field name is repeated.
+ */
+function parseServer(name: string, doc: unknown, where: string): McpServerV2 {
+  try {
+    return parseMcpMap({ [name]: doc }, where)[name];
+  } catch (err) {
+    if (!(err instanceof ManifestError)) throw err;
+    const prefix = `mcp.${name}.`;
+    const key = err.field.startsWith(prefix) ? err.field.slice(prefix.length).split(/[.[]/)[0] : "";
+    const what = key === "" ? "invalid server settings" : FIELDS.includes(key) ? `invalid server settings in '${key}'` : "unknown field";
+    throw new InvalidServer(`${where}: ${what}`);
+  }
+}
 
 export function mcpLibraryDir(): string {
   return path.join(libraryDir(), "mcp");
@@ -50,14 +71,15 @@ function present(file: string): boolean {
 export function readLibraryMcp(name: string): McpServerV2 | undefined {
   const file = mcpFile(name);
   if (!present(file)) return undefined;
+  const text = fs.readFileSync(file, "utf8");
   let doc: unknown;
   try {
-    doc = parse(fs.readFileSync(file, "utf8"));
+    // The parser's errors and warnings quote the line, which can hold a literal secret.
+    doc = parse(text, { logLevel: "error" });
   } catch (err) {
-    // The parser's own message quotes the line, which can hold a literal secret.
-    throw new Error(`${file}: ${yamlErrorText(err)}`);
+    throw new InvalidServer(`${file}: ${yamlErrorText(err)}`);
   }
-  return parseMcpMap({ [name]: doc }, file)[name];
+  return parseServer(name, doc, file);
 }
 
 /** Every `*.yaml` in the MCP library, sorted; one that can't be read carries why. */
@@ -111,11 +133,11 @@ function writeNew(file: string, text: string): void {
 function store(name: string, s: McpServerV2): boolean {
   const file = mcpFile(name);
   const doc = serializeMcp(s);
-  // Refuse an in-memory server that would not load back.
-  parseMcpMap({ [name]: doc }, "<memory>");
+  // Refuse an in-memory server that would not load back, and compare what would.
+  const wanted = parseServer(name, doc, "<memory>");
   ensureDir();
   return withFileLock(file, () => {
-    if (present(file)) return sameServer(readLibraryMcp(name)!, s);
+    if (present(file)) return sameServer(readLibraryMcp(name)!, wanted);
     writeNew(file, stringify(doc, { aliasDuplicateObjects: false }));
     return true;
   });
@@ -134,8 +156,9 @@ function keepAs(name: string, s: McpServerV2): boolean {
   if (present(file)) {
     try {
       readLibraryMcp(name);
-    } catch {
-      return false;
+    } catch (err) {
+      if (err instanceof InvalidServer) return false;
+      throw err;
     }
   }
   return store(name, s);
