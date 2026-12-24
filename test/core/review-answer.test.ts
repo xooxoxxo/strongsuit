@@ -435,6 +435,35 @@ describe("suit review --plan lists what was approved, left out and comes back", 
     expect(entry()!.items["mcp:one"]).toMatchObject({ via: "refused" });
   });
 
+  it("an optional hook dropped with its skill is listed again when the skill is restored", async () => {
+    writeLibraryFile("skills", "a", { "SKILL.md": "first", "run.sh": "#!/bin/sh\n" });
+    doc(`skills: [a]\nhooks:\n  - {event: stop, command: '${path.join(libraryDir(), "skills", "a", "run.sh")}', optional: true}\n`);
+    recordRemoteOrigin("s", "github:x/y");
+    await answer();
+    const hook = Object.keys(entry()!.items).find((k) => k.startsWith("hook:"))!;
+    writeLibraryFile("skills", "a", { "SKILL.md": "second" });
+    const dropped = await answer(["skills:a"]);
+    expect(dropped.doc.inactive.map((i: { key: string }) => i.key).sort()).toEqual([hook, "skills:a"]);
+    writeLibraryFile("skills", "a", { "SKILL.md": "first" });
+    const p = await plan();
+    expect(entryOf(p, hook)).toMatchObject({ change: "new", leftOutBefore: true, optional: true });
+    const r = await answer();
+    expect(r.doc).toMatchObject({ state: "updated", inactive: [], approved: expect.arrayContaining([hook]) });
+  });
+
+  it("a server held for a literal secret is listed again once it is fixed", async () => {
+    local(`mcp:\n${server("one")}`);
+    await answer();
+    doc(`mcp:\n${server("one", ", env: {API_TOKEN: canary123}")}`);
+    const held = await answer((await plan()).waiting.map((e) => e.key));
+    expect(held.doc.inactive).toEqual([{ key: "mcp:one", reason: expect.any(String) }]);
+    doc(`mcp:\n${server("one")}`);
+    const p = await plan();
+    expect(entryOf(p, "mcp:one")).toMatchObject({ change: "new", leftOutBefore: true, optional: true });
+    const r = await answer();
+    expect(r.doc).toMatchObject({ state: "updated", inactive: [], approved: ["mcp:one"] });
+  });
+
   it("a skill that left the library and came back is listed as automatic", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "x" });
     local(`skills: [a]\n`);
