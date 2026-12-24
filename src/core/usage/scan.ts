@@ -1,11 +1,12 @@
 // Brings the saved usage index up to date with Claude Code's session logs,
 // reading only what is new. One refresh runs at a time, across processes.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { withFileLock } from "../fslock.js";
 import { userHome } from "../home.js";
 import { allSessions, pidAlive } from "../launch/sessions.js";
-import { appendEntry, compactIndex, loadIndex, usageDir, type LogEntry } from "./index-file.js";
+import { appendEntry, compactIndex, loadIndex, removeLeftovers, usageDir, type LogEntry } from "./index-file.js";
 import { readLog, type LogCounts } from "./parse.js";
 
 const AT_ONCE = 4;
@@ -82,16 +83,19 @@ function addCounts(old: LogCounts, more: LogCounts): LogCounts {
 /** Lock files this process holds: one with our pid that isn't here was left by a dead process. */
 const held = new Set<string>();
 
-/** Takes `<usage>/refresh.pid`; false when a running process has it. */
+/** Takes `<usage>/refresh.pid`; false when a process running since this boot has it. */
 function takeLock(lock: string): boolean {
   return withFileLock(path.join(usageDir(), "guard"), () => {
     let pid = 0;
+    let beforeBoot = false;
     try {
       pid = Number(fs.readFileSync(lock, "utf8"));
+      // Written before this boot: whoever has the pid now is not the one that wrote it.
+      beforeBoot = fs.statSync(lock).mtimeMs < Date.now() - os.uptime() * 1000;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
-    if (held.has(lock) || (Number.isInteger(pid) && pid > 0 && pid !== process.pid && pidAlive(pid))) return false;
+    if (held.has(lock) || (!beforeBoot && Number.isInteger(pid) && pid > 0 && pid !== process.pid && pidAlive(pid))) return false;
     fs.writeFileSync(lock, String(process.pid), { mode: 0o600 });
     held.add(lock);
     return true;
@@ -99,6 +103,7 @@ function takeLock(lock: string): boolean {
 }
 
 async function scan(o: RefreshOptions): Promise<void> {
+  removeLeftovers();
   const { entries, lines, torn } = loadIndex();
   let afterTorn = torn;
   if (lines - entries.size > lines / 2) {
@@ -131,7 +136,8 @@ async function scan(o: RefreshOptions): Promise<void> {
         ...state,
         size: log.size,
         mtimeMs: log.mtimeMs,
-        inSuits: sessions.has(sessionId(log.path)),
+        // Once in a suit, always: the session record may be gone by now.
+        inSuits: entries.get(log.path)?.inSuits || sessions.has(sessionId(log.path)),
         counts: old ? addCounts(old.counts, counts) : counts,
       };
     } catch {

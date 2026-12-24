@@ -115,7 +115,26 @@ Adds or removes items of a version 2 suit. A ref is `skills:x`, `commands:x`, `a
 
 `added` and `removed` list the `kind:name` refs actually applied. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1. Without `--json`, one line per change (`added skills:b`, `removed skills:a`) and the notes.
 
-`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete` and `status` prints one JSON document on stdout and nothing else.
+### `suit usage [--refresh] [--json]`
+How often each skill, command, agent and MCP server was used, most used first. It shows the saved index; `--refresh` reads what is new in the logs first and reports `progress <read> <total>` on stderr. If another refresh is running, it shows what is saved so far.
+
+- **What is read:** Claude Code's session logs, in `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`. Codex sessions are not read.
+- **What is stored:** for each log file, names, days, counts and output tokens, in `~/.strongsuit/usage/logs.jsonl` (`STRONGSUIT_HOME` moves it). No prompt or reply text. A deleted log keeps its counts.
+- **How to delete it:** remove `~/.strongsuit/usage`.
+
+Counts are by name, in any Claude Code session, launched by `suit` or not. A skill typed as a slash command counts as the skill. Rules leave no mark in a log, so they are not counted.
+
+`--json` prints:
+
+```json
+{ "state": "ok", "updatedAt": "2026-03-12T09:00:00.000Z", "busy": false, "logs": { "read": 2, "total": 2 },
+  "items": [{ "kind": "skills", "name": "alpha", "uses": 3, "usesInSuits": 1, "lastUsed": "2026-03-12",
+              "outputTokens": 120, "days": [["2026-03-10", 2], ["2026-03-12", 1]] }] }
+```
+
+`kind` is `skills`, `commands`, `agents` or `mcp`. `usesInSuits` counts uses in sessions `suit run` started. `days` holds the last 30 days with a use; dates are local. `outputTokens` is only there for skills and MCP servers. `updatedAt` is when the index was last written, `null` if never. `busy` is `true` when another refresh was running. On an error, `--json` prints `{"state":"error","message":"…"}` and exits 1.
+
+`--json` on `show`, `list`, `library`, `edit`, `new`, `rename`, `delete`, `status` and `usage` prints one JSON document on stdout and nothing else.
 
 ## Inspecting
 

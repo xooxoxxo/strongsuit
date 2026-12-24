@@ -1,5 +1,6 @@
 // Every log line here is invented by hand; none is copied from a real log.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { recordSession } from "../../src/core/launch/sessions.js";
@@ -59,7 +60,7 @@ describe("refreshUsage", () => {
     expect(readUsage().total).toBe(0);
   });
 
-  it("stopping after two of three logs keeps two, the newest", async () => {
+  it("stopping after two of three logs keeps two", async () => {
     log("p/old.jsonl", skill("a"), 30);
     log("p/new.jsonl", skill("b"), 10);
     log("p/mid.jsonl", skill("c"), 20);
@@ -160,6 +161,37 @@ describe("refreshUsage", () => {
       "p/else.jsonl": false,
       "p/else/subagents/mine.jsonl": false,
     });
+  });
+
+  it("a log once marked as in a suit stays so when read again", async () => {
+    recordSession({ suit: "s", harness: "claude", cwd: "/x", launchedAt: AT, artifactKey: "k", id: "mine" });
+    const file = log("p/mine.jsonl", skill("a") + skill("a"), 5);
+    await refreshUsage(quiet);
+    fs.rmSync(path.join(home(), "sessions"), { recursive: true });
+    fs.appendFileSync(file, skill("a"));
+    await refreshUsage(quiet);
+    expect(readUsage().logs[0]!.inSuits).toBe(true);
+    // Shorter, so counted again from the start.
+    fs.writeFileSync(file, skill("a"));
+    await refreshUsage(quiet);
+    expect(readUsage().logs[0]!.inSuits).toBe(true);
+  });
+
+  it("takes over a lock written before the last boot, whoever has its pid now", async () => {
+    log("p/a.jsonl", skill("a"));
+    const lock = path.join(home(), "usage", "refresh.pid");
+    fs.mkdirSync(path.dirname(lock), { recursive: true });
+    fs.writeFileSync(lock, String(process.ppid));
+    const beforeBoot = new Date(Date.now() - os.uptime() * 1000 - 60_000);
+    fs.utimesSync(lock, beforeBoot, beforeBoot);
+    expect(await refreshUsage(quiet)).toEqual({ complete: true });
+  });
+
+  it("removes what a killed rewrite left behind", async () => {
+    fs.mkdirSync(path.join(home(), "usage"), { recursive: true });
+    fs.writeFileSync(`${indexFile()}.tmp-0badc0de`, "left");
+    await refreshUsage(quiet);
+    expect(fs.readdirSync(path.join(home(), "usage"))).toEqual([]);
   });
 
   it("honours CLAUDE_CONFIG_DIR", async () => {

@@ -81,6 +81,13 @@ export function appendEntry(entry: LogEntry, afterTorn: boolean): void {
   fs.appendFileSync(indexPath(), `${afterTorn ? "\n" : ""}${JSON.stringify(entry)}\n`, { mode: 0o600 });
 }
 
+/** Removes the temporary files a killed `compactIndex` left. Only for the holder of the refresh lock. */
+export function removeLeftovers(): void {
+  for (const name of fs.readdirSync(usageDir())) {
+    if (name.startsWith("logs.jsonl.tmp-")) fs.rmSync(path.join(usageDir(), name), { force: true });
+  }
+}
+
 /** Rewrites the index with one line per path. */
 export function compactIndex(entries: Iterable<LogEntry>): void {
   const tmp = `${indexPath()}.tmp-${randomBytes(4).toString("hex")}`;
