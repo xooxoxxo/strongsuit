@@ -6,13 +6,14 @@ import "@fontsource/space-mono/400.css";
 import "./tokens.css";
 import "./app.css";
 import { Ledger, StatusLine } from "./actions";
-import { onQuit, openLink, quit, setUnsaved } from "./api";
+import { cancelJob, onJobDone, onJobProgress, onQuit, openLink, quit, setUnsaved, startJob } from "./api";
 import { askName, chooseDonor, chooseSettings, confirmDelete, confirmRemoveItem, menuAfterRedraw, openMenu } from "./dialogs";
 import { filterGrid, type Grid, type Kind, type Query } from "./grid";
 import { el, focusKey, renderGrid, setTabStop } from "./render";
 import { type InfoJson, itemContent } from "./item-panel";
 import { Panel } from "./panel";
 import { itemOrder, type Selection, suitOrder } from "./panel-state";
+import { ReviewScreen } from "./review";
 import { type SessionsJson, suitContent } from "./suit-panel";
 import { countItems, inheritedLabel, isSmall, move, placeTip, reviewNotice, rowsByName } from "./view";
 
@@ -33,6 +34,7 @@ const footer = $<HTMLElement>("footer");
 const strip = $<HTMLElement>("#strip");
 const aside = $<HTMLElement>("#panel");
 const divider = $<HTMLElement>("#divider");
+const reviewHost = $<HTMLElement>("#review");
 
 const query: Query = { text: "", kind: "all", hideUnused: false };
 const closed = new Set<string>();
@@ -114,10 +116,45 @@ const openItem = itemContent({
   },
 });
 
-/** The review screen is to come; until then this says where to review. */
-function openReview(suit: string): void {
+/** Where focus goes when the review screen is left. */
+let reviewBack: (() => void) | undefined;
+
+function showReview(open: boolean): void {
+  document.body.classList.toggle("reviewing", open);
+  reviewHost.hidden = !open;
+  placeStatus();
+}
+
+const review = new ReviewScreen(reviewHost, {
+  settled: () => ledger.idle(),
+  start: (suit) => startJob(["review", suit, "--plan"]),
+  progress: onJobProgress,
+  done: onJobDone,
+  cancel: cancelJob,
+  send: (suit, input) => ledger.answerReview(suit, input),
+  stateOf: (suit) => ledger.grid()?.columns.find((c) => c.name === suit)?.state,
+  opened: () => showReview(true),
+  closed: () => {
+    showReview(false);
+    draw();
+    reviewBack?.();
+  },
+  sent: () => panel.refresh(),
+});
+for (const type of ["click", "keydown"]) reviewHost.addEventListener(type, (event) => review.on(event));
+
+function openReview(suit: string, back?: () => void): void {
+  const from = document.activeElement as HTMLElement | null;
+  reviewBack =
+    back ??
+    (() => {
+      if (from !== null && from !== document.body && from.isConnected) from.focus();
+      else if (panel.covers) panel.focusBack();
+      else focusGrid({ type: "suit", name: suit });
+    });
   status.clear();
-  status.show("note", `To review “${suit}”, run in a terminal: suit review ${suit}`);
+  hideTip();
+  review.open(suit);
 }
 
 const openSuit = suitContent({
@@ -187,9 +224,9 @@ function drawHeader(grid: Grid, total: number, shown: number): void {
   inheritedKey.textContent = inheritedLabel(grid);
 }
 
-/** In the full page the footer is out of sight: what it must say moves to a strip below. */
+/** In the full page and in a review the footer is out of sight: what it must say moves to a strip below. */
 function placeStatus(): void {
-  const to = panel.covers ? strip : footer;
+  const to = review.isOpen || panel.covers ? strip : footer;
   if (statusArea.parentElement === to) return;
   const before = to === footer ? footer.querySelector(".key") : null;
   to.insertBefore(statusArea, before);
@@ -223,7 +260,8 @@ function draw(): void {
   }
   placeStatus();
   drawPan();
-  if (gone && inPanel) focusGrid();
+  review.render();
+  if (gone && inPanel && !review.isOpen) focusGrid();
 }
 
 /** Puts focus back on a button after a dialog. */
@@ -377,11 +415,18 @@ newButton.addEventListener("click", onClick);
 
 notice.addEventListener("click", () => {
   const grid = ledger.grid();
-  const review = grid === undefined ? undefined : reviewNotice(grid.columns);
-  if (review === undefined) return;
+  const pending = grid === undefined ? undefined : reviewNotice(grid.columns);
+  if (pending === undefined) return;
   openMenu(
     notice,
-    review.suits.map((s) => ({ label: `${s.name}: ${s.why}`, run: () => showSuit(s.name, () => notice.focus()) })),
+    pending.suits.map((s) => ({
+      label: `${s.name}: ${s.why}`,
+      // A suit that could not load has nothing to review: its panel says what there is.
+      run: () =>
+        grid!.columns.find((c) => c.name === s.name)?.state === "unavailable"
+          ? showSuit(s.name, () => notice.focus())
+          : openReview(s.name, () => (notice.hidden ? focusGrid({ type: "suit", name: s.name }) : notice.focus())),
+    })),
   );
 });
 
@@ -423,6 +468,11 @@ kindSelect.addEventListener("change", () => {
 });
 
 document.addEventListener("keydown", (event) => {
+  // The review screen has the window: the grid and panel keys are not for it.
+  if (review.isOpen) {
+    if (event.key === "Escape" && !event.defaultPrevented) review.leave();
+    return;
+  }
   if (event.key === "Escape" && !event.defaultPrevented) {
     // A field, a dialog and the menu have their own use for it.
     const own = (event.target as Element).closest(`textarea, select, input:not([type="checkbox"]), dialog, [role="menu"]`);

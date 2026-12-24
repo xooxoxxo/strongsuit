@@ -1007,3 +1007,92 @@ describe("delete from library", () => {
     expect(log.filter((l) => l.startsWith("note "))).toEqual([]);
   });
 });
+
+describe("sending a review's answers", () => {
+  const input = '{"fingerprint":"f","answers":{}}';
+  const reply = (value: () => unknown) => {
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (args, text) => {
+      if (args[0] !== "review") return usual(args, text);
+      log.push(`${args.join(" ")} <${text}`);
+      await new Promise<void>((go) => held.set("review", [go]));
+      return value();
+    });
+  };
+
+  it("is a write: a quit waits for it, and the grid is read after", async () => {
+    const unsaved: boolean[] = [];
+    const { it: l } = await ledger({ unsaved: (any) => unsaved.push(any) });
+    reply(() => ({ state: "updated" }));
+    const sent = l.answerReview("web", input);
+    await tick();
+    expect(unsaved).toEqual([true]);
+    let quit: boolean | undefined;
+    void l.close().then((saved) => (quit = saved));
+    await tick();
+    expect(quit).toBeUndefined();
+    release("review");
+    await expect(sent).resolves.toEqual({ state: "updated" });
+    await tick();
+    expect(quit).toBe(true);
+    expect(log).toEqual([`review web --answer <${input}`]);
+  });
+
+  it("reads the library again when it stays open", async () => {
+    const { it: l } = await ledger();
+    reply(() => ({ state: "updated" }));
+    const sent = l.answerReview("web", input);
+    await tick();
+    release("review");
+    await sent;
+    expect(log).toEqual([`review web --answer <${input}`, "library", "list"]);
+  });
+
+  it.each(["changed", "refused"])("keeps the app open when the answer is `%s`", async (state) => {
+    const { it: l, status } = await ledger();
+    reply(() => ({ state }));
+    const sent = l.answerReview("web", input);
+    await tick();
+    const quit = l.close();
+    release("review");
+    await sent;
+    expect(await quit).toBe(false);
+    expect(status).toEqual([["error", "The review did not go through, so Strongsuit stayed open."]]);
+  });
+
+  it("passes an error on, and keeps the app open if it was quitting", async () => {
+    const { it: l, status } = await ledger();
+    reply(() => {
+      throw new Error("in a suit session");
+    });
+    const sent = l.answerReview("web", input);
+    const failed = expect(sent).rejects.toThrow("in a suit session");
+    await tick();
+    const quit = l.close();
+    release("review");
+    await failed;
+    expect(await quit).toBe(false);
+    expect(status).toEqual([["error", "in a suit session"]]);
+  });
+
+  it("is not taken once the app is quitting", async () => {
+    const { it: l } = await ledger();
+    void l.close();
+    await expect(l.answerReview("web", input)).rejects.toThrow("quitting");
+    expect(log).toEqual([]);
+  });
+
+  it("`idle` comes after the writes queued before it", async () => {
+    const { it: l } = await ledger();
+    held.set("edit", []);
+    void l.click("web", "skills", "y");
+    let idle = false;
+    void l.idle().then(() => (idle = true));
+    await tick();
+    expect(idle).toBe(false);
+    release("edit");
+    await tick();
+    await tick();
+    expect(idle).toBe(true);
+  });
+});

@@ -217,6 +217,40 @@ export class Ledger implements Drafts {
     return new Promise((resolve, reject) => void this.queue.push(() => suit(args).then(resolve, reject)));
   }
 
+  /** Resolves once the writes queued before it are answered. */
+  idle(): Promise<void> {
+    return this.queue.push(async () => {});
+  }
+
+  /**
+   * `suit review <suit> --answer`, as a write: a quit waits for it, and the
+   * library is read again after. A `changed` or `refused` document resolves,
+   * but keeps an app that was quitting open, so that it is seen.
+   */
+  answerReview(suitName: string, input: string): Promise<unknown> {
+    if (this.closing) return Promise.reject(new Error("Strongsuit is quitting, so nothing was sent."));
+    this.queued();
+    return new Promise((resolve, reject) => {
+      void this.queue.push(async () => {
+        let done: (() => void) | undefined;
+        let ok = false;
+        try {
+          const answer = await suit(["review", suitName, "--answer"], input);
+          const { state } = answer as { state?: string };
+          ok = state === "updated" || state === "current";
+          if (!ok && this.closing) this.hooks.status("error", "The review did not go through, so Strongsuit stayed open.");
+          done = () => resolve(answer);
+        } catch (e) {
+          if (this.closing) this.hooks.status("error", messageOf(e));
+          done = () => reject(e);
+        }
+        this.written(ok);
+        await this.readGrid();
+        done();
+      });
+    });
+  }
+
   /**
    * Stops taking edits, writes the drafts and resolves when every write is
    * answered; typing is still taken, and written too. `true`: all were written,
