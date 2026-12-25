@@ -142,7 +142,6 @@ const { animated, seek } = useFigure(
     <p class="caption">
       Approval pins the exact bytes you reviewed. A change to an MCP server waits for your review; until then,
       sessions use the version you approved.
-      <span class="muted">Describes the next release.</span>
     </p>
   </div>
 </template>

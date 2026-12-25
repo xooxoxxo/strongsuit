@@ -110,10 +110,6 @@ const proof = [
           <a class="btn" :href="withBase('/guide/getting-started')">Get started</a>
           <CommandField :command="INSTALL" />
         </div>
-        <p class="note">
-          Describes the next release. 1.0.0 on npm has the old commands —
-          <a :href="`${GITHUB}/blob/main/RELEASE-NOTES.md`">release notes</a>
-        </p>
         <div class="fig"><FigFlow /></div>
       </section>
 
@@ -173,10 +169,6 @@ const proof = [
         <div class="wrap band-in">
           <h2>Wear one suit today.</h2>
           <CommandField :command="INSTALL" />
-          <p class="note">
-            Describes the next release. 1.0.0 on npm has the old commands —
-            <a :href="`${GITHUB}/blob/main/RELEASE-NOTES.md`">release notes</a>
-          </p>
           <a class="more" :href="withBase('/guide/getting-started')">Read the guide</a>
         </div>
       </section>
@@ -327,12 +319,6 @@ h1 {
   gap: 16px;
   margin-top: 36px;
 }
-.note {
-  margin: 16px 0 0;
-  font-size: 0.82rem;
-  color: color-mix(in srgb, var(--ss-text-body) 80%, transparent);
-}
-.note a,
 .proof a,
 .more {
   text-decoration: underline;
@@ -340,10 +326,6 @@ h1 {
   text-underline-offset: 4px;
   transition: text-decoration-color 0.15s, color 0.15s;
 }
-.note a {
-  color: var(--ss-text);
-}
-.note a:hover,
 .proof a:hover,
 .more:hover {
   text-decoration-color: currentColor;
@@ -516,9 +498,6 @@ h2 {
   padding: 80px 0;
   background: var(--ss-panel);
   border-block: 1px solid var(--ss-hair);
-}
-.band .note {
-  margin: -8px 0 0;
 }
 .band-in {
   display: flex;
