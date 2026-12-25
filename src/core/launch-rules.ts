@@ -135,8 +135,12 @@ export interface Span {
  * The words of a simple shell command with their source spans. Only the
  * syntax `detectHookDeps` accepts reaches here (an active hook); anything
  * else throws.
+ *
+ * On Windows a hook line may run in PowerShell, where a backslash separates
+ * folders: in a word that starts `C:\` or `~\` it is kept, so the path is the
+ * one that runs and is linked to the library like any other.
  */
-export function shellSpans(s: string): Span[] {
+export function shellSpans(s: string, platform: NodeJS.Platform = process.platform): Span[] {
   const out: Span[] = [];
   let text = "";
   let start = -1;
@@ -165,6 +169,8 @@ export function shellSpans(s: string): Span[] {
       }
       if (j >= s.length) throw new Error("unterminated quote");
       i = j;
+    } else if (c === "\\" && platform === "win32" && WINDOWS_PATH.test(text)) {
+      text += c;
     } else if (c === "\\") {
       if (i + 1 >= s.length) throw new Error("trailing backslash");
       text += s[++i];
@@ -175,6 +181,9 @@ export function shellSpans(s: string): Span[] {
   end(s.length);
   return out;
 }
+
+/** What a word holds by its first backslash, or after it, when it is a Windows path. */
+const WINDOWS_PATH = /^(?:-[^=]*=)?(?:[A-Za-z]:|~)(?:$|\\)/;
 
 /** What an owner launches with: an MCP server, or a hook's shell command line. */
 export type LaunchTarget = { server: McpServerV2 } | { hook: string };
