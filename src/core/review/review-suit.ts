@@ -444,7 +444,7 @@ export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconside
   const held = stage.inactive.map((i) => i.key);
   const previous = previousOf(entry);
   const listed = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused, listLeftOut: true });
-  const pending = listAll ? listed : listed.filter((p) => p.leftOutBefore !== true || canReturn(stage, entry!, items, p.item.key, reconsiderRefused));
+  const pending = listAll ? listed : listed.filter((p) => p.leftOutBefore !== true || p.state === "changed" || canReturn(stage, entry!, items, p.item.key, reconsiderRefused));
   const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
   if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
   return { items, held, pending, previous };

@@ -124,9 +124,9 @@ const UNKNOWN_DETAIL = "(previous detail unknown)";
  * removal to approve: it was never part of the approved suit.
  * `reconsiderRefused` (`suit review`, ruling R29) lists an unchanged
  * refused item as `new` with `refusedBefore`, so a mistaken no can be undone.
- * `listLeftOut` (`--plan` and `--answer`) lists an unchanged approved item the
- * lock holds inactive as `new` with `leftOutBefore`: publishing it again is
- * something the owner has to see.
+ * `listLeftOut` lists an unchanged approved item the lock holds inactive as
+ * `new` with `leftOutBefore`: publishing it again takes a yes. A changed item
+ * that was refused or left out keeps that mark.
  */
 export function pendingFrom(
   items: ReviewItemV2[],
@@ -150,7 +150,9 @@ export function pendingFrom(
       out.push({ item, state: "new", refusedBefore: true });
     } else if (pinned[item.key].hash !== item.hash) {
       const before = approved(item.key);
-      out.push(before === undefined ? { item, state: "changed" } : { item, state: "changed", previousDetail: before });
+      // Changed bytes don't undo a no, or a leaving out: it still takes a yes.
+      const wasOut = pinned[item.key].via === "refused" ? { refusedBefore: true } : leftOut.has(item.key) ? { leftOutBefore: true as const } : {};
+      out.push({ item, state: "changed", ...(before === undefined ? {} : { previousDetail: before }), ...wasOut });
     } else if (leftOut.has(item.key) && pinned[item.key].via !== "refused") {
       out.push({ item, state: "new", leftOutBefore: true });
     }

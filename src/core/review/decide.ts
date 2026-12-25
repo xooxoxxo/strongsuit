@@ -2,9 +2,9 @@
  * Review decisions (plan Task 15; D6 for local suits): which pending items
  * are approved automatically, which ask the owner, and which are refused.
  *
- * An item left out of what is published now (`leftOutBefore`) is never
- * approved on its own, whatever else applies to it: the owner says yes, or it
- * stays out.
+ * An item refused before (`refusedBefore`) or left out of what is published now
+ * (`leftOutBefore`) is never approved on its own, whatever else applies to it:
+ * the owner says yes, or it stays out.
  *
  * Principle 7: restrictions fail closed, conveniences fail open. Everything
  * printed from an item goes through `renderItem`/`escapeText`.
@@ -59,8 +59,9 @@ export interface Pending {
    */
   previousPermissions?: Permissions;
   /**
-   * The owner said no to these very bytes before (a `refused` pin), and
-   * `suit review` asks again (ruling R29). `--yes` never approves it.
+   * The owner said no to it before (a `refused` pin): the same bytes, which
+   * `suit review` asks about again (ruling R29), or changed ones. `--yes`
+   * never approves it.
    */
   refusedBefore?: boolean;
   /**
@@ -108,16 +109,19 @@ async function defaultConfirmBatch(items: Pending[]): Promise<boolean> {
   return approved;
 }
 
-/** The item as the owner sees it before deciding: a diff when changed, a notice when removed. */
+/** The item as the owner sees it before deciding: a diff when changed, a notice when removed, and what was said before. */
 function render(p: Pending): string {
-  if (p.refusedBefore === true) return `${renderItem(p.item)}\n  ${chalk.yellow("(you refused this before)")}`;
-  if (p.leftOutBefore === true) return `${renderItem(p.item)}\n  ${chalk.yellow("(left out of the suit now: approving puts it back)")}`;
-  if (p.state === "changed") {
-    if (p.previousDetail === undefined) return `${renderItem(p.item)}\n  ${chalk.yellow("(previous detail unknown)")}`;
-    return renderItem({ ...p.item, detail: lineDiff(p.previousDetail, p.item.detail) });
+  const note = (l: string): string => `\n  ${chalk.yellow(l)}`;
+  let out: string;
+  if (p.state === "changed" && p.previousDetail !== undefined) out = renderItem({ ...p.item, detail: lineDiff(p.previousDetail, p.item.detail) });
+  else {
+    out = renderItem(p.item);
+    if (p.state === "changed") out += note("(previous detail unknown)");
+    if (p.state === "removed") out += note("will be removed");
   }
-  if (p.state === "removed") return `${renderItem(p.item)}\n  ${chalk.yellow("will be removed")}`;
-  return renderItem(p.item);
+  if (p.refusedBefore === true) out += note("(you refused this before)");
+  if (p.leftOutBefore === true) out += note("(left out of the suit now: approving puts it back)");
+  return out;
 }
 
 const REMOVING = "approved: removing an optional item";
@@ -150,7 +154,7 @@ function narrows(p: Pending): boolean {
 function localVia(p: Pending): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
-  if (p.leftOutBefore === true) return undefined;
+  if (p.refusedBefore === true || p.leftOutBefore === true) return undefined;
   if (item.type === "file") return "local-origin";
   if (item.type === "permissions" && narrows(p)) return "restrict-only";
   return undefined;
