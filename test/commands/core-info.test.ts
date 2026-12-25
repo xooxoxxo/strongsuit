@@ -423,6 +423,42 @@ describe("suit info", () => {
     expect(leaked).toEqual([]);
   }, 60_000);
 
+  it("hides the whole of a credential however it is quoted or schemed", async () => {
+    syntheticClaudeHome({});
+    const shell = [
+      String.raw`run -H "Authorization: ApiKey madeup1" h`,
+      String.raw`run --auth='Authorization: Digest username=x, response=madeup2' h`,
+      String.raw`run --h="Authorization: AWS4-HMAC-SHA256 Credential=madeup3, Signature=madeup4" h`,
+      String.raw`run "-pab\"madeup5" h`,
+      String.raw`run '-ubob:ab'\''madeup6' h`,
+      String.raw`run -p \"ab madeup7\" h`,
+      String.raw`run --user \'bob:ab madeup8\' h`,
+      String.raw`run -u "bob:ab\"cd madeup9" h`,
+    ];
+    const args = [
+      "--http-header=Authorization: ApiKey madeup10",
+      "--x=Authorization: madeup11",
+      "-u",
+      "bob:ab://madeup12",
+      "--user=bob:madeup13://x",
+    ];
+    const leaked: string[] = [];
+    for (const [i, line] of shell.entries()) {
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      if (/madeup/.test(await everything(`mcp:s${i}`))) leaked.push(line);
+    }
+    saveLibraryMcp("a", { transport: "stdio", command: "run", args, env: {} });
+    for (const found of (await everything("mcp:a")).match(/madeup\d+/g) ?? []) leaked.push(found);
+    expect(leaked).toEqual([]);
+  });
+
+  it("hides a key given as the user name, with no password or a stand-in one", async () => {
+    syntheticClaudeHome({});
+    const key = "a1B2c3D4e5F6g7H8i9J0";
+    saveLibraryMcp("k", { transport: "stdio", command: "curl", args: ["-u", `${key}:`, `--user=${key}:x-oauth-basic`, "-u", "bob:"], env: {} });
+    expect((await info("mcp:k")).mcp?.args).toEqual(["-u", "<redacted>:", "--user=<redacted>:<redacted>", "-u", "bob:"]);
+  });
+
   it("keeps ports, user names, references and bare flags readable", async () => {
     syntheticClaudeHome({});
     const args = ["-p", "8080", "-p5432", "-u", "bob", "--user=bob:${PW}", "--bearer", "${TOKEN}", "-p", "--verbose", "-u", "bob:madeupsekrit"];

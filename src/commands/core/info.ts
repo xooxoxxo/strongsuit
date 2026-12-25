@@ -276,9 +276,19 @@ function cut(kind: Credential, v: string): string {
   if (kind !== "user") return open + hide(inner) + close;
   const colon = inner.indexOf(":");
   // No password without a colon; an address is taken apart on its own.
-  if (colon === -1 || inner.includes("://")) return v;
-  return open + inner.slice(0, colon + 1) + hide(inner.slice(colon + 1)) + close;
+  if (colon === -1 || /^[a-z][a-z0-9+.-]*:\/\//i.test(inner)) return v;
+  const [name, password] = [inner.slice(0, colon), inner.slice(colon + 1)];
+  // Some services take a key as the user name, with a stand-in password or none.
+  const user = isOpaque(name) || password === "x-oauth-basic" ? hide(name) : name;
+  return `${open}${user}:${hide(password)}${close}`;
 }
+
+/*
+ * One shell word, as `flagged` reads one: a value opened by `\"` or `\'` runs
+ * to the next such quote, escapes are read in pairs, and whatever is glued on
+ * belongs to it.
+ */
+const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
 
 const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
 
@@ -293,24 +303,40 @@ const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
     kind,
     alone: new RegExp(`^(?:${either(short, long)})$`),
     attached: new RegExp(String.raw`^(${attached})([\s\S]+)$`),
-    wholeQuoted: new RegExp(String.raw`(^|[\s;|&(])(\\?["'])(${attached})((?:(?!\2)[\s\S])+)(\2)`, "g"),
+    // Groups: lead; `"` quote, flag, rest; `'` quote, flag, rest; glued on.
+    wholeQuoted: new RegExp(
+      String.raw`(^|[\s;|&(])(?:(\\?")(${attached})((?:(?!\2)(?:${ESC}|[^\\]))+)\2|(\\?')(${attached})((?:(?!\5)[\s\S])+)\5)((?:${PIECE})*)`,
+      "g",
+    ),
     inText: new RegExp(
-      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>])+)`,
+      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}((?:${PIECE})+)`,
       "g",
     ),
   };
 });
 
-/** A scheme's credential wherever it is written: `Authorization: Basic X`, `Bearer X`. */
-const TOKEN_WORD = String.raw`(?!-)(?!(?:Bearer|Basic|Token)\s)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)`;
-const AUTHORIZATION = new RegExp(String.raw`(Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)\s+)?)${TOKEN_WORD}`, "gi");
-const BEARER = new RegExp(String.raw`(\bBearer[ \t]+)${TOKEN_WORD}`, "gi");
+/*
+ * A credential named by its header or scheme, wherever it is written. All of
+ * an `Authorization` value goes, whatever its scheme: a few common schemes are
+ * left to read, and a quoted parameter (`username="x"`) is part of the value.
+ */
+const AUTHORIZATION = new RegExp(
+  String.raw`(Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?)(?![\w-]*[ \t]*<redacted>)((?:\$\{[^}]*\}|=\\?["'][^"'\\\n]*\\?["']|[^"'\\|;&<>{}\n])+)`,
+  "gi",
+);
+const BEARER = /(\bBearer[ \t]+)(?!-)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)/gi;
 
 function hideCredentials(s: string): string {
   const flags = CREDENTIAL_RULES.reduce(
     (text, r) =>
       text
-        .replace(r.wholeQuoted, (_, lead: string, q: string, flag: string, v: string) => lead + q + flag + cut(r.kind, v) + q)
+        .replace(r.wholeQuoted, (found: string, ...g: (string | undefined)[]) => {
+          const [lead, dq, dflag, drest, sq, sflag, srest, glued] = g;
+          const q = (dq ?? sq)!;
+          const value = glued ? `${drest ?? srest}${q}${glued}` : (drest ?? srest)!;
+          const hidden = cut(r.kind, value);
+          return hidden === value ? found : lead! + q + (dflag ?? sflag)! + hidden + q;
+        })
         .replace(r.inText, (_, flag: string, v: string) => flag + cut(r.kind, v)),
     s,
   );
