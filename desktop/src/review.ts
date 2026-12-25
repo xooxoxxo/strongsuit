@@ -34,6 +34,8 @@ export interface ReviewDeps {
   now(): number;
   /** Asks before answers are thrown away. */
   confirmLeave(): Promise<boolean>;
+  /** Whether there are answers that closing the app would throw away. */
+  answering(any: boolean): void;
 }
 
 const OPENING = "Skills and MCP servers can run commands on your Mac. Strongsuit only starts this suit after you approve what is in it.";
@@ -92,6 +94,7 @@ export class ReviewScreen {
     this.cancel();
     this.state = undefined;
     patchChildren(this.host, []);
+    this.deps.answering(false);
     this.deps.closed(state.target);
   }
 
@@ -107,16 +110,30 @@ export class ReviewScreen {
     this.escape();
   }
 
-  /** Esc: as `leave`, but answers already given are not thrown away unasked. */
+  /** Esc and "Back to library": as `leave`, but answers already given are not thrown away unasked. */
   escape(): void {
     const state = this.state;
-    if (state === undefined || this.asking) return;
-    if (state.phase.name !== "ready" || state.phase.answers.size === 0) return this.leave();
-    this.asking = true;
-    void this.deps.confirmLeave().then((yes) => {
-      this.asking = false;
+    if (state === undefined) return;
+    if (!this.hasAnswers) return this.leave();
+    void this.mayClose().then((yes) => {
       if (yes && this.state === state) this.leave();
     });
+  }
+
+  /** Whether the app may close: asks when answers would be lost. */
+  async mayClose(): Promise<boolean> {
+    if (!this.hasAnswers) return true;
+    if (this.asking) return false;
+    this.asking = true;
+    const yes = await this.deps.confirmLeave();
+    this.asking = false;
+    if (yes) this.deps.answering(false);
+    return yes;
+  }
+
+  private get hasAnswers(): boolean {
+    const phase = this.state?.phase;
+    return phase?.name === "ready" && phase.answers.size > 0;
   }
 
   private cancel(): void {
@@ -180,7 +197,7 @@ export class ReviewScreen {
     );
   }
 
-  /** Clicks and keys of the screen. Esc is the window's: it calls `leave`. */
+  /** Clicks and keys of the screen. Esc is the window's: it calls `escape`. */
   on(event: Event): void {
     const state = this.state;
     // A held Enter or Space must not press what appears under the focus.
@@ -196,7 +213,7 @@ export class ReviewScreen {
     if (state.busy) return;
     // Nor may the second click of a double click, or one that was on its way.
     if (ANSWERS.has(what!) && ((event as MouseEvent).detail > 1 || this.deps.now() - this.entryShown.at < SETTLE_MS)) return;
-    if (what === "leave") return this.leave();
+    if (what === "leave") return this.escape();
     if (what === "finish") return this.finish();
     if (what === "retry") return void this.plan();
     if (what === "next") {
@@ -228,6 +245,7 @@ export class ReviewScreen {
   render(): void {
     const state = this.state;
     if (state === undefined) return;
+    this.deps.answering(this.hasAnswers);
     const { phase, suit, target, notice } = state;
     const turn = `${suit} ${phase.name === "sending" ? "ready" : phase.name} ${state.ready?.plan.fingerprint ?? ""}`;
     const turned = turn !== this.drawn;
