@@ -288,17 +288,19 @@ function cut(kind: Credential, v: string): string {
  * to the next such quote, escapes are read in pairs, and whatever is glued on
  * belongs to it.
  */
+/** Between words: space, or a line continuation. */
+const GAP = String.raw`(?:\s|\\\r?\n)`;
 const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
 
 const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
 
 const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
   const attached = either(short === undefined ? undefined : `${short}=?`, long === undefined ? undefined : `${long}=`);
-  // A line continuation is space too.
-  const gap = String.raw`(?:\s|\\\r?\n)`;
-  const spaced = either(short === undefined ? undefined : `${short}(?:=|${gap}*)`, long === undefined ? undefined : `${long}(?:=|${gap}+)`);
+  // After `=` too, a line may go on.
+  const equals = String.raw`=(?:\\\r?\n[ \t]*)*`;
+  const spaced = either(short === undefined ? undefined : `${short}(?:${equals}|${GAP}*)`, long === undefined ? undefined : `${long}(?:${equals}|${GAP}+)`);
   // A quoted flag is followed by a space; nothing is attached to it.
-  const quoted = String.raw`\\?["'](?:${either(short, long)})\\?["'](?:=|\s+)`;
+  const quoted = String.raw`\\?["'](?:${either(short, long)})\\?["'](?:${equals}|${GAP}+)`;
   // A `-p` followed by another flag has no value of its own.
   const not = kind === "password" ? "(?!-)" : "";
   return {
@@ -329,7 +331,7 @@ const DONE = /^(?:(?:[\w-]+[ \t]+)?<redacted>|\$\{(?:keychain:[^}]+|[A-Za-z_]\w*
 const NAMES_CREDENTIAL = String.raw`[\w-]*(?:authorization|key|token|secret|cookie)[\w-]*:?`;
 /** A header's name and value as two words after its flag (`--headers Authorization X`). */
 const HEADER_PAIR = new RegExp(
-  String.raw`((?:^|[\s;|&(])(?:-H|--headers?)\s+["']?(?:${NAMES_CREDENTIAL})["']?\s+["']?(?:(?:bearer|basic|token)\s+)?)([^\s"';|&<>]+)`,
+  String.raw`((?:^|[\s;|&(])(?:-H|--headers?)${GAP}+["']?(?:${NAMES_CREDENTIAL})["']?${GAP}+(?:(?:bearer|basic|token)${GAP}+)?)(?!\\\r?\n)((?:${PIECE})+)`,
   "gi",
 );
 
@@ -356,6 +358,12 @@ function owedValues(args: string[]): Set<number> {
 /** A value an earlier argument named, its scheme left to read. */
 const owedValue = (a: string): string => a.replace(/^((?:bearer|basic|token)\s+)?([\s\S]*)$/i, (_, scheme: string | undefined, v: string) => (scheme ?? "") + hide(v));
 
+/** A header value as one shell word: its quotes and a scheme are left to read. */
+function owedWord(v: string): string {
+  const [, open = "", inner, close = ""] = /^(\\?["'])([\s\S]*?)(\1)?$/.exec(v) ?? [undefined, "", v, ""];
+  return SCHEME_WORD.test(v) ? v : open + owedValue(inner) + close;
+}
+
 function hideAuthorization(s: string): string {
   for (const m of s.matchAll(AUTHORIZATION)) {
     const end = m.index + m[0].length;
@@ -381,7 +389,7 @@ function hideCredentials(s: string): string {
   );
   const scheme = (_: string, before: string, v: string): string => before + hide(v);
   // The whole header first: a token hidden on its own would pass for a value already done.
-  return hideAuthorization(flags.replace(HEADER_PAIR, scheme)).replace(BEARER, scheme);
+  return hideAuthorization(flags.replace(HEADER_PAIR, (_, before: string, v: string) => before + owedWord(v))).replace(BEARER, scheme);
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
