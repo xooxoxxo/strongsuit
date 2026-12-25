@@ -466,6 +466,26 @@ describe("suit info", () => {
     expect(leaked).toEqual([]);
   });
 
+  it("hides everything after an Authorization name, however it is wrapped", async () => {
+    syntheticClaudeHome({});
+    const v = "madeup1&madeup2;madeup3|madeup4";
+    const args = [
+      `http.extraHeader=Authorization: X ${v}`,
+      `http.https://h.test/.extraHeader=Authorization: ${v}`,
+      `{"Authorization":"X ${v}"}`,
+      `{"Authorization": "${v}", "a": 1}`,
+    ];
+    const lines = [`run '--header-x=Authorization: X ${v}' h`, `run --d='{"Authorization":"${v}"}' h`, `run "Authorization": "${v}"`];
+    const leaked: string[] = [];
+    saveLibraryMcp("a", { transport: "stdio", command: "run", args, env: {} });
+    for (const found of (await everything("mcp:a")).match(/madeup\d/g) ?? []) leaked.push(found);
+    for (const [i, line] of lines.entries()) {
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      if (/madeup/.test(await everything(`mcp:s${i}`))) leaked.push(line);
+    }
+    expect(leaked).toEqual([]);
+  });
+
   it("hides a key given as the user name, with no password or a stand-in one", async () => {
     syntheticClaudeHome({});
     const key = "a1B2c3D4e5F6g7H8i9J0";

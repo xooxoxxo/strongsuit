@@ -316,21 +316,21 @@ const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
 });
 
 /*
- * A credential named by its header or scheme, wherever it is written. All of
- * an `Authorization` value goes, whatever its scheme: a few common schemes are
- * left to read, and a quoted parameter (`username="x"`) is part of the value.
+ * A credential named by its header or scheme, wherever it is written. Where an
+ * `Authorization` value ends depends on how it is quoted, nested and escaped,
+ * so everything after the name goes; only a common scheme is left to read.
  */
-const AUTHORIZATION = new RegExp(
-  String.raw`(Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?)(?![\w-]*[ \t]*<redacted>)((?:\$\{[^}]*\}|=\\?["'][^"'\\\n]*\\?["']|[^"'\\|;&<>{}\n])+)`,
-  "gi",
-);
-/** An argument that is such a header: everything after the name is its value. */
-const AUTHORIZATION_ARG = /^((?:--?[\w-]+=)?(?:Proxy-)?Authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)[ \t]+)?)([\s\S]+)$/i;
-/** In a shell string, one opened by a quote: its value runs to that quote, separators and all. */
-const AUTHORIZATION_QUOTED = new RegExp(
-  String.raw`((\\?["'])(?:Proxy-)?Authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)[ \t]+)?)(?![\w-]*[ \t]*<redacted>)((?:(?!\2)(?:${ESC}|[^\\]))+)`,
-  "gi",
-);
+const AUTHORIZATION = /Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?/gi;
+/** Nothing left to hide: already redacted, or a reference, and then only what closes it. */
+const DONE = /^(?:[\w-]+[ \t]+)?<redacted>|^(?:\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
+
+function hideAuthorization(s: string): string {
+  for (const m of s.matchAll(AUTHORIZATION)) {
+    const end = m.index + m[0].length;
+    if (!DONE.test(s.slice(end))) return s.slice(0, end) + HIDDEN;
+  }
+  return s;
+}
 const BEARER = /(\bBearer[ \t]+)(?!-)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)/gi;
 
 function hideCredentials(s: string): string {
@@ -348,10 +348,7 @@ function hideCredentials(s: string): string {
     s,
   );
   const scheme = (_: string, before: string, v: string): string => before + hide(v);
-  return flags
-    .replace(AUTHORIZATION_QUOTED, (_, before: string, _quote: string, v: string) => before + hide(v))
-    .replace(AUTHORIZATION, scheme)
-    .replace(BEARER, scheme);
+  return hideAuthorization(flags.replace(BEARER, scheme));
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
@@ -397,8 +394,6 @@ function scrubArgs(args: string[]): string[] {
         if (value !== joined[2]) return joined[1] + value;
       }
     }
-    const auth = AUTHORIZATION_ARG.exec(a);
-    if (auth !== null) return auth[1] + hide(auth[2]);
     return scrubText(a);
   });
 }
