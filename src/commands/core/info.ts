@@ -322,7 +322,7 @@ const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
  */
 const AUTHORIZATION = /Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?/gi;
 /** Nothing left to hide: already redacted, or a reference, and then only what closes it. */
-const DONE = /^(?:[\w-]+[ \t]+)?<redacted>|^(?:\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
+const DONE = /^(?:(?:[\w-]+[ \t]+)?<redacted>|\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
 
 function hideAuthorization(s: string): string {
   for (const m of s.matchAll(AUTHORIZATION)) {
@@ -348,7 +348,8 @@ function hideCredentials(s: string): string {
     s,
   );
   const scheme = (_: string, before: string, v: string): string => before + hide(v);
-  return hideAuthorization(flags.replace(BEARER, scheme));
+  // The whole header first: a token hidden on its own would pass for a value already done.
+  return hideAuthorization(flags).replace(BEARER, scheme);
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */

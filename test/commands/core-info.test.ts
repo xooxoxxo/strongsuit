@@ -486,6 +486,14 @@ describe("suit info", () => {
     expect(leaked).toEqual([]);
   });
 
+  it("hides what follows a bearer token in the same Authorization value", async () => {
+    syntheticClaudeHome({});
+    const value = "Authorization: Bearer madeup1&madeup2;madeup3|madeup4";
+    saveLibraryMcp("a", { transport: "stdio", command: "run", args: [`--x=${value}`, value], env: {} });
+    saveLibraryMcp("s", { transport: "stdio", command: "sh", args: ["-c", `run "${value}" h; run --d='${value}' h`], env: {} });
+    expect((await everything("mcp:a")) + (await everything("mcp:s"))).not.toMatch(/madeup/);
+  });
+
   it("hides a key given as the user name, with no password or a stand-in one", async () => {
     syntheticClaudeHome({});
     const key = "a1B2c3D4e5F6g7H8i9J0";
