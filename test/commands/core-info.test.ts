@@ -452,6 +452,20 @@ describe("suit info", () => {
     expect(leaked).toEqual([]);
   });
 
+  it("hides an Authorization value past separators", async () => {
+    syntheticClaudeHome({});
+    const sas = "SharedAccessSignature sr=h&sig=madeup1&se=2;madeup2|madeup3<madeup4>{madeup5}";
+    const lines = [`run --h="Authorization: ${sas}" h`, `run 'Authorization: ${sas}'`, String.raw`run \"Authorization: ` + sas + String.raw`\" h`];
+    saveLibraryMcp("a", { transport: "stdio", command: "run", args: [`--header-line=Authorization: ${sas}`, `Authorization=Custom a"b madeup6`], env: {} });
+    const leaked: string[] = [];
+    for (const found of (await everything("mcp:a")).match(/madeup\d/g) ?? []) leaked.push(found);
+    for (const [i, line] of lines.entries()) {
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      if (/madeup/.test(await everything(`mcp:s${i}`))) leaked.push(line);
+    }
+    expect(leaked).toEqual([]);
+  });
+
   it("hides a key given as the user name, with no password or a stand-in one", async () => {
     syntheticClaudeHome({});
     const key = "a1B2c3D4e5F6g7H8i9J0";

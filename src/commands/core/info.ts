@@ -324,6 +324,13 @@ const AUTHORIZATION = new RegExp(
   String.raw`(Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?)(?![\w-]*[ \t]*<redacted>)((?:\$\{[^}]*\}|=\\?["'][^"'\\\n]*\\?["']|[^"'\\|;&<>{}\n])+)`,
   "gi",
 );
+/** An argument that is such a header: everything after the name is its value. */
+const AUTHORIZATION_ARG = /^((?:--?[\w-]+=)?(?:Proxy-)?Authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)[ \t]+)?)([\s\S]+)$/i;
+/** In a shell string, one opened by a quote: its value runs to that quote, separators and all. */
+const AUTHORIZATION_QUOTED = new RegExp(
+  String.raw`((\\?["'])(?:Proxy-)?Authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token)[ \t]+)?)(?![\w-]*[ \t]*<redacted>)((?:(?!\2)(?:${ESC}|[^\\]))+)`,
+  "gi",
+);
 const BEARER = /(\bBearer[ \t]+)(?!-)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)/gi;
 
 function hideCredentials(s: string): string {
@@ -341,7 +348,10 @@ function hideCredentials(s: string): string {
     s,
   );
   const scheme = (_: string, before: string, v: string): string => before + hide(v);
-  return flags.replace(AUTHORIZATION, scheme).replace(BEARER, scheme);
+  return flags
+    .replace(AUTHORIZATION_QUOTED, (_, before: string, _quote: string, v: string) => before + hide(v))
+    .replace(AUTHORIZATION, scheme)
+    .replace(BEARER, scheme);
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
@@ -387,6 +397,8 @@ function scrubArgs(args: string[]): string[] {
         if (value !== joined[2]) return joined[1] + value;
       }
     }
+    const auth = AUTHORIZATION_ARG.exec(a);
+    if (auth !== null) return auth[1] + hide(auth[2]);
     return scrubText(a);
   });
 }
