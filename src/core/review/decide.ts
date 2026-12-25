@@ -2,6 +2,10 @@
  * Review decisions (plan Task 15; D6 for local suits): which pending items
  * are approved automatically, which ask the owner, and which are refused.
  *
+ * An item left out of what is published now (`leftOutBefore`) is never
+ * approved on its own, whatever else applies to it: the owner says yes, or it
+ * stays out.
+ *
  * Principle 7: restrictions fail closed, conveniences fail open. Everything
  * printed from an item goes through `renderItem`/`escapeText`.
  *
@@ -61,8 +65,7 @@ export interface Pending {
   refusedBefore?: boolean;
   /**
    * Approved earlier with these very bytes, but left out of what the lock
-   * publishes now: listed for an answered review, which would publish it
-   * again (`listLeftOut`).
+   * publishes now (`listLeftOut`): publishing it again takes a new yes.
    */
   leftOutBefore?: true;
 }
@@ -108,6 +111,7 @@ async function defaultConfirmBatch(items: Pending[]): Promise<boolean> {
 /** The item as the owner sees it before deciding: a diff when changed, a notice when removed. */
 function render(p: Pending): string {
   if (p.refusedBefore === true) return `${renderItem(p.item)}\n  ${chalk.yellow("(you refused this before)")}`;
+  if (p.leftOutBefore === true) return `${renderItem(p.item)}\n  ${chalk.yellow("(left out of the suit now: approving puts it back)")}`;
   if (p.state === "changed") {
     if (p.previousDetail === undefined) return `${renderItem(p.item)}\n  ${chalk.yellow("(previous detail unknown)")}`;
     return renderItem({ ...p.item, detail: lineDiff(p.previousDetail, p.item.detail) });
@@ -122,7 +126,7 @@ const REMOVING = "approved: removing an optional item";
 function autoVia(p: Pending, opts: DecideOptions): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
-  if (state !== "new" || p.refusedBefore === true) return undefined;
+  if (state !== "new" || p.refusedBefore === true || p.leftOutBefore === true) return undefined;
   if (opts.yes === true && item.risk !== "red") return "yes";
   return undefined;
 }
@@ -146,6 +150,7 @@ function narrows(p: Pending): boolean {
 function localVia(p: Pending): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
+  if (p.leftOutBefore === true) return undefined;
   if (item.type === "file") return "local-origin";
   if (item.type === "permissions" && narrows(p)) return "restrict-only";
   return undefined;
@@ -198,7 +203,8 @@ async function decideLocal(pending: Pending[], opts: DecideOptions, print: (l: s
     );
     via = "refused-noninteractive";
   } else {
-    print(chalk.bold(`Approve these ${items.length} changes to suit '${suit}'? They start processes or widen permissions.`));
+    const why = items.some((p) => p.leftOutBefore === true) ? "start processes, widen permissions or put back what was left out" : "start processes or widen permissions";
+    print(chalk.bold(`Approve these ${items.length} changes to suit '${suit}'? They ${why}.`));
     approved = (await (opts.confirmBatch ?? defaultConfirmBatch)(items)) === true;
     via = approved ? "local-batch" : "refused";
   }
