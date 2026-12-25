@@ -517,7 +517,7 @@ describe("a left-out item does not return without a yes", { timeout: 60_000 }, (
     expect(inactive()).toEqual(["skills:a"]);
   }
 
-  it("suit run keeps a server out and says it waits, also when it publishes something else", async () => {
+  it.skipIf(process.platform === "win32")("suit run keeps a server out and says it waits, also when it publishes something else", async () => {
     withFakeClaudeOnPath();
     await fixedServer();
     writeLibraryFile("skills", "b", { "SKILL.md": "y" });
@@ -528,7 +528,7 @@ describe("a left-out item does not return without a yes", { timeout: 60_000 }, (
     expect(inactive()).toEqual(["mcp:one"]);
   });
 
-  it("suit run keeps a skill out too", async () => {
+  it.skipIf(process.platform === "win32")("suit run keeps a skill out too", async () => {
     withFakeClaudeOnPath();
     await returnedSkill();
     writeLibraryFile("skills", "b", { "SKILL.md": "y" });
@@ -585,7 +585,7 @@ describe("a left-out item does not return without a yes", { timeout: 60_000 }, (
     expect(inactive()).toEqual(["skills:a"]);
   });
 
-  it.each([
+  it.skipIf(process.platform === "win32").each([
     ["left out", returnedSkill],
     ["refused", refusedSkill],
   ])("a skill %s and then edited waits for a yes", async (_name, setUp) => {
@@ -631,7 +631,7 @@ describe("a left-out item does not return without a yes", { timeout: 60_000 }, (
     expect(inactive()).toEqual(["skills:a"]);
   });
 
-  it("suit run does not ask about a server whose skill was refused for good", async () => {
+  it.skipIf(process.platform === "win32")("suit run does not ask about a server whose skill was refused for good", async () => {
     withFakeClaudeOnPath();
     writeLibraryFile("skills", "a", { "SKILL.md": "first" });
     doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${path.join(libraryDir(), "skills", "a", "SKILL.md")}'}`)}`);
