@@ -46,7 +46,7 @@ import type { DepRecord } from "../deps/detect.js";
 import { defaultResolver, type IntegrityResolver } from "../deps/resolve.js";
 import { canonicalJson } from "../hash.js";
 import { lockFilePath } from "../home.js";
-import { launchProblem } from "../launch-rules.js";
+import { launchProblem, type LaunchTarget } from "../launch-rules.js";
 import { commitSuitLock, LockUnreadableError, readLockV2, type Origin, type PinnedItem, type SuitLock } from "../lock.js";
 import type { Permissions } from "../manifest/permissions.js";
 import type { FileKind, Harness, HookV2, ManifestV2, McpServerV2, ModelSpec } from "../manifest/types.js";
@@ -415,16 +415,36 @@ export interface Planned {
 }
 
 /**
+ * Whether left-out `key` could be published by this review: the stage doesn't
+ * hold it inactive, and it needs no tree that stays refused. Asking about
+ * one that can't return would ask again on every launch.
+ */
+function canReturn(stage: Stage, entry: SuitLock, items: ReviewItemV2[], key: string, reconsiderRefused: boolean): boolean {
+  if (stage.inactive.some((i) => i.key === key)) return false;
+  const refused = (i: ReviewItemV2): boolean => entry.items[i.key]?.via === "refused" && entry.items[i.key].hash === i.hash;
+  const trees = items.filter((i) => i.type === "file" && (reconsiderRefused || !refused(i))).map((i) => i.key);
+  const m = stage.manifest;
+  const at = key.startsWith("hook:") ? stage.hookIds.indexOf(key.slice("hook:".length)) : -1;
+  const name = key.startsWith("mcp:") ? key.slice("mcp:".length) : undefined;
+  const target: LaunchTarget | undefined =
+    at !== -1 ? { hook: m.hooks[at].command } : name !== undefined && Object.hasOwn(m.mcp, name) ? { server: m.mcp[name] } : undefined;
+  return target === undefined || launchProblem(key, target, stage.deps.filter((d) => d.owner === key), trees) === undefined;
+}
+
+/**
  * Plans `stage` and lists what is pending against `entry` (`pendingFrom`),
  * with the previous snapshot's details, and its permissions on a live
  * permissions change (D6). Shared by `reviewSuit` and `inspectSuit`.
- * `reconsiderRefused`: see `ReviewSuitOptions`. `listLeftOut`: see `pendingFrom`.
+ * `reconsiderRefused`: see `ReviewSuitOptions`. Left-out items are pending
+ * (`leftOutBefore`) when this review could publish them again; `listAll`
+ * (`--plan` and `--answer`) also lists those it couldn't.
  */
-export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconsiderRefused = false, listLeftOut = false): Planned {
+export function planAgainst(stage: Stage, entry: SuitLock | undefined, reconsiderRefused = false, listAll = false): Planned {
   const items = buildPlan(stage);
   const held = stage.inactive.map((i) => i.key);
   const previous = previousOf(entry);
-  const pending = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused, listLeftOut });
+  const listed = pendingFrom(items, entry, held, previous.plan, { reconsiderRefused, listLeftOut: true });
+  const pending = listAll ? listed : listed.filter((p) => p.leftOutBefore !== true || p.state === "changed" || canReturn(stage, entry!, items, p.item.key, reconsiderRefused));
   const perms = pending.find((p) => p.item.type === "permissions" && p.state !== "removed");
   if (perms !== undefined && previous.permissions !== undefined) perms.previousPermissions = previous.permissions;
   return { items, held, pending, previous };
@@ -718,7 +738,10 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
         throw new Error(`${item.key}: neither pinned nor decided`);
       }
     }
-    for (const key of [...held, ...(kept?.keptRemoved ?? [])]) {
+    // A no is kept even while its item is out of the suit: putting it back
+    // must not look like something never refused.
+    const refusals = Object.keys(entry?.items ?? {}).filter((k) => !(k in pins) && entry!.items[k].via === "refused");
+    for (const key of [...held, ...refusals, ...(kept?.keptRemoved ?? [])]) {
       const old = pinnedBefore(key);
       if (old !== undefined) pins[key] = old;
     }

@@ -336,7 +336,7 @@ describe("reviewSuit", () => {
     expect(third.revision).toBe(second.revision);
   });
 
-  it("an owner held inactive by an unpinned dependency keeps its pin and comes back without a prompt", async () => {
+  it("an owner held inactive by an unpinned dependency keeps its pin and comes back only with a yes", async () => {
     let unpin = false;
     const flaky: IntegrityResolver = {
       resolve: async (ds, o) => (await fakeResolver.resolve(ds, o)).map((d) => (unpin ? { ...d, status: "unpinned" as const, reason: "test: unpinned" } : d)),
@@ -357,11 +357,13 @@ describe("reviewSuit", () => {
     expect(entry("f").items).toEqual({ "mcp:a": pin });
 
     unpin = false;
-    const back = await reviewSuit("f", strict);
+    const asked: string[] = [];
+    const back = await reviewSuit("f", { ...strict, confirm: async (p) => (asked.push(p.item.key), true) });
+    expect(asked).toEqual(["mcp:a"]);
     expect(back.state).toBe("updated");
     expect(back.inactive).toEqual([]);
     expect(Object.keys(loadSnapshot(back.snapshot).body.manifest.mcp)).toEqual(["a"]);
-    expect(entry("f").items).toEqual({ "mcp:a": pin });
+    expect(entry("f").items["mcp:a"]).toMatchObject({ hash: pin.hash, via: "prompt" });
     expect((await reviewSuit("f", strict)).state).toBe("current");
   });
 
@@ -603,13 +605,14 @@ describe("refusals and content-only review (Task 7a)", () => {
     expect(yes).toHaveBeenCalledTimes(1);
     expect(yes.mock.calls[0][0].map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed mcp:x"]);
     expect(entry("rf").items["mcp:x"].via).toBe("local-batch");
-    // A refused server that leaves the manifest leaves the lock without a removal to approve.
+    // A refused server that leaves the manifest is no removal to approve; the no is kept.
     writeSuit("rf", "version: 2\nname: rf\nmcp:\n  y: {command: node}\n");
     await reviewSuit("rf", { ...quiet, interactive: true, confirmBatch: no });
     expect(entry("rf").items["mcp:y"].via).toBe("refused");
     writeSuit("rf", "version: 2\nname: rf\n");
     const gone = await reviewSuit("rf", { ...silent, confirm: async () => true });
-    expect(entry("rf").items).toEqual({});
+    expect(Object.keys(entry("rf").items)).toEqual(["mcp:y"]);
+    expect(entry("rf").items["mcp:y"].via).toBe("refused");
     expect(gone.inactive).toEqual([]);
   });
 

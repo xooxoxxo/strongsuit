@@ -466,7 +466,7 @@ describe("suit review --plan lists what was approved, left out and comes back", 
     expect(r.doc).toMatchObject({ state: "updated", inactive: [], approved: ["mcp:one"] });
   });
 
-  it("a skill that left the library and came back is listed as automatic", async () => {
+  it("a skill that left the library and came back waits for an answer", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "x" });
     local(`skills: [a]\n`);
     await answer();
@@ -475,20 +475,174 @@ describe("suit review --plan lists what was approved, left out and comes back", 
     expect(entry()!.inactive).toEqual([{ key: "skills:a", reason: "not in library" }]);
     writeLibraryFile("skills", "a", { "SKILL.md": "x" });
     const p = await plan();
-    expect(p.waiting).toEqual([]);
-    expect(p.automatic).toEqual([expect.objectContaining({ key: "skills:a", change: "new", leftOutBefore: true })]);
-    const r = await send({ fingerprint: p.fingerprint, answers: {} });
+    expect(p.automatic).toEqual([]);
+    expect(p.waiting).toEqual([expect.objectContaining({ key: "skills:a", change: "new", leftOutBefore: true, optional: true })]);
+    const r = await answer();
     expect(r.doc).toMatchObject({ state: "updated", inactive: [] });
     expect((await plan()).automatic).toEqual([]);
   });
 
-  it("the terminal review takes it back without asking, as before", async () => {
+  it("the terminal review asks before it takes it back", async () => {
     await droppedServer();
     writeLibraryFile("skills", "a", { "SKILL.md": "first" });
-    const r = await runCli(["review", "s"], { tty: true, answers: [true] });
+    const r = await runCli(["review", "s"], { tty: true, answers: [true, true] });
     expect(r.code, r.stderr).toBe(0);
-    expect(r.prompts).toHaveLength(1); // the skill only
+    expect(r.prompts).toHaveLength(2); // the skill and the server
     expect(entry()!.inactive).toEqual([]);
+  });
+});
+
+/* The same items, on the paths with no list to tick: nothing returns unasked. */
+describe("a left-out item does not return without a yes", { timeout: 60_000 }, () => {
+  const inactive = (): string[] => entry()!.inactive.map((i) => i.key).sort();
+
+  /** A server approved, held for a literal secret, then fixed: live again, still left out. */
+  async function fixedServer(): Promise<void> {
+    local(`mcp:\n${server("one")}`);
+    await answer();
+    doc(`mcp:\n${server("one", ", env: {API_TOKEN: canary123}")}`);
+    await answer((await plan()).waiting.map((e) => e.key));
+    doc(`mcp:\n${server("one")}`);
+    expect(inactive()).toEqual(["mcp:one"]);
+  }
+
+  /** A skill approved, gone from the library, then back. */
+  async function returnedSkill(record = local): Promise<void> {
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    record(`skills: [a]\n`);
+    await answer();
+    fs.rmSync(path.join(libraryDir(), "skills", "a"), { recursive: true });
+    await answer();
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    expect(inactive()).toEqual(["skills:a"]);
+  }
+
+  it.skipIf(process.platform === "win32")("suit run keeps a server out and says it waits, also when it publishes something else", async () => {
+    withFakeClaudeOnPath();
+    await fixedServer();
+    writeLibraryFile("skills", "b", { "SKILL.md": "y" });
+    doc(`skills: [b]\nmcp:\n${server("one")}`);
+    const r = await runCli(["run", "s", "--no-input"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain("waiting for your approval");
+    expect(inactive()).toEqual(["mcp:one"]);
+  });
+
+  it.skipIf(process.platform === "win32")("suit run keeps a skill out too", async () => {
+    withFakeClaudeOnPath();
+    await returnedSkill();
+    writeLibraryFile("skills", "b", { "SKILL.md": "y" });
+    doc(`skills: [a, b]\n`);
+    const r = await runCli(["run", "s", "--no-input"]);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stderr).toContain("waiting for your approval");
+    expect(inactive()).toEqual(["skills:a"]);
+  });
+
+  it("the terminal review shows it and asks; a no is remembered", async () => {
+    await returnedSkill();
+    const r = await runCli(["review", "s"], { tty: true, answers: [false] });
+    expect(r.prompts).toHaveLength(1);
+    expect(r.stdout + r.stderr).toContain("skills:a");
+    expect(inactive()).toEqual(["skills:a"]);
+    expect(entry()!.items["skills:a"]).toMatchObject({ via: "refused" });
+  });
+
+  it("a yes in the terminal puts it back", async () => {
+    await fixedServer();
+    const r = await runCli(["review", "s"], { tty: true, answers: [true] });
+    expect(r.prompts).toHaveLength(1);
+    expect(inactive()).toEqual([]);
+  });
+
+  it("--yes does not put back a skill of a remote suit", async () => {
+    await returnedSkill((body) => (doc(body), recordRemoteOrigin("s", "github:x/y")));
+    await runCli(["review", "s", "--yes"]);
+    expect(inactive()).toEqual(["skills:a"]);
+  });
+
+  /** A local skill the owner answered no to. */
+  async function refusedSkill(): Promise<void> {
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    local(`skills: [a]\n`);
+    await answer();
+    fs.rmSync(path.join(libraryDir(), "skills", "a"), { recursive: true });
+    await answer();
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    await answer(["skills:a"]);
+    expect(entry()!.items["skills:a"]).toMatchObject({ via: "refused" });
+  }
+
+  it("a refused local skill is asked about again, never taken back on its own", async () => {
+    await refusedSkill();
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+    const p = await plan();
+    expect(p.automatic).toEqual([]);
+    expect(entryOf(p, "skills:a")).toMatchObject({ refusedBefore: true });
+    const r = await runCli(["review", "s"], { tty: true, answers: [false] });
+    expect(r.prompts).toHaveLength(1);
+    expect(inactive()).toEqual(["skills:a"]);
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    ["left out", returnedSkill],
+    ["refused", refusedSkill],
+  ])("a skill %s and then edited waits for a yes", async (_name, setUp) => {
+    withFakeClaudeOnPath();
+    await setUp();
+    writeLibraryFile("skills", "a", { "SKILL.md": "edited" });
+    const r = await runCli(["run", "s", "--no-input"]);
+    expect(r.stderr).toContain("waiting for your approval");
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+    const asked = await runCli(["review", "s"], { tty: true, answers: [true] });
+    expect(asked.prompts).toHaveLength(1);
+    expect(inactive()).toEqual([]);
+  });
+
+  it("a rename does not forget a no", async () => {
+    await refusedSkill();
+    expect((await runCli(["rename", "s", "t"])).code).toBe(0);
+    await runCli(["review", "t", "--yes"]);
+    const read = readLockV2();
+    const renamed = read.state === "ok" ? read.lock.suits.t : undefined;
+    expect(renamed?.inactive.map((i) => i.key)).toEqual(["skills:a"]);
+  });
+
+  it("a skill left out before it was ever seen waits for a yes", async () => {
+    local(`skills: [a]\n`);
+    await answer();
+    expect(inactive()).toEqual(["skills:a"]);
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+    const asked = await runCli(["review", "s"], { tty: true, answers: [true] });
+    expect(asked.prompts).toHaveLength(1);
+    expect(inactive()).toEqual([]);
+  });
+
+  it("taking a refused skill out and putting it back does not forget the no", async () => {
+    await refusedSkill();
+    doc("");
+    await runCli(["review", "s"]);
+    doc(`skills: [a]\n`);
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+  });
+
+  it.skipIf(process.platform === "win32")("suit run does not ask about a server whose skill was refused for good", async () => {
+    withFakeClaudeOnPath();
+    writeLibraryFile("skills", "a", { "SKILL.md": "first" });
+    doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${path.join(libraryDir(), "skills", "a", "SKILL.md")}'}`)}`);
+    recordRemoteOrigin("s", "github:x/y");
+    await answer();
+    writeLibraryFile("skills", "a", { "SKILL.md": "second" });
+    await answer(["skills:a"]);
+    const r = await runCli(["run", "s"], { tty: true });
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.prompts).toHaveLength(0);
+    expect(r.stderr).not.toContain("waiting for your approval");
   });
 });
 
@@ -575,7 +729,7 @@ describe("suit review --answer never prints an env or header value", { timeout: 
 
   it("of a server dropped because a skill it needs was refused", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "first", [SECRET]: "x" });
-    const value = path.join(libraryDir(), "skills", "a", SECRET);
+    const value = inHook(libraryDir(), "skills", "a", SECRET);
     doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${value}'}`)}`);
     recordRemoteOrigin("s", "github:x/y");
     expect((await runCli(["review", "s"], { tty: true, answers: [true, true] })).code).toBe(0);

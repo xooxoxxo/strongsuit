@@ -40,7 +40,7 @@ export interface PlanEntry {
   /** False: a no ends the review (a restriction, or type `manifest`). */
   optional: boolean;
   refusedBefore?: true;
-  /** `new`: approved earlier, unchanged, but left out of what is published now. */
+  /** Approved earlier, but left out of what is published now; `changed` when it was also edited. */
   leftOutBefore?: true;
   /** A file item holding something that can run as a program. */
   hasScripts?: true;

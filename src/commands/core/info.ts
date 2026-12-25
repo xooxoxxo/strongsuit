@@ -257,15 +257,150 @@ function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
   return flag! + quote + (dName ?? sName)! + (glued ? HIDDEN : hide((dValue ?? sValue)!)) + end!;
 }
 
+/*
+ * Flags whose value is a credential: a bearer token, the password of `-p`
+ * (a plain number is a port and stays) and of `-u user:password`. Short flags
+ * take the value attached too (`-pX`, `-suuser:X`).
+ */
+type Credential = "token" | "password" | "user";
+const CREDENTIAL_FLAGS: { kind: Credential; short?: string; long?: string }[] = [
+  { kind: "token", long: "--(?:[oO]auth2-?)?[bB]earer" },
+  { kind: "password", short: "-p" },
+  { kind: "user", short: String.raw`-(?!e)[A-Za-z0-9#]*?[uU]`, long: "--(?:proxy-)?user" },
+];
+
+/** `v`, which may be in quotes, with its secret part hidden. */
+function cut(kind: Credential, v: string): string {
+  const [, open = "", inner, close = ""] = /^(\\?["'])([\s\S]*?)(\1)?$/.exec(v) ?? [undefined, "", v, ""];
+  if (REF.test(inner) || (kind === "password" && /^\d+$/.test(inner))) return v;
+  if (kind !== "user") return open + hide(inner) + close;
+  const colon = inner.indexOf(":");
+  // No password without a colon; an address is taken apart on its own.
+  if (colon === -1 || /^[a-z][a-z0-9+.-]*:\/\//i.test(inner)) return v;
+  const [name, password] = [inner.slice(0, colon), inner.slice(colon + 1)];
+  // Some services take a key as the user name, with a stand-in password or none.
+  const user = isOpaque(name) || password === "x-oauth-basic" ? hide(name) : name;
+  return `${open}${user}:${hide(password)}${close}`;
+}
+
+/*
+ * One shell word, as `flagged` reads one: a value opened by `\"` or `\'` runs
+ * to the next such quote, escapes are read in pairs, and whatever is glued on
+ * belongs to it.
+ */
+/** Between words: space, or a line continuation. */
+const GAP = String.raw`(?:\s|\\\r?\n)`;
+const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
+
+const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
+
+const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
+  const attached = either(short === undefined ? undefined : `${short}=?`, long === undefined ? undefined : `${long}=`);
+  // After `=` too, a line may go on.
+  const equals = String.raw`=(?:\\\r?\n[ \t]*)*`;
+  const spaced = either(short === undefined ? undefined : `${short}(?:${equals}|${GAP}*)`, long === undefined ? undefined : `${long}(?:${equals}|${GAP}+)`);
+  // A quoted flag is followed by a space; nothing is attached to it.
+  const quoted = String.raw`\\?["'](?:${either(short, long)})\\?["'](?:${equals}|${GAP}+)`;
+  // A `-p` followed by another flag has no value of its own.
+  const not = kind === "password" ? "(?!-)" : "";
+  return {
+    kind,
+    alone: new RegExp(`^(?:${either(short, long)})$`),
+    attached: new RegExp(String.raw`^(${attached})([\s\S]+)$`),
+    // Groups: lead; `"` quote, flag, rest; `'` quote, flag, rest; glued on.
+    wholeQuoted: new RegExp(
+      String.raw`(^|[\s;|&(])(?:(\\?")(${attached})((?:(?!\2)(?:${ESC}|[^\\]))+)\2|(\\?')(${attached})((?:(?!\5)[\s\S])+)\5)((?:${PIECE})*)`,
+      "g",
+    ),
+    inText: new RegExp(
+      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}(?!\\\r?\n)((?:${PIECE})+)`,
+      "g",
+    ),
+  };
+});
+
+/*
+ * A credential named by its header or scheme, wherever it is written. Where an
+ * `Authorization` value ends depends on how it is quoted, nested and escaped,
+ * so everything after the name goes; only a common scheme is left to read.
+ */
+const AUTHORIZATION = /Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)[ \t]+)?/gi;
+/** Nothing left to hide: already redacted, or a reference, and then only what closes it. */
+const DONE = /^(?:(?:[\w-]+[ \t]+)?<redacted>|\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
+
+const NAMES_CREDENTIAL = String.raw`[\w-]*(?:authorization|key|token|secret|cookie)[\w-]*:?`;
+/** A header's name and value as two words after its flag (`--headers Authorization X`). */
+const HEADER_PAIR = new RegExp(
+  String.raw`((?:^|[\s;|&(])(?:-H|--headers?)${GAP}+["']?(?:${NAMES_CREDENTIAL})["']?${GAP}+(?:(?:bearer|basic|token)${GAP}+)?)(?!\\\r?\n)((?:${PIECE})+)`,
+  "gi",
+);
+
+/** An argument after which the next one is a credential: `Authorization:`, or one ending in its scheme. */
+const OWES = /^(?:[^\s=:]+=)?(?:proxy-)?authorization:(?:\s*(?:bearer|basic|token))?$/i;
+/** A header name given alone after its flag: its value is the next argument. */
+const CREDENTIAL_NAME = new RegExp(`^${NAMES_CREDENTIAL}$`, "i");
+const SCHEME_WORD = /^(?:bearer|basic|token)$/i;
+
+/** The arguments that hold a value named by an earlier one, by index. */
+function owedValues(args: string[]): Set<number> {
+  const found = new Set<number>();
+  let owed = false;
+  args.forEach((a, i) => {
+    const before = args[i - 1] ?? "";
+    if (owed && !SCHEME_WORD.test(a)) {
+      found.add(i);
+      owed = false;
+    } else if (OWES.test(a) || (CREDENTIAL_NAME.test(a) && (HEADER_FLAG.test(before) || before === "--headers"))) owed = true;
+  });
+  return found;
+}
+
+/** A value an earlier argument named, its scheme left to read. */
+const owedValue = (a: string): string => a.replace(/^((?:bearer|basic|token)\s+)?([\s\S]*)$/i, (_, scheme: string | undefined, v: string) => (scheme ?? "") + hide(v));
+
+/** A header value as one shell word: its quotes and a scheme are left to read. */
+function owedWord(v: string): string {
+  const [, open = "", inner, close = ""] = /^(\\?["'])([\s\S]*?)(\1)?$/.exec(v) ?? [undefined, "", v, ""];
+  return SCHEME_WORD.test(v) ? v : open + owedValue(inner) + close;
+}
+
+function hideAuthorization(s: string): string {
+  for (const m of s.matchAll(AUTHORIZATION)) {
+    const end = m.index + m[0].length;
+    if (!DONE.test(s.slice(end))) return s.slice(0, end) + HIDDEN;
+  }
+  return s;
+}
+const BEARER = /(\bBearer[ \t]+)(?!-)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)/gi;
+
+function hideCredentials(s: string): string {
+  const flags = CREDENTIAL_RULES.reduce(
+    (text, r) =>
+      text
+        .replace(r.wholeQuoted, (found: string, ...g: (string | undefined)[]) => {
+          const [lead, dq, dflag, drest, sq, sflag, srest, glued] = g;
+          const q = (dq ?? sq)!;
+          const value = glued ? `${drest ?? srest}${q}${glued}` : (drest ?? srest)!;
+          const hidden = cut(r.kind, value);
+          return hidden === value ? found : lead! + q + (dflag ?? sflag)! + hidden + q;
+        })
+        .replace(r.inText, (_, flag: string, v: string) => flag + cut(r.kind, v)),
+    s,
+  );
+  const scheme = (_: string, before: string, v: string): string => before + hide(v);
+  // The whole header first: a token hidden on its own would pass for a value already done.
+  return hideAuthorization(flags.replace(HEADER_PAIR, (_, before: string, v: string) => before + owedWord(v))).replace(BEARER, scheme);
+}
+
 /** Free text (a command, or a shell string): flagged values and every address in it. */
 function scrubText(s: string): string {
   const whole = /^((?:--?[\w-]+=)?)([a-z][a-z0-9+.-]*:\/\/\S*)$/i.exec(s);
   if (whole !== null) return whole[1] + scrubUrl(whole[2]);
-  return s
+  return hideCredentials(s
     .replace(QUOTED_HEADER, hideFlagged)
     .replace(QUOTED_ENV, hideFlagged)
     .replace(HEADER_IN_TEXT, hideFlagged)
-    .replace(ENV_IN_TEXT, hideFlagged)
+    .replace(ENV_IN_TEXT, hideFlagged))
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:<redacted>|[^\s<>])+/gi, (found) => {
       // Closing quotes and punctuation belong to the text around the address.
       const tail = /["'`)\];,\\]*$/.exec(found)![0];
@@ -280,7 +415,9 @@ const HEADER_SHAPE = /^[^:=]*:/;
 
 /** Header and env values given as arguments, which the literal-secret check does not all know. */
 function scrubArgs(args: string[]): string[] {
+  const owed = owedValues(args);
   return args.map((a, i) => {
+    if (owed.has(i)) return owedValue(a);
     const before = args[i - 1] ?? "";
     if (HEADER_FLAG.test(before) && HEADER_SHAPE.test(a)) return headerLine(a);
     if ((before === "-e" || before === "--env") && /^[^=\s]+=/.test(a)) return envLine(a);
@@ -289,6 +426,17 @@ function scrubArgs(args: string[]): string[] {
     if (env !== null) return env[1] + envLine(env[2]);
     const header = HEADER_ATTACHED.exec(a);
     if (header !== null && HEADER_SHAPE.test(header[2])) return header[1] + headerLine(header[2]);
+    for (const r of CREDENTIAL_RULES) {
+      if (r.alone.test(before) && !(r.kind === "password" && a.startsWith("-"))) {
+        const value = cut(r.kind, a);
+        if (value !== a) return value;
+      }
+      const joined = r.attached.exec(a);
+      if (joined !== null) {
+        const value = cut(r.kind, joined[2]);
+        if (value !== joined[2]) return joined[1] + value;
+      }
+    }
     return scrubText(a);
   });
 }

@@ -44,6 +44,7 @@ let startGate: Promise<void>;
 let now: number;
 let state: ReturnType<ReviewDeps["stateOf"]>;
 let asked: number;
+let answering: boolean;
 let leaving: (yes: boolean) => void;
 
 const tick = () => new Promise((done) => setTimeout(done, 0));
@@ -55,7 +56,7 @@ beforeEach(() => {
   jobs = new Map();
   progress = new Map();
   startGate = Promise.resolve();
-  [now, asked, state] = [1000, 0, "current"];
+  [now, asked, state, answering] = [1000, 0, "current", false];
   const deps: ReviewDeps = {
     settled: async () => {},
     start: async (suit) => {
@@ -77,6 +78,7 @@ beforeEach(() => {
       asked++;
       return new Promise((resolve) => (leaving = resolve));
     },
+    answering: (any) => void (answering = any),
     opened: () => {},
     closed: (suit) => void closed.push(suit),
     sent: () => {},
@@ -394,6 +396,35 @@ describe("Esc", () => {
     await tick();
     expect(screen.isOpen).toBe(false);
     expect(closed).toEqual(["web"]);
+  });
+});
+
+describe("the other ways out", () => {
+  it("Back to library asks the same question as Esc", async () => {
+    await open();
+    press("Approve");
+    press("Back to library");
+    expect(asked).toBe(1);
+    expect(screen.isOpen).toBe(true);
+    leaving(true);
+    await tick();
+    expect(screen.isOpen).toBe(false);
+  });
+
+  it("closing the app is held while answers are given, and asks", async () => {
+    await open();
+    expect(await screen.mayClose()).toBe(true);
+    expect(answering).toBe(false);
+    press("Approve");
+    expect(answering).toBe(true);
+    const stays = screen.mayClose();
+    leaving(false);
+    expect(await stays).toBe(false);
+    expect(screen.isOpen).toBe(true);
+    const goes = screen.mayClose();
+    leaving(true);
+    expect(await goes).toBe(true);
+    expect(answering).toBe(false);
   });
 });
 

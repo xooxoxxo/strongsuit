@@ -694,6 +694,18 @@ describe("launch (decision Q1)", () => {
     for (const bad of ["C:\\a'b", 'C:\\a"b', "C:\\a\nb", "C:\\a\rb", "C:\\a\0b"]) expect(() => bindArtifact(launch, bad, "win32")).toThrow("artifact dir");
   });
 
+  it("refuses to launch a hook that reaches the library through backslashes on Windows", async () => {
+    const built = await launchSuit();
+    const line = `node ${path.join(libraryDir(), "skills", "s", "run.js").replaceAll("/", "\\")}`;
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      expect(() => inputOf(variant(built, { hookCommands: [line] }))).toThrow("forward slashes");
+    } finally {
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
   it("refuses a manifest that writes a reserved ${STRONGSUIT_…} name: inactive or refused at review, refused by build", async () => {
     const { outcome } = await reviewedLocal("e", "mcp:\n  a:\n    command: jq\n    args: ['${STRONGSUIT_ARTIFACT}/x']\n", {});
     expect(outcome.inactive.find((i) => i.key === "mcp:a")?.reason).toContain("args[0] uses the reserved name");

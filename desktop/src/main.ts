@@ -99,12 +99,20 @@ async function answered<T>(dialog: Promise<T>): Promise<T> {
   return answer;
 }
 
+/** What a close or quit has to wait for: edits to write, and review answers to ask about. */
+let queued = false;
+let answering = false;
+const holdQuit = (): void => void setUnsaved(queued || answering);
+
 const ledger = new Ledger({
   changed: draw,
   status: (kind, text) => status.show(kind, text),
   chooseDonor: (...args) => answered(chooseDonor(...args)),
   chooseSettings: (...args) => answered(chooseSettings(...args)),
-  unsaved: (any) => void setUnsaved(any),
+  unsaved: (any) => {
+    queued = any;
+    holdQuit();
+  },
 });
 
 const usage = new Usage({
@@ -147,6 +155,11 @@ const review = new ReviewScreen(reviewHost, {
   stateOf: (suit) => ledger.stateOf(suit),
   now: () => performance.now(),
   confirmLeave: () => answered(confirmLeaveReview()),
+  answering: (any) => {
+    if (any === answering) return;
+    answering = any;
+    holdQuit();
+  },
   opened: () => showReview(true),
   closed: () => {
     showReview(false);
@@ -206,7 +219,7 @@ const SLOW_SAVE_MS = 5000;
 
 /** A close or quit that came while edits were unsaved: save them, then quit. */
 async function saveAndQuit(): Promise<void> {
-  if (saving) return;
+  if (saving || !(await review.mayClose()) || saving) return;
   panel.flush();
   status.clear();
   status.show("note", "Saving…");

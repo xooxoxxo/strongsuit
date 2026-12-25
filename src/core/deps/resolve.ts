@@ -128,7 +128,7 @@ export function programExts(platform: NodeJS.Platform, pathExt: string | undefin
  * (absolute, links not resolved); `real` is its realpath.
  */
 function findProgram(spec: string, search: ProgramSearch): { launch: string; real: string } | undefined {
-  const command = spec.startsWith("~/") ? expandHome(spec)! : spec;
+  const command = expandHome(spec) ?? spec;
   const names = [command, ...(path.extname(command) === "" ? search.exts.map((e) => `${command}${e}`) : [])];
   const candidates = /[\\/]/.test(command)
     ? names

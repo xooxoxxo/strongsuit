@@ -34,6 +34,7 @@ import {
   refuseReservedIn,
   runnerWords,
   shellSpans,
+  backslashProblem,
   type LaunchTarget,
   type Place,
   type Span,
@@ -399,6 +400,9 @@ function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[
     throw new Error(`${owner}: can't rewrite the hook command (${(err as Error).message})`);
   }
   if (words.length === 0) throw new Error(`${owner}: can't rewrite an empty hook command`);
+  // A snapshot reviewed before this rule may hold such a line.
+  const backslashes = backslashProblem({ hook: line });
+  if (backslashes !== undefined) throw new Error(`${owner}: ${backslashes}`);
   const edits: { start: number; end: number; text: string }[] = [];
   let from = 0;
   if (pkg !== undefined) {

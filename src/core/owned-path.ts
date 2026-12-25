@@ -70,8 +70,8 @@ export function realPathOf(p: string, onError: (code: string | undefined) => nev
 }
 
 /** `~/x` → `<user home>/x`; an absolute path as is; anything else undefined. */
-export function expandHome(v: string): string | undefined {
-  if (v.startsWith("~/")) return `${userHome()}/${v.slice(2)}`;
+export function expandHome(v: string, platform: NodeJS.Platform = process.platform): string | undefined {
+  if (v.startsWith("~/") || (platform === "win32" && v.startsWith("~\\"))) return `${userHome()}/${v.slice(2)}`;
   return path.isAbsolute(v) ? v : undefined;
 }
 
