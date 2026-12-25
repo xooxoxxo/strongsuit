@@ -257,15 +257,76 @@ function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
   return flag! + quote + (dName ?? sName)! + (glued ? HIDDEN : hide((dValue ?? sValue)!)) + end!;
 }
 
+/*
+ * Flags whose value is a credential: a bearer token, the password of `-p`
+ * (a plain number is a port and stays) and of `-u user:password`. Short flags
+ * take the value attached too (`-pX`, `-suuser:X`).
+ */
+type Credential = "token" | "password" | "user";
+const CREDENTIAL_FLAGS: { kind: Credential; short?: string; long?: string }[] = [
+  { kind: "token", long: "--(?:oauth2-)?bearer" },
+  { kind: "password", short: "-p" },
+  { kind: "user", short: String.raw`-(?!e)[A-Za-z0-9#]*?[uU]`, long: "--(?:proxy-)?user" },
+];
+
+/** `v`, which may be in quotes, with its secret part hidden. */
+function cut(kind: Credential, v: string): string {
+  const [, open = "", inner, close = ""] = /^(\\?["'])([\s\S]*?)(\1)?$/.exec(v) ?? [undefined, "", v, ""];
+  if (REF.test(inner) || (kind === "password" && /^\d+$/.test(inner))) return v;
+  if (kind !== "user") return open + hide(inner) + close;
+  const colon = inner.indexOf(":");
+  // No password without a colon; an address is taken apart on its own.
+  if (colon === -1 || inner.includes("://")) return v;
+  return open + inner.slice(0, colon + 1) + hide(inner.slice(colon + 1)) + close;
+}
+
+const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
+
+const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
+  const attached = either(short === undefined ? undefined : `${short}=?`, long === undefined ? undefined : `${long}=`);
+  const spaced = either(short === undefined ? undefined : String.raw`${short}(?:=|\s*)`, long === undefined ? undefined : String.raw`${long}(?:=|\s+)`);
+  // A quoted flag is followed by a space; nothing is attached to it.
+  const quoted = String.raw`\\?["'](?:${either(short, long)})\\?["'](?:=|\s+)`;
+  // A `-p` followed by another flag has no value of its own.
+  const not = kind === "password" ? "(?!-)" : "";
+  return {
+    kind,
+    alone: new RegExp(`^(?:${either(short, long)})$`),
+    attached: new RegExp(String.raw`^(${attached})([\s\S]+)$`),
+    wholeQuoted: new RegExp(String.raw`(^|[\s;|&(])(\\?["'])(${attached})((?:(?!\2)[\s\S])+)(\2)`, "g"),
+    inText: new RegExp(
+      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}((?:${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>])+)`,
+      "g",
+    ),
+  };
+});
+
+/** A scheme's credential wherever it is written: `Authorization: Basic X`, `Bearer X`. */
+const TOKEN_WORD = String.raw`(?!-)(?!(?:Bearer|Basic|Token)\s)((?:\$\{[^}]*\}|[^\s"'\\;|&<>,{}])+)`;
+const AUTHORIZATION = new RegExp(String.raw`(Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic|Token)\s+)?)${TOKEN_WORD}`, "gi");
+const BEARER = new RegExp(String.raw`(\bBearer[ \t]+)${TOKEN_WORD}`, "gi");
+
+function hideCredentials(s: string): string {
+  const flags = CREDENTIAL_RULES.reduce(
+    (text, r) =>
+      text
+        .replace(r.wholeQuoted, (_, lead: string, q: string, flag: string, v: string) => lead + q + flag + cut(r.kind, v) + q)
+        .replace(r.inText, (_, flag: string, v: string) => flag + cut(r.kind, v)),
+    s,
+  );
+  const scheme = (_: string, before: string, v: string): string => before + hide(v);
+  return flags.replace(AUTHORIZATION, scheme).replace(BEARER, scheme);
+}
+
 /** Free text (a command, or a shell string): flagged values and every address in it. */
 function scrubText(s: string): string {
   const whole = /^((?:--?[\w-]+=)?)([a-z][a-z0-9+.-]*:\/\/\S*)$/i.exec(s);
   if (whole !== null) return whole[1] + scrubUrl(whole[2]);
-  return s
+  return hideCredentials(s
     .replace(QUOTED_HEADER, hideFlagged)
     .replace(QUOTED_ENV, hideFlagged)
     .replace(HEADER_IN_TEXT, hideFlagged)
-    .replace(ENV_IN_TEXT, hideFlagged)
+    .replace(ENV_IN_TEXT, hideFlagged))
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/(?:<redacted>|[^\s<>])+/gi, (found) => {
       // Closing quotes and punctuation belong to the text around the address.
       const tail = /["'`)\];,\\]*$/.exec(found)![0];
@@ -289,6 +350,17 @@ function scrubArgs(args: string[]): string[] {
     if (env !== null) return env[1] + envLine(env[2]);
     const header = HEADER_ATTACHED.exec(a);
     if (header !== null && HEADER_SHAPE.test(header[2])) return header[1] + headerLine(header[2]);
+    for (const r of CREDENTIAL_RULES) {
+      if (r.alone.test(before) && !(r.kind === "password" && a.startsWith("-"))) {
+        const value = cut(r.kind, a);
+        if (value !== a) return value;
+      }
+      const joined = r.attached.exec(a);
+      if (joined !== null) {
+        const value = cut(r.kind, joined[2]);
+        if (value !== joined[2]) return joined[1] + value;
+      }
+    }
     return scrubText(a);
   });
 }

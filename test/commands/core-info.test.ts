@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { InfoJson } from "../../src/commands/core/info.js";
 import { libraryDir } from "../../src/core/home.js";
-import { saveLibraryMcp } from "../../src/core/mcp-library.js";
+import { readLibraryMcp, saveLibraryMcp } from "../../src/core/mcp-library.js";
 import { writeNote } from "../../src/core/notes.js";
 import { outsideDir, runCli, syntheticClaudeHome, useTempHome, writeLibraryFile, writeSuit } from "../core/helpers.js";
 
@@ -383,6 +383,55 @@ describe("suit info", () => {
     }
     expect(leaked).toEqual([]);
   }, 60_000);
+
+  it("hides bearer, user and password flag values", async () => {
+    syntheticClaudeHome({});
+    const v = "madeupsekrit";
+    const rows: string[][] = [
+      ["--bearer", v],
+      [`--bearer=${v}`],
+      ["--oauth2-bearer", v],
+      [`--oauth2-bearer=${v}`],
+      ["-p", v],
+      [`-p${v}`],
+      [`-p=${v}`],
+      ["-u", `bob:${v}`],
+      [`-ubob:${v}`],
+      [`-u=bob:${v}`],
+      ["-su", `bob:${v}`],
+      ["--user", `bob:${v}`],
+      [`--user=bob:${v}`],
+      ["-U", `bob:${v}`],
+      ["--proxy-user", `bob:${v}`],
+      [`--http-header=Authorization: Bearer ${v}`],
+      [`--headers={"Authorization":"Basic ${v}"}`],
+      ["--auth-header", `Bearer ${v}`],
+    ];
+    const quoted = (a: string): string => (/[ "{]/.test(a) ? `'${a}'` : a);
+    const leaked: string[] = [];
+    for (const [i, row] of rows.entries()) {
+      const line = `run ${row.map(quoted).join(" ")} img`;
+      const own = ["'", '"'].map((q) => `run ${row.map((a) => (a.includes('"') ? `'${a}'` : `${q}${a}${q}`)).join(" ")} img`).join("; ");
+      saveLibraryMcp(`a${i}`, { transport: "stdio", command: "run", args: row, env: {} });
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      saveLibraryMcp(`q${i}`, { transport: "stdio", command: "sh", args: ["-c", own], env: {} });
+      saveLibraryMcp(`c${i}`, { transport: "stdio", command: line, args: [], env: {} });
+      for (const n of [`a${i}`, `s${i}`, `q${i}`, `c${i}`]) {
+        if (/madeup|sekrit/.test(await everything(`mcp:${n}`))) leaked.push(`${n[0]} ${JSON.stringify(row)}`);
+      }
+    }
+    expect(leaked).toEqual([]);
+  }, 60_000);
+
+  it("keeps ports, user names, references and bare flags readable", async () => {
+    syntheticClaudeHome({});
+    const args = ["-p", "8080", "-p5432", "-u", "bob", "--user=bob:${PW}", "--bearer", "${TOKEN}", "-p", "--verbose", "-u", "bob:madeupsekrit"];
+    saveLibraryMcp("k", { transport: "stdio", command: "run -p 22 -u bob:madeupsekrit h", args, env: {} });
+    const m = (await info("mcp:k")).mcp!;
+    expect(m.args).toEqual([...args.slice(0, -1), "bob:<redacted>"]);
+    expect(m.command).toBe("run -p 22 -u bob:<redacted> h");
+    expect(readLibraryMcp("k")).toMatchObject({ args });
+  });
 
   it("aligns its help lines", async () => {
     expect((await runCli(["--help"])).stdout).toContain("note <kind:name> [--json]   Set your note");
