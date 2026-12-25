@@ -514,6 +514,9 @@ describe("suit info", () => {
     const lines = [
       "run --oauth2Bearer madeup1",
       "run --headers Authorization madeup3",
+      "run --headers X-API-Key madeup13",
+      "run -H 'X-Auth-Token' madeup14",
+      "run --bearer abc\\\nmadeup15",
       "run --bearer \\\n  madeup9",
       "run -p \\\n  madeup10",
       "run -u \\\n  bob:madeup11",

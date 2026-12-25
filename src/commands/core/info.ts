@@ -288,7 +288,7 @@ function cut(kind: Credential, v: string): string {
  * to the next such quote, escapes are read in pairs, and whatever is glued on
  * belongs to it.
  */
-const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|(?!\\\r?\n)${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
+const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
 
 const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
 
@@ -311,7 +311,7 @@ const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
       "g",
     ),
     inText: new RegExp(
-      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}((?:${PIECE})+)`,
+      String.raw`((?:^|[\s;|&(])(?:${quoted}|${spaced}))${not}(?!\\\r?\n)((?:${PIECE})+)`,
       "g",
     ),
   };
@@ -326,13 +326,17 @@ const AUTHORIZATION = /Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic
 /** Nothing left to hide: already redacted, or a reference, and then only what closes it. */
 const DONE = /^(?:(?:[\w-]+[ \t]+)?<redacted>|\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
 
+const NAMES_CREDENTIAL = String.raw`[\w-]*(?:authorization|key|token|secret|cookie)[\w-]*:?`;
 /** A header's name and value as two words after its flag (`--headers Authorization X`). */
-const HEADER_PAIR = /((?:^|[\s;|&(])(?:-H|--headers?)\s+["']?(?:proxy-)?authorization["']?\s+["']?(?:(?:bearer|basic|token)\s+)?)([^\s"';|&<>]+)/gi;
+const HEADER_PAIR = new RegExp(
+  String.raw`((?:^|[\s;|&(])(?:-H|--headers?)\s+["']?(?:${NAMES_CREDENTIAL})["']?\s+["']?(?:(?:bearer|basic|token)\s+)?)([^\s"';|&<>]+)`,
+  "gi",
+);
 
 /** An argument after which the next one is a credential: `Authorization:`, or one ending in its scheme. */
 const OWES = /^(?:[^\s=:]+=)?(?:proxy-)?authorization:(?:\s*(?:bearer|basic|token))?$/i;
 /** A header name given alone after its flag: its value is the next argument. */
-const CREDENTIAL_NAME = /^[\w-]*(?:authorization|key|token|secret|cookie)[\w-]*:?$/i;
+const CREDENTIAL_NAME = new RegExp(`^${NAMES_CREDENTIAL}$`, "i");
 const SCHEME_WORD = /^(?:bearer|basic|token)$/i;
 
 /** The arguments that hold a value named by an earlier one, by index. */
