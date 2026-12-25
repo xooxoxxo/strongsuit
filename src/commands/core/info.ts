@@ -264,7 +264,7 @@ function hideFlagged(_: string, ...groups: (string | undefined)[]): string {
  */
 type Credential = "token" | "password" | "user";
 const CREDENTIAL_FLAGS: { kind: Credential; short?: string; long?: string }[] = [
-  { kind: "token", long: "--(?:oauth2-)?bearer" },
+  { kind: "token", long: "--(?:[oO]auth2-?)?[bB]earer" },
   { kind: "password", short: "-p" },
   { kind: "user", short: String.raw`-(?!e)[A-Za-z0-9#]*?[uU]`, long: "--(?:proxy-)?user" },
 ];
@@ -288,13 +288,15 @@ function cut(kind: Credential, v: string): string {
  * to the next such quote, escapes are read in pairs, and whatever is glued on
  * belongs to it.
  */
-const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
+const PIECE = String.raw`\\"(?:(?!\\")[\s\S])*(?:\\"|$)|\\'(?:(?!\\')[\s\S])*(?:\\'|$)|(?!\\\r?\n)${ESC}|${DQUOTED}|'[^']*'?|[^\s"';|&\\<>]`;
 
 const either = (short: string | undefined, long: string | undefined): string => [long, short].filter(Boolean).join("|");
 
 const CREDENTIAL_RULES = CREDENTIAL_FLAGS.map(({ kind, short, long }) => {
   const attached = either(short === undefined ? undefined : `${short}=?`, long === undefined ? undefined : `${long}=`);
-  const spaced = either(short === undefined ? undefined : String.raw`${short}(?:=|\s*)`, long === undefined ? undefined : String.raw`${long}(?:=|\s+)`);
+  // A line continuation is space too.
+  const gap = String.raw`(?:\s|\\\r?\n)`;
+  const spaced = either(short === undefined ? undefined : `${short}(?:=|${gap}*)`, long === undefined ? undefined : `${long}(?:=|${gap}+)`);
   // A quoted flag is followed by a space; nothing is attached to it.
   const quoted = String.raw`\\?["'](?:${either(short, long)})\\?["'](?:=|\s+)`;
   // A `-p` followed by another flag has no value of its own.
@@ -324,6 +326,32 @@ const AUTHORIZATION = /Authorization\\?["']?\s*[:=]\s*\\?["']?(?:(?:Bearer|Basic
 /** Nothing left to hide: already redacted, or a reference, and then only what closes it. */
 const DONE = /^(?:(?:[\w-]+[ \t]+)?<redacted>|\$\{(?:keychain:[^}]+|[A-Za-z_]\w*)\})?["'\\}\]]*$/;
 
+/** A header's name and value as two words after its flag (`--headers Authorization X`). */
+const HEADER_PAIR = /((?:^|[\s;|&(])(?:-H|--headers?)\s+["']?(?:proxy-)?authorization["']?\s+["']?(?:(?:bearer|basic|token)\s+)?)([^\s"';|&<>]+)/gi;
+
+/** An argument after which the next one is a credential: `Authorization:`, or one ending in its scheme. */
+const OWES = /^(?:[^\s=:]+=)?(?:proxy-)?authorization:(?:\s*(?:bearer|basic|token))?$/i;
+/** A header name given alone after its flag: its value is the next argument. */
+const CREDENTIAL_NAME = /^[\w-]*(?:authorization|key|token|secret|cookie)[\w-]*:?$/i;
+const SCHEME_WORD = /^(?:bearer|basic|token)$/i;
+
+/** The arguments that hold a value named by an earlier one, by index. */
+function owedValues(args: string[]): Set<number> {
+  const found = new Set<number>();
+  let owed = false;
+  args.forEach((a, i) => {
+    const before = args[i - 1] ?? "";
+    if (owed && !SCHEME_WORD.test(a)) {
+      found.add(i);
+      owed = false;
+    } else if (OWES.test(a) || (CREDENTIAL_NAME.test(a) && (HEADER_FLAG.test(before) || before === "--headers"))) owed = true;
+  });
+  return found;
+}
+
+/** A value an earlier argument named, its scheme left to read. */
+const owedValue = (a: string): string => a.replace(/^((?:bearer|basic|token)\s+)?([\s\S]*)$/i, (_, scheme: string | undefined, v: string) => (scheme ?? "") + hide(v));
+
 function hideAuthorization(s: string): string {
   for (const m of s.matchAll(AUTHORIZATION)) {
     const end = m.index + m[0].length;
@@ -349,7 +377,7 @@ function hideCredentials(s: string): string {
   );
   const scheme = (_: string, before: string, v: string): string => before + hide(v);
   // The whole header first: a token hidden on its own would pass for a value already done.
-  return hideAuthorization(flags).replace(BEARER, scheme);
+  return hideAuthorization(flags.replace(HEADER_PAIR, scheme)).replace(BEARER, scheme);
 }
 
 /** Free text (a command, or a shell string): flagged values and every address in it. */
@@ -375,7 +403,9 @@ const HEADER_SHAPE = /^[^:=]*:/;
 
 /** Header and env values given as arguments, which the literal-secret check does not all know. */
 function scrubArgs(args: string[]): string[] {
+  const owed = owedValues(args);
   return args.map((a, i) => {
+    if (owed.has(i)) return owedValue(a);
     const before = args[i - 1] ?? "";
     if (HEADER_FLAG.test(before) && HEADER_SHAPE.test(a)) return headerLine(a);
     if ((before === "-e" || before === "--env") && /^[^=\s]+=/.test(a)) return envLine(a);

@@ -605,13 +605,14 @@ describe("refusals and content-only review (Task 7a)", () => {
     expect(yes).toHaveBeenCalledTimes(1);
     expect(yes.mock.calls[0][0].map((p) => `${p.state} ${p.item.key}`)).toEqual(["changed mcp:x"]);
     expect(entry("rf").items["mcp:x"].via).toBe("local-batch");
-    // A refused server that leaves the manifest leaves the lock without a removal to approve.
+    // A refused server that leaves the manifest is no removal to approve; the no is kept.
     writeSuit("rf", "version: 2\nname: rf\nmcp:\n  y: {command: node}\n");
     await reviewSuit("rf", { ...quiet, interactive: true, confirmBatch: no });
     expect(entry("rf").items["mcp:y"].via).toBe("refused");
     writeSuit("rf", "version: 2\nname: rf\n");
     const gone = await reviewSuit("rf", { ...silent, confirm: async () => true });
-    expect(entry("rf").items).toEqual({});
+    expect(Object.keys(entry("rf").items)).toEqual(["mcp:y"]);
+    expect(entry("rf").items["mcp:y"].via).toBe("refused");
     expect(gone.inactive).toEqual([]);
   });
 

@@ -195,13 +195,18 @@ describe("lock v2", () => {
       ["unknown origin", { origin: { kind: "unknown" } }],
       ["with items", { items: { "skills:s": { hash: H, restriction: false, approvedAt: "t", via: "prompt" } } }],
       ["with deps", { deps: [hostDep] }],
-      ["with inactive", { inactive: [{ key: "k", reason: "r" }] }],
       ["with snapshot", { snapshot: { suit: "a", id: "1", digest: H } }],
     ];
     for (const [label, over] of variants) {
       writeRaw({ version: 2, suits: { a: { ...pre, ...over } } });
       expect({ label, state: readLockV2().state }).toEqual({ label, state: "unreadable" });
     }
+
+    // What a rename keeps: a refusal, and what a review left out.
+    const item = (via: string) => ({ hash: H, restriction: false, approvedAt: "t", via });
+    const marked = { inactive: [{ key: "skills:s", reason: "r" }], items: { "skills:s": item("prompt"), "mcp:m": item("refused") } };
+    writeRaw({ version: 2, suits: { a: { ...pre, ...marked } } });
+    expect(readLockV2().state).toBe("ok");
   });
 
   it("the lock holds no file text", async () => {

@@ -601,6 +601,36 @@ describe("a left-out item does not return without a yes", { timeout: 60_000 }, (
     expect(inactive()).toEqual([]);
   });
 
+  it("a rename does not forget a no", async () => {
+    await refusedSkill();
+    expect((await runCli(["rename", "s", "t"])).code).toBe(0);
+    await runCli(["review", "t", "--yes"]);
+    const read = readLockV2();
+    const renamed = read.state === "ok" ? read.lock.suits.t : undefined;
+    expect(renamed?.inactive.map((i) => i.key)).toEqual(["skills:a"]);
+  });
+
+  it("a skill left out before it was ever seen waits for a yes", async () => {
+    local(`skills: [a]\n`);
+    await answer();
+    expect(inactive()).toEqual(["skills:a"]);
+    writeLibraryFile("skills", "a", { "SKILL.md": "x" });
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+    const asked = await runCli(["review", "s"], { tty: true, answers: [true] });
+    expect(asked.prompts).toHaveLength(1);
+    expect(inactive()).toEqual([]);
+  });
+
+  it("taking a refused skill out and putting it back does not forget the no", async () => {
+    await refusedSkill();
+    doc("");
+    await runCli(["review", "s"]);
+    doc(`skills: [a]\n`);
+    await runCli(["review", "s"]);
+    expect(inactive()).toEqual(["skills:a"]);
+  });
+
   it("suit run does not ask about a server whose skill was refused for good", async () => {
     withFakeClaudeOnPath();
     writeLibraryFile("skills", "a", { "SKILL.md": "first" });

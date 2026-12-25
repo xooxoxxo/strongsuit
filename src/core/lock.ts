@@ -214,13 +214,16 @@ function validateEntry(v: unknown, at: string): void {
   });
   if (e.snapshot !== undefined) validateSnapshot(e.snapshot, `${at}.snapshot`);
 
-  // C7: "" only in the exact pre-review entry recordLocalOrigin or recordRemoteOrigin writes.
+  // C7: "" only in a pre-review entry: the one recordLocalOrigin or
+  // recordRemoteOrigin writes, or a renamed one that keeps only what the owner
+  // refused or a review left out.
+  const left = new Set((e.inactive as { key: string }[]).map((x) => x.key));
+  const marks = Object.entries(items as Record<string, { via?: unknown }>);
   const preReview =
     rev === 0 &&
-    (kind === "local" || kind === "remote") &&
-    Object.keys(items).length === 0 &&
+    (kind === "local" || kind === "remote" || marks.length + left.size > 0) &&
+    marks.every(([key, item]) => item.via === "refused" || left.has(key)) &&
     e.deps.length === 0 &&
-    e.inactive.length === 0 &&
     e.snapshot === undefined;
   if (!(preReview && e.sourceManifestHash === "")) {
     if (e.sourceManifestHash === "") {
@@ -430,12 +433,12 @@ export function removeSuitLock(suit: string): void {
 }
 
 /**
- * Moves `from`'s entry to `to` (`suit rename`), keeping its origin and nothing
- * else: the entry becomes the pre-review entry `recordLocalOrigin` writes
- * (revision 0, no pins, no snapshot), because the pins, the manifest hash and
- * the snapshot belong to the old name and the manifest, now named `to`, needs
- * a review anyway. An entry whose origin is `unknown` is only dropped (it
- * reads as unknown without one). Refuses when `to` already has an entry.
+ * Moves `from`'s entry to `to` (`suit rename`) as a pre-review entry
+ * (revision 0, no approvals, no snapshot), because the approvals, the manifest
+ * hash and the snapshot belong to the old name and the manifest, now named
+ * `to`, needs a review anyway. Its origin stays, and so do its refusals and
+ * what was left out, so none of that returns unasked. An `unknown` entry with
+ * neither is only dropped. Refuses when `to` already has an entry.
  */
 export function renameSuitLock(from: string, to: string): void {
   checkName(from, "suit name", "<suit name>");
@@ -444,9 +447,11 @@ export function renameSuitLock(from: string, to: string): void {
     const has = (k: string): boolean => Object.prototype.hasOwnProperty.call(lock.suits, k);
     if (has(to)) throw new Error(`lock entry for '${to}' already exists; remove it or pick another name`);
     if (!has(from)) return;
-    const { origin } = lock.suits[from] as SuitLock;
+    const { origin, items, inactive } = lock.suits[from] as SuitLock;
     delete lock.suits[from];
-    if (origin.kind === "unknown") return;
-    lock.suits[to] = { revision: 0, origin, sourceManifestHash: "", items: {}, deps: [], inactive: [] };
+    const left = new Set(inactive.map((i) => i.key));
+    const marks = Object.fromEntries(Object.entries(items).filter(([key, item]) => item.via === "refused" || left.has(key)));
+    if (origin.kind === "unknown" && left.size + Object.keys(marks).length === 0) return;
+    lock.suits[to] = { revision: 0, origin, sourceManifestHash: "", items: marks, deps: [], inactive };
   });
 }

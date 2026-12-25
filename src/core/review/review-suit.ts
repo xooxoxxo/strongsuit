@@ -738,7 +738,10 @@ export async function reviewSuit(name: string, opts: ReviewSuitOptions = {}): Pr
         throw new Error(`${item.key}: neither pinned nor decided`);
       }
     }
-    for (const key of [...held, ...(kept?.keptRemoved ?? [])]) {
+    // A no is kept even while its item is out of the suit: putting it back
+    // must not look like something never refused.
+    const refusals = Object.keys(entry?.items ?? {}).filter((k) => !(k in pins) && entry!.items[k].via === "refused");
+    for (const key of [...held, ...refusals, ...(kept?.keptRemoved ?? [])]) {
       const old = pinnedBefore(key);
       if (old !== undefined) pins[key] = old;
     }

@@ -324,7 +324,7 @@ export function backslashProblem(target: LaunchTarget, platform: NodeJS.Platform
     const p = pathInWord(text.replaceAll("\\", "/"));
     if (p === undefined) continue;
     const what = `'${p.value}'`;
-    if (!("outside" in placeValue(what, p.value))) return `${what} is written with backslashes, which shells read differently; write it with forward slashes`;
+    if (!("outside" in placeValue(what, p.value))) return `${what} is written with backslashes, which shells read differently; write it with forward slashes, in quotes if it has spaces`;
   }
   return undefined;
 }

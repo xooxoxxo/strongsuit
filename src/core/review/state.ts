@@ -145,7 +145,8 @@ export function pendingFrom(
   const leftOut = new Set(opts.listLeftOut === true ? lock?.inactive.map((i) => i.key) : []);
   const out: Pending[] = [];
   for (const item of items) {
-    if (!has(item.key)) out.push({ item, state: "new" });
+    // Left out before it was ever approved: the owner was never asked about it.
+    if (!has(item.key)) out.push({ item, state: "new", ...(leftOut.has(item.key) ? { unseen: true as const } : {}) });
     else if (opts.reconsiderRefused === true && pinned[item.key].via === "refused" && pinned[item.key].hash === item.hash) {
       out.push({ item, state: "new", refusedBefore: true });
     } else if (pinned[item.key].hash !== item.hash) {

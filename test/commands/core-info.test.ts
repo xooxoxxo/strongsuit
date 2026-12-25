@@ -494,6 +494,38 @@ describe("suit info", () => {
     expect((await everything("mcp:a")) + (await everything("mcp:s"))).not.toMatch(/madeup/);
   });
 
+  it("hides a header value given apart from its name, and other bearer spellings", async () => {
+    syntheticClaudeHome({});
+    const rows: string[][] = [
+      ["--oauth2Bearer", "madeup1"],
+      ["--oauth2Bearer=madeup2"],
+      ["--headers", "Authorization", "madeup3"],
+      ["-H", "Authorization", "Basic madeup4"],
+      ["--headers", "X-API-Key", "madeup5"],
+      ["--header", "Authorization:", "Bearer", "madeup6"],
+      ["Authorization:", "madeup7"],
+      ["Authorization: Bearer", "madeup8"],
+    ];
+    const leaked: string[] = [];
+    for (const [i, row] of rows.entries()) {
+      saveLibraryMcp(`a${i}`, { transport: "stdio", command: "run", args: row, env: {} });
+      if (/madeup/.test(await everything(`mcp:a${i}`))) leaked.push(row.join(" | "));
+    }
+    const lines = [
+      "run --oauth2Bearer madeup1",
+      "run --headers Authorization madeup3",
+      "run --bearer \\\n  madeup9",
+      "run -p \\\n  madeup10",
+      "run -u \\\n  bob:madeup11",
+      "run --user \\\r\n  bob:madeup12",
+    ];
+    for (const [i, line] of lines.entries()) {
+      saveLibraryMcp(`s${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      if (/madeup/.test(await everything(`mcp:s${i}`))) leaked.push(line);
+    }
+    expect(leaked).toEqual([]);
+  });
+
   it("hides a key given as the user name, with no password or a stand-in one", async () => {
     syntheticClaudeHome({});
     const key = "a1B2c3D4e5F6g7H8i9J0";

@@ -69,6 +69,11 @@ export interface Pending {
    * publishes now (`listLeftOut`): publishing it again takes a new yes.
    */
   leftOutBefore?: true;
+  /**
+   * New, and left out of what the lock publishes now (missing from the
+   * library, say): a local suit doesn't take such a file on its own.
+   */
+  unseen?: true;
 }
 
 export interface DecisionV2 {
@@ -121,6 +126,7 @@ function render(p: Pending): string {
   }
   if (p.refusedBefore === true) out += note("(you refused this before)");
   if (p.leftOutBefore === true) out += note("(left out of the suit now: approving puts it back)");
+  if (p.unseen === true) out += note("(left out of the suit until now)");
   return out;
 }
 
@@ -154,7 +160,7 @@ function narrows(p: Pending): boolean {
 function localVia(p: Pending): Via | undefined {
   const { item, state } = p;
   if (state === "removed") return item.restriction ? undefined : "yes";
-  if (p.refusedBefore === true || p.leftOutBefore === true) return undefined;
+  if (p.refusedBefore === true || p.leftOutBefore === true || p.unseen === true) return undefined;
   if (item.type === "file") return "local-origin";
   if (item.type === "permissions" && narrows(p)) return "restrict-only";
   return undefined;
@@ -207,7 +213,7 @@ async function decideLocal(pending: Pending[], opts: DecideOptions, print: (l: s
     );
     via = "refused-noninteractive";
   } else {
-    const why = items.some((p) => p.leftOutBefore === true) ? "start processes, widen permissions or put back what was left out" : "start processes or widen permissions";
+    const why = items.some((p) => p.leftOutBefore === true || p.unseen === true) ? "start processes, widen permissions or put back what was left out" : "start processes or widen permissions";
     print(chalk.bold(`Approve these ${items.length} changes to suit '${suit}'? They ${why}.`));
     approved = (await (opts.confirmBatch ?? defaultConfirmBatch)(items)) === true;
     via = approved ? "local-batch" : "refused";
