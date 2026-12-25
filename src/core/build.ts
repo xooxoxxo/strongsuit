@@ -34,6 +34,7 @@ import {
   refuseReservedIn,
   runnerWords,
   shellSpans,
+  backslashProblem,
   type LaunchTarget,
   type Place,
   type Span,
@@ -390,6 +391,9 @@ function shellWord(s: string): string {
 
 /** A hook: its shell command line, with the rewritten words replaced and quoted; other words keep their source text. */
 function launchShell(owner: string, trees: Trees, line: string, deps: DepRecord[]): string {
+  // A snapshot reviewed before this rule may hold such a line.
+  const backslashes = backslashProblem({ hook: line });
+  if (backslashes !== undefined) throw new Error(`${owner}: ${backslashes}`);
   const pkg = packageOf(owner, deps);
   // Always parsed: detect records the unquoted first word, so `"jq" .` is host `jq`.
   let words: Span[];

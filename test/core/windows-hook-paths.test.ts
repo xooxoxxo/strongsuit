@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import { libraryDir } from "../../src/core/home.js";
+import { expandHome } from "../../src/core/owned-path.js";
 import { launchProblem } from "../../src/core/launch-rules.js";
 import { useTempHome, writeLibraryFile } from "./helpers.js";
 
@@ -21,6 +22,16 @@ describe("a hook path written with backslashes", () => {
     for (const line of [back, mixed, `node ${back}`, `run --in=${back}`]) {
       expect(problem(line, "win32"), line).toMatch(/forward slashes/);
     }
+  });
+
+  it("is refused even when the same path is also written quoted", () => {
+    const back = (writeLibraryFile("skills", "a", { "run.sh": "#!/bin/sh\n" }) + "/run.sh").replaceAll("/", "\\");
+    expect(problem(`${back} "${back}"`, "win32")).toMatch(/forward slashes/);
+  });
+
+  it("reads a home written with a backslash, on Windows only", () => {
+    expect(expandHome("~\\lib", "win32")).toBeDefined();
+    expect(expandHome("~\\lib", "linux")).toBeUndefined();
   });
 
   it("is left alone when both shells read it the same, or it leads elsewhere", () => {

@@ -313,11 +313,14 @@ export function placeProblem(what: string, place: Place, treeKeys: string[]): st
  * takes it for a folder. A path into strongsuit written that way can't be
  * linked to what was reviewed, so it is refused.
  */
-function backslashProblem(target: LaunchTarget, platform: NodeJS.Platform): string | undefined {
+export function backslashProblem(target: LaunchTarget, platform: NodeJS.Platform = process.platform): string | undefined {
   if (platform !== "win32" || !("hook" in target)) return undefined;
-  const asEscapes = new Set(shellSpans(target.hook).map((w) => w.text));
-  for (const { text } of shellSpans(target.hook, true)) {
-    if (asEscapes.has(text)) continue;
+  // Word against word, by where it stands: the same text elsewhere proves nothing.
+  const place = (s: Span): string => `${s.start}:${s.end}`;
+  const asEscapes = new Map(shellSpans(target.hook).map((w) => [place(w), w.text]));
+  for (const w of shellSpans(target.hook, true)) {
+    const { text } = w;
+    if (asEscapes.get(place(w)) === text) continue;
     const p = pathInWord(text.replaceAll("\\", "/"));
     if (p === undefined) continue;
     const what = `'${p.value}'`;
