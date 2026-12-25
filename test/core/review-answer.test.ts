@@ -75,6 +75,8 @@ async function plan(): Promise<ReviewPlanJson> {
   expect(r.code, r.stdout + r.stderr).toBe(0);
   return JSON.parse(r.stdout) as ReviewPlanJson;
 }
+/** A path as a hook line holds it: a shell reads backslashes as escapes. */
+const inHook = (...parts: string[]): string => path.join(...parts).replaceAll("\\", "/");
 const entryOf = (p: ReviewPlanJson, key: string) => [...p.waiting, ...p.automatic].find((e) => e.key === key)!;
 
 /** Replaces `process.stdin` for one call. */
@@ -171,7 +173,7 @@ describe("suit review --answer", { timeout: 30_000 }, () => {
 
   it("says why a no on an optional item refuses the suit", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "x", "run.sh": "#!/bin/sh\n" });
-    doc(`skills: [a]\nhooks:\n  - {event: stop, command: '${path.join(libraryDir(), "skills", "a", "run.sh")}'}\n`);
+    doc(`skills: [a]\nhooks:\n  - {event: stop, command: '${inHook(libraryDir(), "skills", "a", "run.sh")}'}\n`);
     recordRemoteOrigin("s", "github:x/y");
     const p = await plan();
     const hook = p.waiting.find((e) => e.type === "hook")!.key;
@@ -437,7 +439,7 @@ describe("suit review --plan lists what was approved, left out and comes back", 
 
   it("an optional hook dropped with its skill is listed again when the skill is restored", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "first", "run.sh": "#!/bin/sh\n" });
-    doc(`skills: [a]\nhooks:\n  - {event: stop, command: '${path.join(libraryDir(), "skills", "a", "run.sh")}', optional: true}\n`);
+    doc(`skills: [a]\nhooks:\n  - {event: stop, command: '${inHook(libraryDir(), "skills", "a", "run.sh")}', optional: true}\n`);
     recordRemoteOrigin("s", "github:x/y");
     await answer();
     const hook = Object.keys(entry()!.items).find((k) => k.startsWith("hook:"))!;
@@ -697,7 +699,7 @@ describe("suit review --answer never prints an env or header value", { timeout: 
 
   it("of a server dropped because a skill it needs was refused", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "first", [SECRET]: "x" });
-    const value = path.join(libraryDir(), "skills", "a", SECRET);
+    const value = inHook(libraryDir(), "skills", "a", SECRET);
     doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${value}'}`)}`);
     recordRemoteOrigin("s", "github:x/y");
     expect((await runCli(["review", "s"], { tty: true, answers: [true, true] })).code).toBe(0);
@@ -754,7 +756,7 @@ describe("suit review --answer never prints an env or header value", { timeout: 
 
   it("in the reason the answer is refused for", async () => {
     writeLibraryFile("skills", "a", { "SKILL.md": "x", [SECRET]: "#!/bin/sh\n" });
-    const value = path.join(libraryDir(), "skills", "a", SECRET);
+    const value = inHook(libraryDir(), "skills", "a", SECRET);
     doc(`skills: [a]\nmcp:\n${server("one", `, env: {P: '${value}'}`)}hooks:\n  - {event: stop, command: '${value}'}\n`);
     recordRemoteOrigin("s", "github:x/y");
     const r = await answer(["skills:a"]);

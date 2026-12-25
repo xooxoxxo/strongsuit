@@ -1,30 +1,38 @@
 /**
- * On Windows a hook line can run in PowerShell, where a backslash separates
- * folders. The words strongsuit links to the library must be the ones that run.
+ * On Windows a hook line can run in Git Bash, where a backslash is an escape,
+ * or in PowerShell, where it separates folders. A path into strongsuit written
+ * that way is refused: it can't be linked to what was reviewed.
  */
 
 import { describe, expect, it } from "vitest";
-import { shellSpans } from "../../src/core/launch-rules.js";
-import { expandHome } from "../../src/core/owned-path.js";
+import { libraryDir } from "../../src/core/home.js";
+import { launchProblem } from "../../src/core/launch-rules.js";
+import { useTempHome, writeLibraryFile } from "./helpers.js";
 
-const words = (line: string, platform: NodeJS.Platform): string[] => shellSpans(line, platform).map((w) => w.text);
+useTempHome();
 
-describe("hook words on Windows", () => {
-  it.each([
-    [String.raw`C:\Users\a\.strongsuit\library\skills\a\run.sh`, [String.raw`C:\Users\a\.strongsuit\library\skills\a\run.sh`]],
-    [String.raw`node C:\x\y.js --in=D:\z\w ~\lib\s.sh`, ["node", String.raw`C:\x\y.js`, String.raw`--in=D:\z\w`, String.raw`~\lib\s.sh`]],
-    [String.raw`"C:\a b\run.sh" 'C:\c\d' C:/e\ f a\ b`, [String.raw`C:\a b\run.sh`, String.raw`C:\c\d`, "C:/e f", "a b"]],
-  ])("keeps the backslashes of a drive or home path: %s", (line, expected) => {
-    expect(words(line, "win32")).toEqual(expected);
+const problem = (hook: string, platform: NodeJS.Platform): string | undefined => launchProblem("hook:h", { hook }, [], ["skills:a"], platform);
+
+describe("a hook path written with backslashes", () => {
+  it("is refused on Windows when it leads into strongsuit, however it starts or mixes", () => {
+    const script = writeLibraryFile("skills", "a", { "run.sh": "#!/bin/sh\n" }) + "/run.sh";
+    const back = script.replaceAll("/", "\\");
+    const mixed = `${libraryDir().replaceAll("\\", "/")}\\skills\\a\\run.sh`;
+    for (const line of [back, mixed, `node ${back}`, `run --in=${back}`]) {
+      expect(problem(line, "win32"), line).toMatch(/forward slashes/);
+    }
   });
 
-  it("reads a backslash as an escape everywhere else", () => {
-    expect(words(String.raw`C:\x\y ~\z a\ b`, "linux")).toEqual(["C:xy", "~z", "a b"]);
-    expect(words(String.raw`C:\x\y`, "darwin")).toEqual(["C:xy"]);
+  it("is left alone when both shells read it the same, or it leads elsewhere", () => {
+    const script = (writeLibraryFile("skills", "a", { "run.sh": "#!/bin/sh\n" }) + "/run.sh").replaceAll("\\", "/");
+    for (const line of [script, `"${script}"`, String.raw`run \elsewhere\tool`, String.raw`echo a\ b`]) {
+      expect(problem(line, "win32"), line).toBeUndefined();
+    }
   });
 
-  it("expands a home written with a backslash on Windows only", () => {
-    expect(expandHome(String.raw`~\lib`, "win32")).toBeDefined();
-    expect(expandHome(String.raw`~\lib`, "linux")).toBeUndefined();
+  it("is an escape everywhere else", () => {
+    const script = (writeLibraryFile("skills", "a", { "run.sh": "#!/bin/sh\n" }) + "/run.sh").replaceAll("/", "\\");
+    expect(problem(script, "linux")).toBeUndefined();
+    expect(problem(script, "darwin")).toBeUndefined();
   });
 });

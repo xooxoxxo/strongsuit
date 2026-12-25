@@ -134,13 +134,10 @@ export interface Span {
 /**
  * The words of a simple shell command with their source spans. Only the
  * syntax `detectHookDeps` accepts reaches here (an active hook); anything
- * else throws.
- *
- * On Windows a hook line may run in PowerShell, where a backslash separates
- * folders: in a word that starts `C:\` or `~\` it is kept, so the path is the
- * one that runs and is linked to the library like any other.
+ * else throws. `literal` reads an unquoted backslash as PowerShell does: as
+ * itself.
  */
-export function shellSpans(s: string, platform: NodeJS.Platform = process.platform): Span[] {
+export function shellSpans(s: string, literal = false): Span[] {
   const out: Span[] = [];
   let text = "";
   let start = -1;
@@ -169,9 +166,7 @@ export function shellSpans(s: string, platform: NodeJS.Platform = process.platfo
       }
       if (j >= s.length) throw new Error("unterminated quote");
       i = j;
-    } else if (c === "\\" && platform === "win32" && WINDOWS_PATH.test(text)) {
-      text += c;
-    } else if (c === "\\") {
+    } else if (c === "\\" && !literal) {
       if (i + 1 >= s.length) throw new Error("trailing backslash");
       text += s[++i];
     } else {
@@ -181,9 +176,6 @@ export function shellSpans(s: string, platform: NodeJS.Platform = process.platfo
   end(s.length);
   return out;
 }
-
-/** What a word holds by its first backslash, or after it, when it is a Windows path. */
-const WINDOWS_PATH = /^(?:-[^=]*=)?(?:[A-Za-z]:|~)(?:$|\\)/;
 
 /** What an owner launches with: an MCP server, or a hook's shell command line. */
 export type LaunchTarget = { server: McpServerV2 } | { hook: string };
@@ -316,11 +308,36 @@ export function placeProblem(what: string, place: Place, treeKeys: string[]): st
 }
 
 /**
+ * Why a hook line can't launch on Windows: which shell runs it isn't ours to
+ * say, and Git Bash takes an unquoted backslash for an escape where PowerShell
+ * takes it for a folder. A path into strongsuit written that way can't be
+ * linked to what was reviewed, so it is refused.
+ */
+function backslashProblem(target: LaunchTarget, platform: NodeJS.Platform): string | undefined {
+  if (platform !== "win32" || !("hook" in target)) return undefined;
+  const asEscapes = new Set(shellSpans(target.hook).map((w) => w.text));
+  for (const { text } of shellSpans(target.hook, true)) {
+    if (asEscapes.has(text)) continue;
+    const p = pathInWord(text.replaceAll("\\", "/"));
+    if (p === undefined) continue;
+    const what = `'${p.value}'`;
+    if (!("outside" in placeValue(what, p.value))) return `${what} is written with backslashes, which shells read differently; write it with forward slashes`;
+  }
+  return undefined;
+}
+
+/**
  * The shared validator (final-review ruling #2): why `owner` can't launch
  * from `target` with its dependency records `deps`, given the suit's tree
  * keys, or undefined. Never throws.
  */
-export function launchProblem(owner: string, target: LaunchTarget, deps: DepRecord[], treeKeys: string[]): string | undefined {
+export function launchProblem(
+  owner: string,
+  target: LaunchTarget,
+  deps: DepRecord[],
+  treeKeys: string[],
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
   try {
     refuseReservedIn(owner, target);
     const secret = secretProblem(target);
@@ -330,6 +347,8 @@ export function launchProblem(owner: string, target: LaunchTarget, deps: DepReco
       const problem = placeProblem(what, placeValue(what, target.server.cwd), treeKeys);
       if (problem !== undefined) return problem;
     }
+    const backslashes = backslashProblem(target, platform);
+    if (backslashes !== undefined) return backslashes;
     for (const v of pathValues(target)) {
       const what = `${v.what} '${v.value}'`;
       const problem = placeProblem(what, placeValue(what, v.value), treeKeys);
