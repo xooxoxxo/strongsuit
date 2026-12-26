@@ -22,9 +22,15 @@ after a change, review the suit in a terminal (`suit review <suit>`).
 
 ## You need `suit`
 
-The app needs a `suit` that has the `library` and `edit` commands. These are
-**part of the next release**; strongsuit 1.0.0 on npm is too old. Build it from
-this repo (Node 22.12+ covers both the CLI and the app):
+The app is built from source; it is not part of the npm package. It runs the
+`suit` command, so install that first:
+
+```bash
+npm install -g strongsuit
+```
+
+To run the `suit` of this clone instead (Node 22.12+ covers both the CLI and the
+app):
 
 ```bash
 # in the repo root
@@ -33,8 +39,7 @@ npm run build
 npm link        # puts `suit` on your PATH, pointing at this clone
 ```
 
-`npm link` replaces a globally installed `strongsuit` for the same Node. Coming
-from 1.0.0, also see [RELEASE-NOTES](../RELEASE-NOTES.md).
+`npm link` replaces a globally installed `strongsuit` for the same Node.
 
 ### How the app finds it
 

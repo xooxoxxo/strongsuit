@@ -42,7 +42,6 @@ for (const t of [
   "02 // WHAT A SUIT DOES",
   "03 // WORKFLOW",
   "Wear one suit today.",
-  "Describes the next release",
 ]) has(index, "index", t);
 
 has(safety, "safety", "FIG. 2");

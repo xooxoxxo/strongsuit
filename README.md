@@ -15,8 +15,6 @@ A **suit** is a named bundle of Claude Code customization: skills, commands, age
 
 ## Quick start
 
-> **Describes the next release.** strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](RELEASE-NOTES.md).
-
 ```bash
 npm install -g strongsuit            # gives you the `suit` command
 
@@ -25,9 +23,9 @@ suit review coding                   # approve what it loads and runs
 suit run coding                      # ONE session wears it; nothing global changes
 ```
 
-Coming from 1.0.0: `suit migrate` copies your suits over, then `suit review <suit>` each one.
+Coming from an earlier source build: `suit migrate` copies your suits over, then `suit review <suit>` each one.
 
-There is also a [desktop app for macOS](desktop/README.md), a tick grid of your suits (part of the next release; build it from source).
+There is also a [desktop app for macOS](desktop/README.md), a tick grid of your suits. It is not part of the npm package; build it from source.
 
 ## Why
 
@@ -64,8 +62,6 @@ File-based components (skills, commands, agents, rules) activate via symlinks in
 You approve each component individually. Approvals pin content by hash in `suit.lock`: unchanged content activates silently forever after, while content that drifts — upstream update or local tamper, indistinguishable by design — is **blocked with a diff** until a human re-approves it. `suit sync` re-fetches an installed suit and delta-reviews only what changed. Rejecting a new version never un-approves the one you already vetted.
 
 ## Per-session suits
-
-> **Describes the next release.** strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](RELEASE-NOTES.md).
 
 ```bash
 suit run writing                                 # one session wears 'writing'
@@ -182,7 +178,7 @@ Every command is scriptable without a terminal:
 
 ## Support the project
 
-If strongsuit saves you time, star the repo and tell one colleague. Bug reports and honest reviews of the safety model are the most useful contribution. Sponsor links land with the 1.0.0 release.
+If strongsuit saves you time, star the repo and tell one colleague. Bug reports and honest reviews of the safety model are the most useful contribution.
 
 ## About
 

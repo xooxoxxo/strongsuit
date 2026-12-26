@@ -1,9 +1,5 @@
 # Commands
 
-::: info Describes the next release
-strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
-:::
-
 ```
 suit <command> [args] [flags]
 ```

@@ -1,21 +1,17 @@
 # Getting started
 
-::: info Describes the next release
-strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
-:::
-
 strongsuit is a CLI (`suit`) that manages your Claude Code customization — skills today at minimum, and everything else a **suit** can carry: commands, agents, rules, CLAUDE.md fragments, MCP servers, plugins, and hooks — as named, switchable bundles.
 
 ## Install
 
 ::: code-group
 
-```bash [npm (after 1.0.0 ships)]
+```bash [npm]
 npm install -g strongsuit
 suit --version
 ```
 
-```bash [from source (works today)]
+```bash [from source]
 git clone https://github.com/xooxoxxo/strongsuit
 cd strongsuit
 npm install && npm run build

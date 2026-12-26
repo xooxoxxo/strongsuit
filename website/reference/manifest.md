@@ -1,7 +1,7 @@
 # Suit manifest
 
 ::: info Legacy manifest
-This page describes the v1 manifest used by `suit tailor` and the `legacy-*` commands. Suits made with `suit new` or `suit migrate` use the version 2 format under `~/.strongsuit/suits`; its reference comes with the next release. See [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
+This page describes the v1 manifest used by `suit tailor` and the `legacy-*` commands. Suits made with `suit new` or `suit migrate` use the version 2 format under `~/.strongsuit/suits`; it has no reference page yet. See [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
 :::
 
 One YAML file per suit: `~/.claude/strongsuit/suits/<name>/suit.yaml`. The directory name must match the `name` field.

@@ -1,9 +1,5 @@
 # Per-session suits
 
-::: info Describes the next release
-strongsuit 1.0.0 on npm still has the old commands; see [RELEASE-NOTES](https://github.com/xooxoxxo/strongsuit/blob/main/RELEASE-NOTES.md).
-:::
-
 `suit up` changes what *every* new session sees. `suit run` dresses **one session** and leaves everything else alone:
 
 ```bash
