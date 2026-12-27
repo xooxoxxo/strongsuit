@@ -35,6 +35,23 @@ interface BackupManifest {
   entries: string[];
 }
 
+/** Claim a fresh directory. Pad collisions so name order stays in creation order. */
+function createBackupDir(scope: Scope, takenAt: string): string {
+  const root = initBackupsDir(scope);
+  fs.mkdirSync(root, { recursive: true });
+  const stamp = takenAt.replace(/[:.]/g, "-");
+  for (let i = 0; ; i++) {
+    const name = i === 0 ? stamp : `${stamp}-${String(i).padStart(6, "0")}`;
+    const dir = path.join(root, name);
+    try {
+      fs.mkdirSync(dir);
+      return dir;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
+}
+
 /**
  * Copies the active skills dir into a timestamped snapshot before init runs.
  *
@@ -55,10 +72,10 @@ export function createInitBackup(scope: Scope): InitBackup | null {
   if (entries.length === 0) return null;
 
   const takenAt = new Date().toISOString();
-  const dir = path.join(initBackupsDir(scope), takenAt.replace(/[:.]/g, "-"));
+  const dir = createBackupDir(scope, takenAt);
   const snapshot = path.join(dir, "skills");
 
-  fs.mkdirSync(snapshot, { recursive: true });
+  fs.mkdirSync(snapshot);
   fs.cpSync(activeDir, snapshot, { recursive: true, verbatimSymlinks: true });
 
   const manifest: BackupManifest = { takenAt, scope, activeDir, entries };

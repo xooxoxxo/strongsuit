@@ -543,6 +543,53 @@ describe("suit info", () => {
     expect((await info("mcp:k")).mcp?.args).toEqual(["-u", "<redacted>:", "--user=<redacted>:<redacted>", "-u", "bob:"]);
   });
 
+  it.each([
+    ["npx", ["-p", "some-pkg"]],
+    ["npx", ["-y", "-p", "@org/pkg@1.2.3", "server"]],
+    ["docker", ["run", "--rm", "-i", "-u", "1000:1000", "img"]],
+    ["docker", ["run", "-p", "8080:80", "-p", "127.0.0.1:8080:80", "-p", "8080:80/tcp", "-u", "1000:1000", "img"]],
+  ] as const)("shows %s %j in arguments, commands and simple shell lines", async (command, args) => {
+    syntheticClaudeHome({});
+    const line = [command, ...args].join(" ");
+    saveLibraryMcp("direct", { transport: "stdio", command, args: [...args], env: {} });
+    saveLibraryMcp("flat", { transport: "stdio", command: line, args: [], env: {} });
+    saveLibraryMcp("shell", { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+    expect((await info("mcp:direct")).mcp?.args).toEqual(args);
+    expect((await runCli(["info", "mcp:direct"])).stdout).toContain(line);
+    expect((await info("mcp:flat")).mcp?.command).toBe(line);
+    expect((await info("mcp:shell")).mcp?.args).toEqual(["-c", line]);
+  });
+
+  it("keeps ambiguous values and options passed to another program hidden", async () => {
+    syntheticClaudeHome({});
+    // A shell argument that starts with a credential flag still gets the full argument scrub.
+    saveLibraryMcp("attached", { transport: "stdio", command: "sh", args: ["-c", "--bearer=first madeup"], env: {} });
+    expect(await everything("mcp:attached")).not.toContain("madeup");
+
+    const cases = [
+      ["mysql", "-pmadeupsecret", "-p", "some-pkg", "-p", "8080:80"],
+      ["curl", "-u", "1000:1000", "--bearer", "some-pkg"],
+      ["docker", "login", "-p", "8080:80"],
+      ["docker", "run", "-p", "madeup:80", "-u", "bob:madeup", "img"],
+      ["docker", "run", "-u", "1000:1000madeup", "img"],
+      ["docker", "run", "-p", "8080:80/madeup", "img"],
+      ["docker", "run", "-p", "80:80", "img", "--bearer", "8080:80"],
+      ["docker", "run", "img", "mysql", "-p", "8080:80", "-u", "1000:1000"],
+      ["npx", "--", "server", "-p", "some-pkg"],
+      ["npx", "-p", "ok-pkg", "server", "-p", "some-pkg", "--bearer", "madeup"],
+      ["npx", "-p", "bob:madeup"],
+      ["npx", "-pmadeup"],
+    ];
+    for (const [i, [command, ...args]] of cases.entries()) {
+      const line = [command, ...args].join(" ");
+      saveLibraryMcp(`direct${i}`, { transport: "stdio", command, args, env: {} });
+      saveLibraryMcp(`shell${i}`, { transport: "stdio", command: "sh", args: ["-c", line], env: {} });
+      const output = (await everything(`mcp:direct${i}`)) + (await everything(`mcp:shell${i}`));
+      expect(output, line).not.toMatch(/madeup|some-pkg|8080:80|1000:1000/);
+      expect(readLibraryMcp(`direct${i}`)).toMatchObject({ command, args });
+    }
+  });
+
   it("keeps ports, user names, references and bare flags readable", async () => {
     syntheticClaudeHome({});
     const args = ["-p", "8080", "-p5432", "-u", "bob", "--user=bob:${PW}", "--bearer", "${TOKEN}", "-p", "--verbose", "-u", "bob:madeupsekrit"];
