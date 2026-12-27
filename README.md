@@ -15,6 +15,8 @@ A **suit** is a named bundle of Claude Code customization: skills, commands, age
 
 ## Quick start
 
+Use Node 20.17+ on 20.x, 22.13+ on 22.x, or any release from 23.5 onward.
+
 ```bash
 npm install -g strongsuit            # gives you the `suit` command
 
@@ -182,6 +184,6 @@ If strongsuit saves you time, star the repo and tell one colleague. Bug reports 
 
 ## About
 
-Version 1.0.0. Built with TypeScript, compiles to a standalone CLI. Licensed under MIT.
+Version 1.0.1. Built with TypeScript, compiles to a standalone CLI. Licensed under MIT.
 
 For how per-session isolation was measured (not assumed), see [docs/session-isolation.md](docs/session-isolation.md).
