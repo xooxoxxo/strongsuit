@@ -1,6 +1,6 @@
 {
   "name": "strongsuit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Agentic suits for Claude Code — skills, MCP servers, plugins and hooks as named, atomically-switchable suits with a review pipeline for remote installs",
   "type": "module",
   "license": "MIT",
@@ -56,6 +56,6 @@
     "vitest": "^4.1.11"
   },
   "engines": {
-    "node": ">=20"
+    "node": "^20.17.0 || ^22.13.0 || >=23.5.0"
   }
 }

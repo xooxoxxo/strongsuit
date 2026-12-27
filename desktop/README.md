@@ -29,8 +29,11 @@ The app is built from source; it is not part of the npm package. It runs the
 npm install -g strongsuit
 ```
 
-To run the `suit` of this clone instead (Node 22.12+ covers both the CLI and the
-app):
+To build both the CLI and the desktop app, use Node 20.19+ on 20.x,
+22.13+ on 22.x, or any release from 23.5 onward. The CLI alone also runs
+on Node 20.17 and 20.18.
+
+To run `suit` from this clone, link it after building it.
 
 ```bash
 # in the repo root
