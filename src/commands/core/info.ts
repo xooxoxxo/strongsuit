@@ -8,6 +8,7 @@
  */
 
 import fs from "node:fs";
+import { isIPv4 } from "node:net";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parse as parseYaml } from "yaml";
@@ -413,11 +414,51 @@ const HEADER_ATTACHED = new RegExp(String.raw`^(${H_CLUSTER}=?|--header=)([^-\s=
 /** `Name: value`; a `=` before the `:` means it is not one. */
 const HEADER_SHAPE = /^[^:=]*:/;
 
+const NPM_PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@(?:latest|\d+\.\d+\.\d+))?$/;
+
+function portMapping(value: string): boolean {
+  const m = /^(?:([\d.]+):)?(\d{1,5}):(\d{1,5})(?:\/(?:tcp|udp|sctp))?$/.exec(value);
+  return m !== null && (m[1] === undefined || isIPv4(m[1])) && Number(m[2]) <= 65535 && Number(m[3]) <= 65535;
+}
+
+/**
+ * Count only unambiguous leading options. At an unknown option, an image or
+ * a program name, stop: later -p and -u may belong to another command.
+ */
+function readablePrefix(command: string, args: string[]): number {
+  const docker = command === "docker" && args[0] === "run";
+  if (!docker && command !== "npx") return 0;
+  const noValue = docker ? /^(?:--rm|-[itd]+)$/ : /^(?:-y|--yes)$/;
+  let i = docker ? 1 : 0;
+  while (i < args.length) {
+    const flag = args[i];
+    const value = args[i + 1] ?? "";
+    if (noValue.test(flag)) i++;
+    else if (command === "npx" && flag === "-p" && NPM_PACKAGE.test(value) && !isOpaque(value)) i += 2;
+    else if (docker && flag === "-p" && portMapping(value)) i += 2;
+    else if (docker && flag === "-u" && /^\d{1,10}:\d{1,10}$/.test(value)) i += 2;
+    else break;
+  }
+  return i;
+}
+
+/** Leave quoting, shell operators and the rest of the line to the usual scrubber. */
+function scrubCommand(line: string): string {
+  if (!/^(?:npx|docker)[ \t]/.test(line)) return scrubText(line);
+  const words = [...line.matchAll(/[^ \t]+/g)];
+  const [command, ...args] = words.map((w) => w[0]);
+  const last = words[readablePrefix(command, args)];
+  const end = last.index + last[0].length;
+  return line.slice(0, end) + scrubText(line.slice(end));
+}
+
 /** Header and env values given as arguments, which the literal-secret check does not all know. */
-function scrubArgs(args: string[]): string[] {
+function scrubArgs(command: string, args: string[]): string[] {
+  const prefix = readablePrefix(command, args);
   const owed = owedValues(args);
   return args.map((a, i) => {
     if (owed.has(i)) return owedValue(a);
+    if (i < prefix) return a;
     const before = args[i - 1] ?? "";
     if (HEADER_FLAG.test(before) && HEADER_SHAPE.test(a)) return headerLine(a);
     if ((before === "-e" || before === "--env") && /^[^=\s]+=/.test(a)) return envLine(a);
@@ -437,6 +478,7 @@ function scrubArgs(args: string[]): string[] {
         if (value !== joined[2]) return joined[1] + value;
       }
     }
+    if (i === 1 && before === "-c" && /^(?:sh|bash|zsh)$/.test(command)) return scrubCommand(a);
     return scrubText(a);
   });
 }
@@ -510,11 +552,11 @@ function shown(name: string, server: McpServerV2): Omit<NonNullable<InfoJson["mc
     const url = clean(safe.url, redactTokens(scrubUrl(safe.url)));
     return { transport: safe.transport, url, envNames: [], headerNames: Object.keys(safe.headers).map(redactTokens) };
   }
-  const args = scrubArgs(safe.args).map(redactTokens);
+  const args = scrubArgs(safe.command, safe.args).map(redactTokens);
   const { cwd } = safe;
   return {
     transport: safe.transport,
-    command: clean(safe.command, redactTokens(scrubText(safe.command))),
+    command: clean(safe.command, redactTokens(scrubCommand(safe.command))),
     args: args.map((a, i) => clean(safe.args[i], a)),
     ...(cwd === undefined ? {} : { cwd: clean(cwd, redactTokens(path.isAbsolute(cwd) ? homeShown(cwd) : cwd)) }),
     envNames: Object.keys(safe.env).map(redactTokens),
