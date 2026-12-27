@@ -277,7 +277,7 @@ describe("claude compile", () => {
     // R35: no guard on Windows (its home isn't a `/` path the rule can name).
     const win = process.platform === "win32";
     expect(home.startsWith("/")).toBe(!win);
-    const guard = win ? [] : [`Edit(/${home}/**)`, `Write(/${home}/**)`, `Read(/${home}/sessions/**)`];
+    const guard = win ? [] : [`Edit(/${home}/**)`, `Read(/${home}/sessions/**)`];
     expect(readJson(r.artifactDir, "settings.json").permissions).toEqual({
       ask: ["Bash"],
       deny: ["Edit", "Write", "NotebookEdit", "WebFetch", "Read(./.env)", ...guard],
@@ -307,7 +307,7 @@ describe("claude compile", () => {
     expect(here.hash).toBe(process.platform === "win32" ? win.hash : inputOf(suit, { adapterVersion: AV, caps: CLAUDE_CAPS, guardHome: strongsuitHome() }).hash);
     expect(readJson(compiledFor(claudeAdapter(), win).artifactDir, "settings.json")).toEqual({});
     expect(readJson(compiledFor(claudeAdapter(), guarded).artifactDir, "settings.json")).toEqual({
-      permissions: { deny: ["Edit(//some/home/**)", "Write(//some/home/**)", "Read(//some/home/sessions/**)"] },
+      permissions: { deny: ["Edit(//some/home/**)", "Read(//some/home/sessions/**)"] },
     });
   });
 
