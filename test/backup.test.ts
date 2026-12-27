@@ -22,6 +22,7 @@ describe("suit init backup / suit restore", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.resetModules();
     fs.rmSync(tempHome, { recursive: true, force: true });
     fs.rmSync(external, { recursive: true, force: true });
@@ -195,6 +196,7 @@ describe("suit init backup / suit restore", () => {
 
   it("b9: a second init takes a second snapshot and restore uses the newest", async () => {
     const { paths, init, backup } = await load();
+    vi.useFakeTimers({ toFake: ["Date"] });
     const activeDir = paths.activeSkillsDir("user");
     fs.mkdirSync(activeDir, { recursive: true });
     seedActiveDir(activeDir);
@@ -223,5 +225,34 @@ describe("suit init backup / suit restore", () => {
     const dir = backup.initBackupsDir("user");
     expect(dir.startsWith(tempHome)).toBe(true);
     expect(allManagedPaths("user").map((p) => path.resolve(p))).toContain(path.resolve(dir));
+  });
+
+  it("keeps a 1.0.0 snapshot and twelve more in the same millisecond in restore order", async () => {
+    const { paths, backup } = await load();
+    const activeDir = paths.activeSkillsDir("user");
+    const takenAt = "2026-12-27T01:02:03.456Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(takenAt) });
+
+    const legacy = path.join(backup.initBackupsDir("user"), "2026-12-27T01-02-03-456Z");
+    fs.mkdirSync(path.join(legacy, "skills"), { recursive: true });
+    fs.writeFileSync(path.join(legacy, "skills", "marker"), "original");
+    fs.writeFileSync(path.join(legacy, "manifest.json"), JSON.stringify({ takenAt, scope: "user", activeDir, entries: ["marker"] }));
+    const marker = path.join(activeDir, "marker");
+    backup.restoreInitBackup("user", paths.LIBRARY_DIR);
+    expect(fs.readFileSync(marker, "utf8")).toBe("original");
+
+    const versions = ["original"];
+    for (let i = 1; i <= 12; i++) {
+      fs.writeFileSync(marker, String(i));
+      backup.createInitBackup("user");
+      versions.push(String(i));
+    }
+    const listed = backup.listInitBackups("user");
+    expect(listed.map((b) => fs.readFileSync(path.join(b.dir, "skills", "marker"), "utf8"))).toEqual(versions);
+    expect(listed.every((b) => b.takenAt === takenAt)).toBe(true);
+
+    fs.unlinkSync(marker);
+    backup.restoreInitBackup("user", paths.LIBRARY_DIR);
+    expect(fs.readFileSync(marker, "utf8")).toBe("12");
   });
 });
