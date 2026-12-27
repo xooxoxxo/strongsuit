@@ -21,9 +21,11 @@ suit --version
 
 :::
 
-Requires Node 20 or later.
+Use Node 20.17+ on 20.x or 22.13+ on 22.x. Set up Claude Code or Codex separately.
 
 ## 1. Make a suit
+
+Replace `docx,pptx` with names from `suit library`, or start empty with `suit new coding`.
 
 ```bash
 suit new coding --skills docx,pptx
@@ -37,9 +39,9 @@ This creates `~/.strongsuit/suits/coding/suit.yaml`. If a skill is only in `~/.c
 suit review coding
 ```
 
-Review approves what the suit will load and run, and pins each item by content in `suit.lock`. It asks so nothing runs until you approve it, and so later changes wait for you instead of running quietly.
+Review pins content in `suit.lock` so strongsuit can detect changes. For suits made with `suit new`, files and tighter permissions usually update automatically. One prompt covers changes such as new MCP servers, hooks or wider access. Use `suit review` to reconsider a refusal.
 
-For a suit you made with `suit new`, files (skills, commands, agents, rules) and narrower permissions are taken automatically. MCP servers, hooks, wider permissions, removed restrictions, and items you refused or left out before ask once together. Without a terminal, or with `--no-input`, an unreviewed suit exits 3 on `suit run`, and later changes wait until you run `suit review`.
+Without a terminal or with `--no-input`, `suit run` exits 3 for an unreviewed suit. Later, only changes needing approval wait for `suit review`.
 
 ## 3. Run a session
 
@@ -49,7 +51,7 @@ suit run coding -- -p "review this PR"   # agent args go after --
 suit run coding codex                    # the same suit on Codex
 ```
 
-`suit run` launches the session with the suit's items and hides your own skills, plugins, and MCP servers (`inherit: ambient` keeps them). What stays active is listed at launch. Codex carries fewer features and does not run on Windows yet; see [Suits on Codex](/guide/codex).
+`suit run` hides your skills, plugins and MCP servers where possible. Check the launch messages for exceptions. `inherit: ambient` keeps supported items. [Codex suits](/guide/codex) support fewer features and cannot run on native Windows.
 
 A `.suitrc` only suggests a suit. See [Per-session suits](/guide/sessions) for details.
 
@@ -59,7 +61,7 @@ A `.suitrc` only suggests a suit. See [Per-session suits](/guide/sessions) for d
 suit resume
 ```
 
-Run `suit resume` in the directory the session started in (or pass a session id). `suit run --continue` does the same. Bare `claude --resume` and `codex resume` skip the suit.
+From the original directory, use `suit resume` or `suit run --continue` to resume with the same suit. Even `suit resume <id>` requires that directory. Bare `claude --resume` and `codex resume` skip the suit.
 
 ## Where everything lives
 
@@ -74,10 +76,10 @@ Run `suit resume` in the directory the session started in (or pass a session id)
 
 ## Older commands
 
-`suit init`, `legacy-list`, `tailor`, `up`, `off`, and `install` change `~/.claude` directly for every new session, keeping suits in `~/.claude/strongsuit`. Most take `--project` for `./.claude/skills`.
+Legacy suits live in `~/.claude/strongsuit`. `suit legacy-list` shows skill status. `suit tailor <name>` edits a suit. `suit up <name>` activates it for new Claude Code sessions. `suit off` deactivates it. Both support `--project`.
 
-- `suit init` takes a byte-for-byte snapshot first, moves skills into `~/.claude/strongsuit/library`, and links them back. It leaves foreign symlinks and stray files alone and reports them.
-- `suit restore` puts `~/.claude/skills` back to its pre-init state, leaving entries you changed since.
+- `suit init` backs up the skills folder first, preserving links. It moves skill folders into the legacy library and links them back. It can redirect external skill links through the library without moving their targets. It skips stray files.
+- `suit restore` restores missing entries and managed links in `~/.claude/skills` from the latest backup. Other entries stay put.
 - `suit install owner/repo` fetches a remote suit through quarantine and [review](/guide/review). To run it with `suit run`, run `suit migrate` and then `suit review <suit>`.
 - `suit migrate` copies legacy suits and your library to `~/.strongsuit`. `~/.claude` is untouched.
 
