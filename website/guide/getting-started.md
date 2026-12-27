@@ -1,6 +1,6 @@
 # Getting started
 
-strongsuit is a CLI (`suit`) that manages your Claude Code customization — skills today at minimum, and everything else a **suit** can carry: commands, agents, rules, CLAUDE.md fragments, MCP servers, plugins, and hooks — as named, switchable bundles.
+strongsuit (`suit`) puts a named set of skills, commands, agents, rules, MCP servers, hooks, and permissions on **one session**. Your own Claude Code and Codex setup stays unchanged.
 
 ## Install
 
@@ -15,95 +15,76 @@ suit --version
 git clone https://github.com/xooxoxxo/strongsuit
 cd strongsuit
 npm install && npm run build
-npm link            # puts `suit` on your PATH
+npm link
 suit --version
 ```
 
 :::
 
-Requires Node ≥ 20. Windows works — directory links are created as junctions, no Developer Mode needed.
+Requires Node 20 or later.
 
-## 1. Adopt what you already have
-
-```bash
-suit init
-```
-
-This moves the real skill folders out of `~/.claude/skills` into a **library** (`~/.claude/strongsuit/library`) and replaces each with a symlink. Claude Code cannot tell the difference — it reads the directory and follows links.
-
-Two safety facts before you run it:
-
-- `init` takes a **byte-for-byte snapshot first**. `suit restore` returns `~/.claude/skills` to exactly its pre-init state at any time.
-- Anything `init` doesn't recognize (foreign symlinks, stray files) is left alone and reported.
-
-Check the result:
+## 1. Make a suit
 
 ```bash
-suit legacy-list
+suit new coding --skills docx,pptx
 ```
 
-Every skill shows on/off state and an estimated token cost — that's what its description costs *every session* while active.
+This creates `~/.strongsuit/suits/coding/suit.yaml`. If a skill is only in `~/.claude/skills`, `suit new` copies it into `~/.strongsuit/library` and leaves the original alone.
 
-## 2. Define your first suit
+## 2. Review it
 
 ```bash
-suit tailor coding --skills docx,pptx,xlsx  # scriptable
-suit tailor coding                          # or the interactive picker
+suit review coding
 ```
 
-A suit is stored as a YAML manifest at `~/.claude/strongsuit/suits/coding/suit.yaml`. Skills are just the beginning — see [Suits](/guide/suits) for adding MCP servers, plugins, and hooks to the same manifest.
+Review approves what the suit will load and run, and pins each item by content in `suit.lock`. It asks so nothing runs until you approve it, and so later changes wait for you instead of running quietly.
 
-## 3. Wear it
+For a suit you made with `suit new`, files (skills, commands, agents, rules) and narrower permissions are taken automatically. MCP servers, hooks, wider permissions, removed restrictions, and items you refused or left out before ask once together. Without a terminal, or with `--no-input`, an unreviewed suit exits 3 on `suit run`, and later changes wait until you run `suit review`.
+
+## 3. Run a session
 
 ```bash
-suit up coding      # activate: exactly this suit's components, atomically
-suit legacy-list    # 3/12 active, ~61 of ~340 tokens loaded
-suit off            # deactivate everything managed
+suit run coding                          # Claude Code
+suit run coding -- -p "review this PR"   # agent args go after --
+suit run coding codex                    # the same suit on Codex
 ```
 
-`up` is exclusive and atomic: the active set becomes exactly the suit's contents, and a failure mid-switch rolls back to the previous state. Your library is never touched — deactivated skills still exist, one `suit up` away.
+`suit run` launches the session with the suit's items and hides your own skills, plugins, and MCP servers (`inherit: ambient` keeps them). What stays active is listed at launch. Codex carries fewer features and does not run on Windows yet; see [Suits on Codex](/guide/codex).
 
-Per project instead of global: almost every command takes `--project` to target `./.claude/skills`.
+A `.suitrc` only suggests a suit. See [Per-session suits](/guide/sessions) for details.
 
-## 4. Or wear it for one session only
-
-One-session suits live in their own home, `~/.strongsuit`:
+## 4. Resume it
 
 ```bash
-suit migrate                             # copy the suits above over (~/.claude is untouched)
-suit new writing --skills docx           # or make one there
-suit review coding                       # approve what it loads and runs
-suit run coding                          # this session wears 'coding'; nothing global changes
-suit run coding -- -p "review this PR"   # claude args go after --
-suit resume                              # resume, re-dressed in the suit it was born with
+suit resume
 ```
 
-A `.suitrc` only suggests a suit. See [Per-session suits](/guide/sessions) for how this works and its one honest limitation.
-
-## 5. Install someone else's suit
-
-```bash
-suit install owner/repo        # GitHub shorthand, or a URL, or a local dir
-```
-
-Nothing lands in your config until you've reviewed and approved each component — see [Installing remote suits](/guide/review).
+Run `suit resume` in the directory the session started in (or pass a session id). `suit run --continue` does the same. Bare `claude --resume` and `codex resume` skip the suit.
 
 ## Where everything lives
 
 ```
-~/.claude/
-├── skills/                       ← Claude Code reads this (symlinks)
-└── strongsuit/
-    ├── library/                  ← real components, never deleted
-    ├── suits/<name>/suit.yaml    ← your suit manifests
-    ├── suit.lock                 ← content pins for reviewed components
-    ├── ledger.json               ← ownership record for JSON config writes
-    ├── init-backups/             ← the pre-init snapshot
-    └── sessions.json             ← session → suit bindings for resume
+~/.strongsuit/
+├── library/                  # copied skills, commands, agents, rules, MCP servers
+├── suits/<name>/suit.yaml    # your suit manifests
+├── suit.lock                 # content pins for approved items
+├── snapshots/                # approved snapshots
+└── sessions/                 # session records for suit resume
 ```
+
+## Older commands
+
+`suit init`, `legacy-list`, `tailor`, `up`, `off`, and `install` change `~/.claude` directly for every new session, keeping suits in `~/.claude/strongsuit`. Most take `--project` for `./.claude/skills`.
+
+- `suit init` takes a byte-for-byte snapshot first, moves skills into `~/.claude/strongsuit/library`, and links them back. It leaves foreign symlinks and stray files alone and reports them.
+- `suit restore` puts `~/.claude/skills` back to its pre-init state, leaving entries you changed since.
+- `suit install owner/repo` fetches a remote suit through quarantine and [review](/guide/review). To run it with `suit run`, run `suit migrate` and then `suit review <suit>`.
+- `suit migrate` copies legacy suits and your library to `~/.strongsuit`. `~/.claude` is untouched.
 
 ## Next steps
 
-- [Suits](/guide/suits) — manifests and every component type
-- [Commands reference](/reference/commands) — the full surface, flags, exit codes
-- [Safety model](/guide/safety) — what strongsuit guarantees and how it's enforced
+- [Suits](/guide/suits) — manifests and component types
+- [Per-session suits](/guide/sessions) — isolation and resume details
+- [Suits on Codex](/guide/codex) — Codex behavior and limits
+- [Commands reference](/reference/commands) — flags and exit codes
+- [Safety model](/guide/safety) — ownership and review guarantees
